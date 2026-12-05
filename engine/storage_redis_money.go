@@ -98,14 +98,28 @@ func (rs *RedisStorage) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
 	return rec, nil
 }
 
-// accountVersion reads the version stored beside an account; an account written before versions existed has 0.
-func (rs *RedisStorage) accountVersion(id string) (int64, error) {
-	var values []byte
-	if err := rs.Cmd(&values, redis_GET, redisAccountVersionPrefix+id); err != nil {
-		return 0, err
+// getAccountAndVersion reads an account and the version stored beside it with one MGET, which Redis runs atomically.
+// An account written before versions existed has version 0.
+func (rs *RedisStorage) getAccountAndVersion(id string) (account []byte, version int64, err error) {
+	vals, err := rs.client.Do(context.Background(),
+		rs.client.B().Mget().Key(utils.AccountPrefix+id, redisAccountVersionPrefix+id).Build()).ToArray()
+	if err != nil {
+		return nil, 0, err
 	}
-	if len(values) == 0 {
-		return 0, nil
+	if account, err = vals[0].AsBytes(); err != nil {
+		if rueidis.IsRedisNil(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
 	}
-	return strconv.ParseInt(string(values), 10, 64)
+	v, err := vals[1].ToString()
+	if rueidis.IsRedisNil(err) {
+		return account, 0, nil
+	} else if err != nil {
+		return nil, 0, err
+	}
+	if version, err = strconv.ParseInt(v, 10, 64); err != nil {
+		return nil, 0, err
+	}
+	return account, version, nil
 }

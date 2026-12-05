@@ -767,6 +767,20 @@ func (cd *CallDescriptor) storeDebit(account *Account, cc *CallCost, dryRun bool
 	return cc, nil
 }
 
+// accountChangedRetries bounds how often a debit is computed again, on a fresh read of the account, when its write
+// finds that another engine wrote the account since it was read.
+const accountChangedRetries = 3
+
+func (cd *CallDescriptor) retryOnAccountChanged(debit func() (*CallCost, error)) (cc *CallCost, err error) {
+	orig := *cd // a debit can shorten the call descriptor
+	for i := 0; ; i++ {
+		if cc, err = debit(); err == nil || err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
+			return
+		}
+		*cd = orig
+	}
+}
+
 // recordedDebit returns the reply of a debit already stored under key, with the account's current summary.
 func (cd *CallDescriptor) recordedDebit(key string, account *Account) (*CallCost, bool, error) {
 	rec, err := dm.GetMoneyRecord(key)
@@ -780,10 +794,15 @@ func (cd *CallDescriptor) recordedDebit(key string, account *Account) (*CallCost
 		return nil, false, fmt.Errorf("money record %s holds no debit", key)
 	}
 	rec.CallCost.AccountSummary = account.AsAccountSummary()
+	rec.CallCost.FromRecord = true
 	return rec.CallCost, true, nil
 }
 
 func (cd *CallDescriptor) Debit(fltrS *FilterS) (cc *CallCost, err error) {
+	return cd.retryOnAccountChanged(func() (*CallCost, error) { return cd.debitOnce(fltrS) })
+}
+
+func (cd *CallDescriptor) debitOnce(fltrS *FilterS) (cc *CallCost, err error) {
 	cd.account = nil // make sure it's not cached
 	key := moneyKey(utils.ResponderDebit, cd)
 	err = guardian.Guardian.Guard(func() (_ error) {
@@ -821,6 +840,10 @@ func (cd *CallDescriptor) Debit(fltrS *FilterS) (cc *CallCost, err error) {
 }
 
 func (cd *CallDescriptor) DebitMonetary(fltrS *FilterS, cost float64) (cc *CallCost, err error) {
+	return cd.retryOnAccountChanged(func() (*CallCost, error) { return cd.debitMonetaryOnce(fltrS, cost) })
+}
+
+func (cd *CallDescriptor) debitMonetaryOnce(fltrS *FilterS, cost float64) (cc *CallCost, err error) {
 	cd.account = nil // make sure it's not cached
 	key := moneyKey(utils.ResponderDebitMonetary, cd)
 	if key != utils.EmptyString {
@@ -865,6 +888,10 @@ func (cd *CallDescriptor) DebitMonetary(fltrS *FilterS, cost float64) (cc *CallC
 // This methods combines the Debit and GetMaxSessionDuration and will debit the max available time as returned
 // by the GetMaxSessionDuration method. The amount filed has to be filled in call descriptor.
 func (cd *CallDescriptor) MaxDebit(fltrS *FilterS) (cc *CallCost, err error) {
+	return cd.retryOnAccountChanged(func() (*CallCost, error) { return cd.maxDebitOnce(fltrS) })
+}
+
+func (cd *CallDescriptor) maxDebitOnce(fltrS *FilterS) (cc *CallCost, err error) {
 	cd.account = nil                             // make sure it's not cached
 	key := moneyKey(utils.ResponderMaxDebit, cd) // before the debit shortens the call descriptor
 	err = guardian.Guardian.Guard(func() (err error) {

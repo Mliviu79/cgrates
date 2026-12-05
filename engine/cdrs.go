@@ -228,6 +228,7 @@ func (cdrS *CDRServer) rateCDR(cdr *CDRWithAPIOpts) ([]*CDR, error) {
 	if qryCC != nil {
 		cdr.Cost = qryCC.Cost
 		cdr.CostDetails = NewEventCostFromCallCost(qryCC, cdr.CGRID, cdr.RunID)
+		cdr.chargedBefore = qryCC.FromRecord
 	}
 	cdr.CostDetails.Compute()
 	return []*CDR{cdr.CDR}, nil
@@ -307,15 +308,19 @@ func (cdrS *CDRServer) getCostFromRater(cdr *CDRWithAPIOpts) (*CallCost, error) 
 }
 
 // rateCDRWithErr rates a CDR including errors
-func (cdrS *CDRServer) rateCDRWithErr(cdr *CDRWithAPIOpts) (ratedCDRs []*CDR) {
-	var err error
+// An account that kept changing under the debit is not a rating result: that error is returned, so the event is
+// sent again instead of being stored at cost -1.
+func (cdrS *CDRServer) rateCDRWithErr(cdr *CDRWithAPIOpts) (ratedCDRs []*CDR, err error) {
 	ratedCDRs, err = cdrS.rateCDR(cdr)
+	if err != nil && err.Error() == utils.ErrAccountChanged.Error() {
+		return nil, utils.ErrAccountChanged
+	}
 	if err != nil {
 		cdr.Cost = -1.0 // If there was an error, mark the CDR
 		cdr.ExtraInfo = err.Error()
 		ratedCDRs = []*CDR{cdr.CDR}
 	}
-	return
+	return ratedCDRs, nil
 }
 
 // refundEventCost will refund the EventCost using RefundIncrements
@@ -754,11 +759,15 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 			if !utils.AccountableRequestTypes.Has(cdr.RequestType) {
 				cdr.CostDetails = nil
 			}
-			for j, rtCDR := range cdrS.rateCDRWithErr(
+			rtCDRs, errRate := cdrS.rateCDRWithErr(
 				&CDRWithAPIOpts{
 					CDR:     cdr,
 					APIOpts: cgrEvs[i].APIOpts,
-				}) {
+				})
+			if errRate != nil { // nothing stored: a resend is answered from the money records of what was debited
+				return nil, errRate
+			}
+			for j, rtCDR := range rtCDRs {
 				cgrEv := rtCDR.AsCGREvent()
 				cgrEv.APIOpts = cgrEvs[i].APIOpts
 				if j == 0 { // the first CDR will replace the events we got already as a small optimization
@@ -774,7 +783,7 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 	if args.store {
 		refundCDRCosts := func() { // will be used to refund all CDRs on errors
 			for i, cdr := range cdrs { // refund what we have charged since duplicates are not allowed
-				if i < len(alreadyCharged) && alreadyCharged[i] {
+				if i < len(alreadyCharged) && alreadyCharged[i] || cdr.chargedBefore {
 					continue
 				}
 				if _, errRfd := cdrS.refundEventCost(cdr.CostDetails,

@@ -12,16 +12,18 @@ import (
 
 // The output structure that will be returned with the call cost information.
 type CallCost struct {
-	Category           string
-	Tenant             string
-	Subject            string
-	Account            string
-	Destination        string
-	ToR                string
-	Cost               float64
-	Timespans          TimeSpans
-	RatedUsage         float64
-	AccountSummary     *AccountSummary
+	Category       string
+	Tenant         string
+	Subject        string
+	Account        string
+	Destination    string
+	ToR            string
+	Cost           float64
+	Timespans      TimeSpans
+	RatedUsage     float64
+	AccountSummary *AccountSummary
+	// FromRecord marks a debit answered from the money record of an earlier, identical request: it charged nothing now.
+	FromRecord         bool `json:",omitempty"`
 	deductConnectFee   bool
 	negativeConnectFee bool // the connect fee went negative on default balance
 	maxCostDisconect   bool

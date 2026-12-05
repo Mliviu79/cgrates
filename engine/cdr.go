@@ -59,29 +59,30 @@ func NewCDRFromExternalCDR(extCdr *ExternalCDR, timezone string) (*CDR, error) {
 }
 
 type CDR struct {
-	CGRID       string
-	RunID       string
-	OrderID     int64             // Stor order id used as export order id
-	OriginHost  string            // represents the IP address of the host generating the CDR (automatically populated by the server)
-	Source      string            // formally identifies the source of the CDR (free form field)
-	OriginID    string            // represents the unique accounting id given by the telecom switch generating the CDR
-	ToR         string            // type of record, meta-field, should map to one of the TORs hardcoded inside the server <*voice|*data|*sms|*generic>
-	RequestType string            // matching the supported request types by the **CGRateS**, accepted values are hardcoded in the server <prepaid|postpaid|pseudoprepaid|rated>.
-	Tenant      string            // tenant whom this record belongs
-	Category    string            // free-form filter for this record, matching the category defined in rating profiles.
-	Account     string            // account id (accounting subsystem) the record should be attached to
-	Subject     string            // rating subject (rating subsystem) this record should be attached to
-	Destination string            // destination to be charged
-	SetupTime   time.Time         // set-up time of the event. Supported formats: datetime RFC3339 compatible, SQL datetime (eg: MySQL), unix timestamp.
-	AnswerTime  time.Time         // answer time of the event. Supported formats: datetime RFC3339 compatible, SQL datetime (eg: MySQL), unix timestamp.
-	Usage       time.Duration     // event usage information (eg: in case of tor=*voice this will represent the total duration of a call)
-	ExtraFields map[string]string // Extra fields to be stored in CDR
-	ExtraInfo   string            // Container for extra information related to this CDR, eg: populated with error reason in case of error on calculation
-	Partial     bool              // Used for partial record processing by ERs
-	PreRated    bool              // Mark the CDR as rated so we do not process it during rating
-	CostSource  string            // The source of this cost
-	Cost        float64           //
-	CostDetails *EventCost        // Attach the cost details to CDR when possible
+	CGRID         string
+	RunID         string
+	OrderID       int64             // Stor order id used as export order id
+	OriginHost    string            // represents the IP address of the host generating the CDR (automatically populated by the server)
+	Source        string            // formally identifies the source of the CDR (free form field)
+	OriginID      string            // represents the unique accounting id given by the telecom switch generating the CDR
+	ToR           string            // type of record, meta-field, should map to one of the TORs hardcoded inside the server <*voice|*data|*sms|*generic>
+	RequestType   string            // matching the supported request types by the **CGRateS**, accepted values are hardcoded in the server <prepaid|postpaid|pseudoprepaid|rated>.
+	Tenant        string            // tenant whom this record belongs
+	Category      string            // free-form filter for this record, matching the category defined in rating profiles.
+	Account       string            // account id (accounting subsystem) the record should be attached to
+	Subject       string            // rating subject (rating subsystem) this record should be attached to
+	Destination   string            // destination to be charged
+	SetupTime     time.Time         // set-up time of the event. Supported formats: datetime RFC3339 compatible, SQL datetime (eg: MySQL), unix timestamp.
+	AnswerTime    time.Time         // answer time of the event. Supported formats: datetime RFC3339 compatible, SQL datetime (eg: MySQL), unix timestamp.
+	Usage         time.Duration     // event usage information (eg: in case of tor=*voice this will represent the total duration of a call)
+	ExtraFields   map[string]string // Extra fields to be stored in CDR
+	ExtraInfo     string            // Container for extra information related to this CDR, eg: populated with error reason in case of error on calculation
+	Partial       bool              // Used for partial record processing by ERs
+	PreRated      bool              // Mark the CDR as rated so we do not process it during rating
+	CostSource    string            // The source of this cost
+	Cost          float64           //
+	CostDetails   *EventCost        // Attach the cost details to CDR when possible
+	chargedBefore bool              // its cost was debited before this request: never refunded by it
 }
 
 type CompressedCostCDR struct {

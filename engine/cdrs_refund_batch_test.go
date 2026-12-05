@@ -124,3 +124,88 @@ func TestCDRsGetCostFromRaterNamesTheRequest(t *testing.T) {
 		t.Errorf("debit request: want CgrID cgrid-1 and RunID %s, got %+v", utils.MetaDefault, got)
 	}
 }
+
+// existsCDRStorDB reports every CDR as already stored, like a resend of an event that was charged and stored.
+type existsCDRStorDB struct{ *InternalDB }
+
+func (existsCDRStorDB) SetCDR(*CDR, bool) error { return utils.ErrExists }
+
+// A resent event whose debit was answered from its money record charged nothing now, so finding its CDR already
+// stored must not refund the earlier, real charge.
+func TestCDRsProcessEventsKeepsRecordedDebit(t *testing.T) {
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, "keepsRecordedDebit")
+	cfg.CdrsCfg().RaterConns = []string{ralsConn}
+	var refunds int
+	clientConn := make(chan birpc.ClientConnector, 1)
+	clientConn <- &ccMock{calls: map[string]func(ctx *context.Context, args any, reply any) error{
+		utils.ResponderDebit: func(ctx *context.Context, args, reply any) error {
+			cd := args.(*CallDescriptorWithAPIOpts)
+			*reply.(*CallCost) = CallCost{Tenant: cd.Tenant, Account: cd.Account, ToR: utils.MetaVoice, Cost: 1,
+				FromRecord: true,
+				Timespans: TimeSpans{{TimeStart: cd.TimeStart, TimeEnd: cd.TimeStart.Add(time.Minute), Cost: 1,
+					CompressFactor: 1,
+					Increments: Increments{{Duration: time.Minute, Cost: 1, CompressFactor: 1,
+						BalanceInfo: &DebitInfo{AccountID: "cgrates.org:1001",
+							Monetary: &MonetaryInfo{UUID: "money", Value: 9}}}}}}}
+			return nil
+		},
+		utils.ResponderRefundIncrements: func(ctx *context.Context, args, reply any) error {
+			refunds++
+			return nil
+		},
+	}}
+	connMgr := NewConnManager(cfg, map[string]chan birpc.ClientConnector{ralsConn: clientConn})
+	db, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdrS := &CDRServer{cgrCfg: cfg, cdrDb: existsCDRStorDB{db}, dm: NewDataManager(db, cfg.CacheCfg(), connMgr),
+		connMgr: connMgr}
+	answer := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	evs := []*utils.CGREvent{{Tenant: "cgrates.org", ID: "resent", Event: map[string]any{
+		utils.OriginID: "resent", utils.OriginHost: "host", utils.RunID: utils.MetaDefault,
+		utils.RequestType: utils.MetaPostpaid, utils.ToR: utils.MetaVoice, utils.Tenant: "cgrates.org",
+		utils.AccountField: "1001", utils.Subject: "1001", utils.Destination: "1002",
+		utils.SetupTime: answer, utils.AnswerTime: answer, utils.Usage: time.Minute,
+	}}}
+	if _, err := cdrS.processEvents(evs, &cdrProcessingArgs{ralS: true, store: true}); err != utils.ErrExists {
+		t.Fatalf("want %v, got %v", utils.ErrExists, err)
+	}
+	if refunds != 0 {
+		t.Errorf("refunds: want 0, got %d", refunds)
+	}
+}
+
+// A debit refused because the account kept changing is not a rating error stored at cost -1: the request fails
+// and nothing is stored, so the event is sent again.
+func TestCDRsProcessEventsFailsOnAccountChanged(t *testing.T) {
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, "failsOnAccountChanged")
+	cfg.CdrsCfg().RaterConns = []string{ralsConn}
+	clientConn := make(chan birpc.ClientConnector, 1)
+	clientConn <- &ccMock{calls: map[string]func(ctx *context.Context, args any, reply any) error{
+		utils.ResponderDebit: func(ctx *context.Context, args, reply any) error { return utils.ErrAccountChanged },
+	}}
+	connMgr := NewConnManager(cfg, map[string]chan birpc.ClientConnector{ralsConn: clientConn})
+	db, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdrS := &CDRServer{cgrCfg: cfg, cdrDb: db, dm: NewDataManager(db, cfg.CacheCfg(), connMgr), connMgr: connMgr}
+	answer := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	evs := []*utils.CGREvent{{Tenant: "cgrates.org", ID: "changed", Event: map[string]any{
+		utils.OriginID: "changed", utils.OriginHost: "host", utils.RunID: utils.MetaDefault,
+		utils.RequestType: utils.MetaPostpaid, utils.ToR: utils.MetaVoice, utils.Tenant: "cgrates.org",
+		utils.AccountField: "1001", utils.Subject: "1001", utils.Destination: "1002",
+		utils.SetupTime: answer, utils.AnswerTime: answer, utils.Usage: time.Minute,
+	}}}
+	if _, err := cdrS.processEvents(evs, &cdrProcessingArgs{ralS: true, store: true}); err != utils.ErrAccountChanged {
+		t.Fatalf("want %v, got %v", utils.ErrAccountChanged, err)
+	}
+	if cdrs, _, err := db.GetCDRs(&utils.CDRsFilter{}, false); err != utils.ErrNotFound {
+		t.Errorf("want no stored CDR, got %d (%v)", len(cdrs), err)
+	}
+}

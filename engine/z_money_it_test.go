@@ -21,6 +21,7 @@ import (
 //	docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine --appendonly yes --appendfsync always
 func TestMoneyWrite(t *testing.T) {
 	tests := map[string]func(*testing.T, string){
+		"ChangedAccountIsDebitedAgain":  testMoneyChangedAccountIsDebitedAgain,
 		"RepeatedDebitChargesOnce":      testMoneyRepeatedDebitChargesOnce,
 		"StaleAccountIsRefused":         testMoneyStaleAccountIsRefused,
 		"AccountsAndRecordAreOneWrite":  testMoneyAccountsAndRecordAreOneWrite,
@@ -242,5 +243,45 @@ func testMoneyDistinctRequestsAreAllCharged(t *testing.T, backend string) {
 	}
 	if got := moneyBalanceID(t, dmMoney, "1003"); got != 9 {
 		t.Errorf("1003: want 9 (one debit of 1), got %v", got)
+	}
+}
+
+// interferingDB writes the account once, as another engine would, between the debit's read and its write.
+type interferingDB struct {
+	DataDB
+	mw   MoneyWriter
+	done bool
+}
+
+func (db *interferingDB) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
+	if !db.done && rec != nil {
+		db.done = true
+		other, err := db.DataDB.GetAccountDrv(accs[0].ID)
+		if err != nil {
+			return err
+		}
+		other.BalanceMap[utils.MetaMonetary][0].Value += 100 // a top-up by the other engine
+		if err = db.mw.SetAccountsWithRecordDrv([]*Account{other}, nil); err != nil {
+			return err
+		}
+	}
+	return db.mw.SetAccountsWithRecordDrv(accs, rec)
+}
+
+func (db *interferingDB) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
+	return db.mw.GetMoneyRecordDrv(key)
+}
+
+// A debit whose write finds the account changed is computed again on a fresh read: both changes count.
+func testMoneyChangedAccountIsDebitedAgain(t *testing.T, backend string) {
+	mw, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	SetDataStorage(NewDataManager(&interferingDB{DataDB: dmMoney.DataDB(), mw: mw},
+		config.CgrConfig().CacheCfg(), nil))
+	if _, err := moneyCD().Debit(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := moneyBalance(t, dmMoney); got != 109 {
+		t.Errorf("balance: want 109 (10 + 100 top-up - 1 debit), got %v", got)
 	}
 }

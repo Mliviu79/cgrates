@@ -807,8 +807,8 @@ func (rs *RedisStorage) RemoveSharedGroupDrv(id string) (err error) {
 }
 
 func (rs *RedisStorage) GetAccountDrv(key string) (ub *Account, err error) {
-	var values []byte
-	if err = rs.Cmd(&values, redis_GET, utils.AccountPrefix+key); err != nil {
+	values, version, err := rs.getAccountAndVersion(key) // in one read, so the version belongs to the account
+	if err != nil {
 		return
 	} else if len(values) == 0 {
 		err = utils.ErrNotFound
@@ -818,9 +818,7 @@ func (rs *RedisStorage) GetAccountDrv(key string) (ub *Account, err error) {
 	if err = rs.ms.Unmarshal(values, ub); err != nil {
 		return nil, err
 	}
-	if ub.Version, err = rs.accountVersion(key); err != nil {
-		return nil, err
-	}
+	ub.Version = version
 	return ub, nil
 }
 

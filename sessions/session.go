@@ -125,6 +125,7 @@ func (s *Session) Clone() (cln *Session) {
 func (s *Session) asStoredSession() *engine.StoredSession {
 	storedSRuns := make([]*engine.StoredSRun, len(s.SRuns))
 	for i, sRun := range s.SRuns {
+		sRun = sRun.Clone() // stored after the session was unlocked
 		storedSRuns[i] = &engine.StoredSRun{
 			Event:         sRun.Event,
 			CD:            sRun.CD,
@@ -142,11 +143,11 @@ func (s *Session) asStoredSession() *engine.StoredSession {
 		IPAllocID:     s.IPAllocID,
 		ResourceID:    s.ResourceID,
 		ClientConnID:  s.ClientConnID,
-		EventStart:    s.EventStart,
+		EventStart:    s.EventStart.Clone(),
 		DebitInterval: s.DebitInterval,
 		Chargeable:    s.Chargeable,
 		SRuns:         storedSRuns,
-		OptsStart:     s.OptsStart,
+		OptsStart:     s.OptsStart.Clone(),
 		UpdatedAt:     s.UpdatedAt,
 	}
 }

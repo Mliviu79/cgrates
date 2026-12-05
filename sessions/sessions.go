@@ -5094,13 +5094,15 @@ func (sS *SessionS) runBackup(stopChan chan struct{}) {
 
 // storeSessionsMarked stores only marked active sessions for backup in DataDB, and removes passive sessions from it
 func (sS *SessionS) storeSessionsMarked() (err error) {
-	sS.bkpSessionIDsMux.Lock()
+	sS.bkpSessionIDsMux.Lock() // released before a session is locked: endSession takes it while holding the session
+	marked := sS.bkpSessionIDs
+	sS.bkpSessionIDs = make(utils.StringSet)
+	sS.bkpSessionIDsMux.Unlock()
 	var storedSessions []*engine.StoredSession // hold the converted active marked sessions
-	for cgrID := range sS.bkpSessionIDs {
+	for cgrID := range marked {
 		activeSess := sS.getSessions(cgrID, false)
 		if len(activeSess) == 0 {
 			utils.Logger.Warning("<SessionS> Couldn't backup session with CGRID <" + cgrID + ">. Session is not active")
-			delete(sS.bkpSessionIDs, cgrID) // remove inactive session cgrids from the map
 			continue
 		}
 		activeSess[0].lk.RLock()
@@ -5110,14 +5112,14 @@ func (sS *SessionS) storeSessionsMarked() (err error) {
 	if len(storedSessions) != 0 {
 		if err := sS.dm.SetBackupSessions(sS.cgrCfg.GeneralCfg().NodeID,
 			sS.cgrCfg.GeneralCfg().DefaultTenant, storedSessions); err != nil {
+			sS.bkpSessionIDsMux.Lock()
+			for _, sess := range storedSessions { // try them again with the next backup
+				sS.bkpSessionIDs.Add(sess.CGRID)
+			}
 			sS.bkpSessionIDsMux.Unlock()
 			return err
 		}
 	}
-	for _, sess := range storedSessions {
-		delete(sS.bkpSessionIDs, sess.CGRID)
-	}
-	sS.bkpSessionIDsMux.Unlock()
 	sS.removeSsCGRIDsMux.Lock()
 	defer sS.removeSsCGRIDsMux.Unlock()
 	for cgrID := range sS.removeSsCGRIDs {
@@ -5145,9 +5147,9 @@ func (sS *SessionS) storeSessions() (sessStored int, err error) {
 	}
 	var storedSessions []*engine.StoredSession
 	for _, sess := range activeSess {
-		activeSess[0].lk.RLock()
+		sess.lk.RLock()
 		storedSessions = append(storedSessions, sess.asStoredSession())
-		activeSess[0].lk.RUnlock()
+		sess.lk.RUnlock()
 	}
 	if err := sS.dm.SetBackupSessions(sS.cgrCfg.GeneralCfg().NodeID,
 		sS.cgrCfg.GeneralCfg().DefaultTenant, storedSessions); err != nil {

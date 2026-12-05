@@ -1,1 +1,1 @@
-{"v":1,"line_id":"c/llm/text_in","call_id":"c","tenant":"own:acme","account":"acc-1","org_id":"org-1","occurred_at":"2026-12-05T10:00:05Z","role":"llm","provider":"openai","model":"m","dimension":"text_in","count":"10","key_owner":"unknown","card_version":"card-7"}
+{"v":1,"line_id":"c/llm/text_in","call_id":"c","tenant":"r-acme","account":"acc-1","org_id":"org-1","occurred_at":"2026-12-05T10:00:05Z","role":"llm","provider":"openai","model":"m","dimension":"text_in","count":"10","key_owner":"unknown","card_version":"card-7"}

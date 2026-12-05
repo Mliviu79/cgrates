@@ -45,6 +45,19 @@ func (d Decimal) positive() bool {
 
 var zeroPattern = regexp.MustCompile(`^0(\.0+)?$`)
 
+// idPattern is the form of tenant and account ids: the engine joins keys with ':', so ids never hold one.
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// checkIDs refuses a tenant or account id the engine cannot key by.
+func checkIDs(tenant, account string) error {
+	for name, id := range map[string]string{"tenant": tenant, "account": account} {
+		if id != "" && !idPattern.MatchString(id) {
+			return fmt.Errorf("%s %q is not made of letters, digits, '_', '.' and '-'", name, id)
+		}
+	}
+	return nil
+}
+
 // KeyOwner says whose provider key paid for a usage line.
 type KeyOwner string
 
@@ -201,6 +214,9 @@ func missing(fields map[string]string) error {
 }
 
 func (m *CallAnswered) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
 	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
 		"org_id": m.OrgID, "card_version": m.CardVersion}); err != nil {
 		return err
@@ -225,6 +241,9 @@ func (m *CallEnded) check() error {
 }
 
 func (m *Usage) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
 	if err := missing(map[string]string{"line_id": m.LineID, "call_id": m.CallID, "tenant": m.Tenant,
 		"account": m.Account, "org_id": m.OrgID, "role": m.Role, "provider": m.Provider, "model": m.Model,
 		"dimension": m.Dimension, "card_version": m.CardVersion}); err != nil {
@@ -243,6 +262,9 @@ func (m *Usage) check() error {
 }
 
 func (m *TopUp) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
 	if err := missing(map[string]string{"topup_id": m.TopUpID, "tenant": m.Tenant, "account": m.Account,
 		"currency": m.Currency, "reason": m.Reason}); err != nil {
 		return err
@@ -254,6 +276,9 @@ func (m *TopUp) check() error {
 }
 
 func (m *Account) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
 	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account,
 		"currency": m.Currency}); err != nil {
 		return err
@@ -281,6 +306,9 @@ func (m *Account) check() error {
 }
 
 func (m *Prices) check() error {
+	if err := checkIDs(m.Tenant, ""); err != nil {
+		return err
+	}
 	if err := missing(map[string]string{"card_version": m.CardVersion, "tenant": m.Tenant}); err != nil {
 		return err
 	}

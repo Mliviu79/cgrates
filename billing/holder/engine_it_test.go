@@ -76,7 +76,7 @@ func balanceOf(t *testing.T, eng Engine, account string) float64 {
 	t.Helper()
 	var acc engine.Account
 	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
-		&utils.AttrGetAccount{Tenant: "own:acme", Account: account}, &acc); err != nil {
+		&utils.AttrGetAccount{Tenant: "r-acme", Account: account}, &acc); err != nil {
 		t.Fatal(err)
 	}
 	for _, b := range acc.BalanceMap[utils.MetaMonetary] {

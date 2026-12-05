@@ -112,7 +112,7 @@ func TestTopUpIsAppliedOncePerID(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := eng.calls[0]
-	want := &v1.AttrTopUpOnce{Tenant: "own:acme", Account: "acc-1", BalanceID: mainBalance, Value: 50, Key: "tu-42"}
+	want := &v1.AttrTopUpOnce{Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 50, Key: "tu-42"}
 	if got.method != utils.APIerSv1TopUpOnce || *got.args.(*v1.AttrTopUpOnce) != *want {
 		t.Fatalf("call = %s %+v, want %s %+v", got.method, got.args, utils.APIerSv1TopUpOnce, want)
 	}

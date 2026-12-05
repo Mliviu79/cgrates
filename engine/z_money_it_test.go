@@ -21,10 +21,10 @@ import (
 //	docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine --appendonly yes --appendfsync always
 func TestMoneyWrite(t *testing.T) {
 	tests := map[string]func(*testing.T, string){
-		"RepeatedDebitChargesOnce": testMoneyRepeatedDebitChargesOnce,
-		"StaleAccountIsRefused": testMoneyStaleAccountIsRefused,
-		"AccountsAndRecordAreOneWrite": testMoneyAccountsAndRecordAreOneWrite,
-		"RepeatedRefundRefundsOnce": testMoneyRepeatedRefundRefundsOnce,
+		"RepeatedDebitChargesOnce":      testMoneyRepeatedDebitChargesOnce,
+		"StaleAccountIsRefused":         testMoneyStaleAccountIsRefused,
+		"AccountsAndRecordAreOneWrite":  testMoneyAccountsAndRecordAreOneWrite,
+		"RepeatedRefundRefundsOnce":     testMoneyRepeatedRefundRefundsOnce,
 		"DistinctRequestsAreAllCharged": testMoneyDistinctRequestsAreAllCharged,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {

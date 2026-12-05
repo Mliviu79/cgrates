@@ -574,7 +574,9 @@ func (cd *CallDescriptor) getCost() (*CallCost, error) {
 	cost := 0.0
 
 	for i, ts := range timespans {
-		ts.createIncrementsSlice()
+		if err = ts.createIncrementsSlice(); err != nil {
+			return &CallCost{Cost: -1}, err
+		}
 		// only add connect fee if this is the first/only call cost request
 		if cd.LoopIndex == 0 && i == 0 && ts.RateInterval != nil {
 			cost += ts.RateInterval.Rating.ConnectFee
@@ -640,7 +642,9 @@ func (origCD *CallDescriptor) getMaxSessionDuration(origAcc *Account, fltrS *Fil
 			}
 		}
 		if ts.Increments == nil {
-			ts.createIncrementsSlice()
+			if err = ts.createIncrementsSlice(); err != nil {
+				return 0, err
+			}
 		}
 		for _, incr := range ts.Increments {
 			totalCost += incr.Cost

@@ -228,7 +228,9 @@ func (b *Balance) GetMinutesForCredit(origCD *CallDescriptor, initialCredit floa
 	if cc.Cost > 0 {
 		duration = 0
 		for _, ts := range cc.Timespans {
-			ts.createIncrementsSlice()
+			if err := ts.createIncrementsSlice(); err != nil {
+				return 0, initialCredit
+			}
 			if cd.MaxRate > 0 && cd.MaxRateUnit > 0 {
 				rate, _, rateUnit := ts.RateInterval.GetRateParameters(ts.GetGroupStart())
 				if rate/float64(rateUnit.Nanoseconds()) > cd.MaxRate/float64(cd.MaxRateUnit.Nanoseconds()) {
@@ -526,7 +528,9 @@ func (b *Balance) debit(cd *CallDescriptor, ub *Account, moneyBalances Balances,
 			MatchedDestId:  destid,
 			RatingPlanId:   utils.MetaNone,
 		})
-		ts.createIncrementsSlice()
+		if err := ts.createIncrementsSlice(); err != nil {
+			return nil, err
+		}
 		//log.Printf("CC: %+v", ts)
 		for incIndex, inc := range ts.Increments {
 			//log.Printf("INCREMENET: %+v", inc)
@@ -598,7 +602,9 @@ func (b *Balance) debit(cd *CallDescriptor, ub *Account, moneyBalances Balances,
 			return nil, errors.New("timespan with no rate interval assigned")
 		}
 		if ts.Increments == nil {
-			ts.createIncrementsSlice()
+			if err := ts.createIncrementsSlice(); err != nil {
+				return nil, err
+			}
 		}
 		//log.Printf("TS: %+v", ts)
 
@@ -800,7 +806,9 @@ func (b *Balance) debitFromCost(cd *CallDescriptor, ub *Account, moneyBalances B
 			return nil, cdrCostToBeDebited, errors.New("timespan with no rate interval assigned")
 		}
 		if ts.Increments == nil {
-			ts.createIncrementsSlice()
+			if err := ts.createIncrementsSlice(); err != nil {
+				return nil, cdrCostToBeDebited, err
+			}
 		}
 		//log.Printf("TS: %+v", ts)
 

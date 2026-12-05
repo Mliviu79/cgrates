@@ -452,7 +452,7 @@ func (ts *TimeSpan) setRatingInfo(rp *RatingInfo) {
 	ts.RatingPlanId = rp.RatingPlanId
 }
 
-func (ts *TimeSpan) createIncrementsSlice() {
+func (ts *TimeSpan) createIncrementsSlice() (err error) {
 	if ts.RateInterval == nil {
 		return
 	}
@@ -469,7 +469,7 @@ func (ts *TimeSpan) createIncrementsSlice() {
 	if nbIncrements > config.CgrConfig().RalsCfg().MaxIncrements {
 		utils.Logger.Warning(fmt.Sprintf("error: <%s with %+v>, when creating increments slice, TimeSpan: %s", utils.ErrMaxIncrementsExceeded, nbIncrements, utils.ToJSON(ts)))
 		ts.Increments = make([]*Increment, 0)
-		return
+		return utils.ErrMaxIncrementsExceeded
 	}
 	incrementCost := ts.CalculateCost() / float64(nbIncrements)
 	incrementCost = utils.Round(incrementCost, globalRoundingDecimals, utils.MetaRoundingMiddle)
@@ -483,6 +483,7 @@ func (ts *TimeSpan) createIncrementsSlice() {
 	}
 	// put the rounded cost back in timespan
 	ts.Cost = incrementCost * float64(nbIncrements)
+	return
 }
 
 /*

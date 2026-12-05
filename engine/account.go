@@ -549,6 +549,9 @@ func (acc *Account) debitCreditBalance(cd *CallDescriptor, count bool, dryRun bo
 	leftCC, err = cd.getCost()
 	if err != nil {
 		utils.Logger.Err(fmt.Sprintf("Error getting new cost for balance subject: %v", err))
+		if err == utils.ErrMaxIncrementsExceeded {
+			return nil, err
+		}
 	}
 	if leftCC.Cost == 0 && len(leftCC.Timespans) > 0 {
 		// put AccountID information in increments
@@ -582,7 +585,9 @@ func (acc *Account) debitCreditBalance(cd *CallDescriptor, count bool, dryRun bo
 		leftCC.Timespans.Decompress()
 		for tsIndex, ts := range leftCC.Timespans {
 			if ts.Increments == nil {
-				ts.createIncrementsSlice()
+				if err = ts.createIncrementsSlice(); err != nil {
+					return nil, err
+				}
 			}
 
 			if tsIndex == 0 && ts.RateInterval.Rating.ConnectFee > 0 && cc.deductConnectFee && ok {
@@ -690,6 +695,9 @@ func (acc *Account) debitMonetaryBalance(cd *CallDescriptor, count bool, dryRun 
 	leftCC, err = cd.getCost()
 	if err != nil {
 		utils.Logger.Err(fmt.Sprintf("Error getting new cost for balance subject: %v", err))
+		if err == utils.ErrMaxIncrementsExceeded {
+			return nil, err
+		}
 	}
 	if leftCC.Cost == 0 && len(leftCC.Timespans) > 0 {
 		// put AccountID information in increments
@@ -723,7 +731,9 @@ func (acc *Account) debitMonetaryBalance(cd *CallDescriptor, count bool, dryRun 
 		leftCC.Timespans.Decompress()
 		for tsIndex, ts := range leftCC.Timespans {
 			if ts.Increments == nil {
-				ts.createIncrementsSlice()
+				if err = ts.createIncrementsSlice(); err != nil {
+					return nil, err
+				}
 			}
 
 			if tsIndex == 0 && ts.RateInterval.Rating.ConnectFee > 0 && cc.deductConnectFee && ok {

@@ -506,7 +506,7 @@ func TestResponderGetCost(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderGetCost, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderGetCost, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")
@@ -557,7 +557,7 @@ func TestResponderGetCostSet(t *testing.T) {
 		Account:     "acount",
 		Destination: "uk",
 	}
-	Cache.Set(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderGetCost, arg.CgrID),
+	Cache.Set(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderGetCost, arg.CallDescriptor),
 		&utils.CachedRPCResponse{Result: reply, Error: nil},
 		nil, true, utils.NonTransactional)
 
@@ -568,7 +568,7 @@ func TestResponderGetCostSet(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderGetCost, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderGetCost, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")
@@ -724,7 +724,7 @@ func TestResponderDebitSet(t *testing.T) {
 		Account:     "acount",
 		Destination: "uk",
 	}
-	key := utils.ConcatenatedKey(utils.ResponderDebit, arg.CgrID)
+	key := rpcCacheKey(utils.ResponderDebit, arg.CallDescriptor)
 	Cache.Set(utils.CacheRPCResponses, key,
 		&utils.CachedRPCResponse{Result: reply, Error: nil},
 		nil, true, utils.NonTransactional)
@@ -792,17 +792,9 @@ func TestResponderMaxDebit(t *testing.T) {
 	if err := rs.MaxDebit(context.Background(), arg, reply); err == nil || err != utils.ErrAccountNotFound {
 		t.Errorf("expected %+v ,received %+v", utils.ErrAccountNotFound, err)
 	}
-	exp := &utils.CachedRPCResponse{
-		Result: reply,
-		Error:  nil,
-	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderMaxDebit, arg.CgrID))
-
-	if !has {
-		t.Error("has no value")
-	}
-	if !reflect.DeepEqual(rcv, exp) {
-		t.Errorf("expected %v,received %v", utils.ToJSON(exp), utils.ToJSON(rcv))
+	// a failed debit charged nothing, so it must not be cached: a retry has to run again
+	if rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderMaxDebit, arg.CallDescriptor)); has {
+		t.Errorf("failed debit was cached: %v", utils.ToJSON(rcv))
 	}
 }
 
@@ -851,7 +843,7 @@ func TestResponderMaxDebitSet(t *testing.T) {
 		Account:     "acount",
 		Destination: "uk",
 	}
-	Cache.Set(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderMaxDebit, arg.CgrID),
+	Cache.Set(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderMaxDebit, arg.CallDescriptor),
 		&utils.CachedRPCResponse{Result: reply, Error: nil},
 		nil, true, utils.NonTransactional)
 	if err := rs.MaxDebit(context.Background(), arg, reply); err != nil {
@@ -861,7 +853,7 @@ func TestResponderMaxDebitSet(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderMaxDebit, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderMaxDebit, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")
@@ -925,7 +917,7 @@ func TestResponderRefundIncrements(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderRefundIncrements, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderRefundIncrements, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")
@@ -984,7 +976,7 @@ func TestResponderRefundIncrementsSet(t *testing.T) {
 		executingTriggers: false,
 	}
 
-	Cache.Set(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderRefundIncrements, arg.CgrID), &utils.CachedRPCResponse{
+	Cache.Set(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderRefundIncrements, arg.CallDescriptor), &utils.CachedRPCResponse{
 		Result: reply,
 		Error:  nil,
 	}, nil, true, utils.NonTransactional)
@@ -995,7 +987,7 @@ func TestResponderRefundIncrementsSet(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderRefundIncrements, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderRefundIncrements, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")
@@ -1061,7 +1053,7 @@ func TestResponderRefundRounding(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderRefundRounding, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderRefundRounding, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")
@@ -1119,7 +1111,7 @@ func TestResponderRefundRoundingSet(t *testing.T) {
 		UpdateTime:        time.Date(2021, 12, 1, 12, 0, 0, 0, time.UTC),
 		executingTriggers: false,
 	}
-	Cache.Set(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderRefundRounding, arg.CgrID),
+	Cache.Set(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderRefundRounding, arg.CallDescriptor),
 		&utils.CachedRPCResponse{Result: reply, Error: err},
 		nil, true, utils.NonTransactional)
 
@@ -1130,7 +1122,7 @@ func TestResponderRefundRoundingSet(t *testing.T) {
 		Result: reply,
 		Error:  nil,
 	}
-	rcv, has := Cache.Get(utils.CacheRPCResponses, utils.ConcatenatedKey(utils.ResponderRefundRounding, arg.CgrID))
+	rcv, has := Cache.Get(utils.CacheRPCResponses, rpcCacheKey(utils.ResponderRefundRounding, arg.CallDescriptor))
 
 	if !has {
 		t.Error("has no value")

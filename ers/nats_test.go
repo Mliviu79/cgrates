@@ -4,6 +4,7 @@
 package ers
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -134,8 +135,13 @@ func TestNatsERProcessMessageError3(t *testing.T) {
 		rdrErr:        make(chan error, 1),
 	}
 	msg := []byte(`{"invalid":"input"`)
-	errExpect := "unexpected end of JSON input"
-	if err := rdr.processMessage(msg); err == nil || err.Error() != errExpect {
+	errExpect := "unreadable message: unexpected end of JSON input"
+	err := rdr.processMessage(msg)
+	if err == nil || err.Error() != errExpect {
 		t.Errorf("Expected %v but received %v", errExpect, err)
+	}
+	// a message that can never be read is terminated, not redelivered
+	if !errors.Is(err, errUnreadableMsg) {
+		t.Errorf("Expected %v to wrap %v", err, errUnreadableMsg)
 	}
 }

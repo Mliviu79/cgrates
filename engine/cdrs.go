@@ -643,6 +643,14 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 	} else { // ChargerS not requested, charge the original event
 		cgrEvs = evs
 	}
+	var newIDs []string
+	defer func() { // the CDRs were not stored, the request can be repeated
+		if err != nil && err != utils.ErrExists && err != utils.ErrPartiallyExecuted {
+			for _, uID := range newIDs {
+				Cache.Remove(utils.CacheCDRIDs, uID, true, utils.NonTransactional)
+			}
+		}
+	}()
 	// Check if the unique ID was not already processed
 	if !args.reprocess {
 		for _, cgrEv := range cgrEvs {
@@ -667,6 +675,7 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 				cacheCommit(utils.NonTransactional), utils.NonTransactional); errCh != nil {
 				return nil, errCh
 			}
+			newIDs = append(newIDs, uID)
 		}
 	}
 	// Populate CDR list out of events
@@ -732,6 +741,12 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 			}
 		}
 	}
+	alreadyCharged := make(map[string]bool) // runs whose cost was debited before this request
+	for _, cdr := range cdrs {
+		if cdr != nil && cdr.CostDetails != nil {
+			alreadyCharged[cdr.RunID] = true
+		}
+	}
 	if args.ralS {
 		for i, cdr := range cdrs {
 			if !utils.AccountableRequestTypes.Has(cdr.RequestType) {
@@ -757,6 +772,9 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 	if args.store {
 		refundCDRCosts := func() { // will be used to refund all CDRs on errors
 			for _, cdr := range cdrs { // refund what we have charged since duplicates are not allowed
+				if alreadyCharged[cdr.RunID] {
+					continue
+				}
 				if _, errRfd := cdrS.refundEventCost(cdr.CostDetails,
 					cdr.RequestType, cdr.ToR); errRfd != nil {
 					utils.Logger.Warning(
@@ -849,9 +867,11 @@ func (cdrS *CDRServer) V1ProcessCDR(ctx *context.Context, cdr *CDRWithAPIOpts, r
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -943,9 +963,11 @@ func (cdrS *CDRServer) V1ProcessEvent(ctx *context.Context, arg *ArgV1ProcessEve
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -982,9 +1004,11 @@ func (cdrS *CDRServer) V2ProcessEvent(ctx *context.Context, arg *ArgV1ProcessEve
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: evs, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: evs, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -1090,9 +1114,11 @@ func (cdrS *CDRServer) V1StoreSessionCost(ctx *context.Context, attr *AttrCDRSSt
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 	if err = cdrS.storeSMCost(attr.Cost, attr.CheckDuplicate); err != nil {
@@ -1124,9 +1150,11 @@ func (cdrS *CDRServer) V2StoreSessionCost(ctx *context.Context, args *ArgsV2CDRS
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 	cc := args.Cost.CostDetails.AsCallCost(utils.EmptyString)

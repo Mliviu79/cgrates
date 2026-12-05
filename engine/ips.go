@@ -812,9 +812,11 @@ func (s *IPService) V1GetIPAllocationForEvent(ctx *context.Context, args *utils.
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -857,9 +859,11 @@ func (s *IPService) V1AuthorizeIP(ctx *context.Context, args *utils.CGREvent, re
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -917,9 +921,11 @@ func (s *IPService) V1AllocateIP(ctx *context.Context, args *utils.CGREvent, rep
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -978,9 +984,11 @@ func (s *IPService) V1ReleaseIP(ctx *context.Context, args *utils.CGREvent, repl
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 

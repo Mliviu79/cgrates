@@ -774,9 +774,11 @@ func (rS *ResourceService) V1GetResourcesForEvent(ctx *context.Context, args *ut
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -824,9 +826,11 @@ func (rS *ResourceService) V1AuthorizeResources(ctx *context.Context, args *util
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -891,9 +895,11 @@ func (rS *ResourceService) V1AllocateResources(ctx *context.Context, args *utils
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -962,9 +968,11 @@ func (rS *ResourceService) V1ReleaseResources(ctx *context.Context, args *utils.
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 

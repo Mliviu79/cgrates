@@ -2254,9 +2254,11 @@ func (sS *SessionS) BiRPCv1AuthorizeEvent(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: authReply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: authReply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -2816,9 +2818,11 @@ func (sS *SessionS) BiRPCv1InitiateSession(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 	syRequest := args.CGREvent.Event[utils.RequestType] == utils.MetaSy // check if event is a dimeter sy request
@@ -3107,9 +3111,11 @@ func (sS *SessionS) BiRPCv1UpdateSession(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -3287,9 +3293,11 @@ func (sS *SessionS) BiRPCv1TerminateSession(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 	syRequest := args.CGREvent.Event[utils.RequestType] == utils.MetaSy // check if event is a dimeter sy request
@@ -3389,6 +3397,12 @@ func (sS *SessionS) BiRPCv1TerminateSession(ctx *context.Context,
 				time.Sleep(fib())
 				continue
 			}
+			var ended bool
+			if ended, err = sS.sessionEnded(cgrID); err != nil {
+				return
+			} else if ended { // repeated request, the session was already charged
+				break
+			}
 			isMsg = true
 			if s, err = sS.initSession(args.CGREvent, sS.sBiRPCClients.BiJClntID(ctx.Client), ev.GetStringIgnoreErrors(utils.OriginID),
 				dbtItvl, isMsg, args.ForceDuration); err != nil {
@@ -3399,18 +3413,20 @@ func (sS *SessionS) BiRPCv1TerminateSession(ctx *context.Context,
 			}
 			break
 		}
-		if !isMsg {
-			s.UpdateSRuns(ev, sS.cgrCfg.SessionSCfg().AlterableFields)
-		}
-		s.Lock()
-		s.Chargeable = opts.GetBoolOrDefault(utils.OptsChargeable, true)
-		s.Unlock()
-		if err = sS.terminateSession(s,
-			ev.GetDurationPtrIgnoreErrors(utils.Usage),
-			ev.GetDurationPtrIgnoreErrors(utils.LastUsed),
-			ev.GetTimePtrIgnoreErrors(utils.AnswerTime, utils.EmptyString),
-			isMsg); err != nil {
-			return utils.NewErrRALs(err)
+		if s != nil {
+			if !isMsg {
+				s.UpdateSRuns(ev, sS.cgrCfg.SessionSCfg().AlterableFields)
+			}
+			s.Lock()
+			s.Chargeable = opts.GetBoolOrDefault(utils.OptsChargeable, true)
+			s.Unlock()
+			if err = sS.terminateSession(s,
+				ev.GetDurationPtrIgnoreErrors(utils.Usage),
+				ev.GetDurationPtrIgnoreErrors(utils.LastUsed),
+				ev.GetTimePtrIgnoreErrors(utils.AnswerTime, utils.EmptyString),
+				isMsg); err != nil {
+				return utils.NewErrRALs(err)
+			}
 		}
 	}
 	if args.ReleaseResources {
@@ -3502,9 +3518,11 @@ func (sS *SessionS) BiRPCv1ProcessCDR(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 	// in case that source don't exist add it
@@ -3705,9 +3723,11 @@ func (sS *SessionS) BiRPCv1ProcessMessage(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -3951,9 +3971,11 @@ func (sS *SessionS) BiRPCv1ProcessEvent(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -4444,9 +4466,11 @@ func (sS *SessionS) BiRPCv1GetCost(ctx *context.Context,
 			}
 			return cachedResp.Error
 		}
-		defer engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: rply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			engine.Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: rply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
 	}
 	// end of RPC caching
 
@@ -4663,6 +4687,7 @@ func (sS *SessionS) processCDR(cgrEv *utils.CGREvent, flags []string, rply *stri
 	s.updateSRuns(ev, sS.cgrCfg.SessionSCfg().AlterableFields)
 	// create one CGREvent for each session run
 	var withErrors bool
+	exists := true // all failed runs already have their CDR
 	for _, cgrEv := range s.asCGREvents() {
 		argsProc := &engine.ArgV1ProcessEvent{
 			Flags: []string{fmt.Sprintf("%s:false", utils.MetaChargers),
@@ -4679,10 +4704,13 @@ func (sS *SessionS) processCDR(cgrEv *utils.CGREvent, flags []string, rply *stri
 				fmt.Sprintf("<%s> error <%s> posting CDR with CGRID: <%s>",
 					utils.SessionS, err.Error(), cgrID))
 			withErrors = true
+			exists = exists && err.Error() == utils.ErrExists.Error()
 		}
 	}
 	if withErrors {
-		err = utils.ErrPartiallyExecuted
+		if err = utils.ErrPartiallyExecuted; exists {
+			err = utils.ErrExists
+		}
 	}
 	return
 

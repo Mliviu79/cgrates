@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -53,7 +54,7 @@ RPC method that provides the external RPC interface for getting the rating infor
 func (rs *Responder) GetCost(ctx *context.Context, arg *CallDescriptorWithAPIOpts, reply *CallCost) (err error) {
 	// RPC caching
 	if arg.CgrID != utils.EmptyString && config.CgrConfig().CacheCfg().Partitions[utils.CacheRPCResponses].Limit != 0 {
-		cacheKey := utils.ConcatenatedKey(utils.ResponderGetCost, arg.CgrID)
+		cacheKey := rpcCacheKey(utils.ResponderGetCost, arg.CallDescriptor)
 		refID := guardian.Guardian.GuardIDs("",
 			config.CgrConfig().GeneralCfg().LockingTimeout, cacheKey) // RPC caching needs to be atomic
 		defer guardian.Guardian.UnguardIDs(refID)
@@ -65,9 +66,13 @@ func (rs *Responder) GetCost(ctx *context.Context, arg *CallDescriptorWithAPIOpt
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			if err == nil { // nothing was charged otherwise
+				Cache.Set(utils.CacheRPCResponses, cacheKey,
+					&utils.CachedRPCResponse{Result: reply, Error: err},
+					nil, true, utils.NonTransactional)
+			}
+		}()
 	}
 	// end of RPC caching
 	if arg.Tenant == "" {
@@ -160,7 +165,7 @@ func (rs *Responder) Debit(ctx *context.Context, arg *CallDescriptorWithAPIOpts,
 		arg.Tenant = config.CgrConfig().GeneralCfg().DefaultTenant
 	}
 	if arg.CgrID != utils.EmptyString && config.CgrConfig().CacheCfg().Partitions[utils.CacheRPCResponses].Limit != 0 {
-		cacheKey := utils.ConcatenatedKey(utils.ResponderDebit, arg.CgrID)
+		cacheKey := rpcCacheKey(utils.ResponderDebit, arg.CallDescriptor)
 		refID := guardian.Guardian.GuardIDs("",
 			config.CgrConfig().GeneralCfg().LockingTimeout, cacheKey) // RPC caching needs to be atomic
 		defer guardian.Guardian.UnguardIDs(refID)
@@ -172,9 +177,13 @@ func (rs *Responder) Debit(ctx *context.Context, arg *CallDescriptorWithAPIOpts,
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			if err == nil { // nothing was charged otherwise
+				Cache.Set(utils.CacheRPCResponses, cacheKey,
+					&utils.CachedRPCResponse{Result: reply, Error: err},
+					nil, true, utils.NonTransactional)
+			}
+		}()
 	}
 	// end of RPC caching
 
@@ -218,9 +227,13 @@ func (rs *Responder) DebitMonetary(ctx *context.Context, cdr *CDRWithAPIOpts, re
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			if err == nil { // nothing was charged otherwise
+				Cache.Set(utils.CacheRPCResponses, cacheKey,
+					&utils.CachedRPCResponse{Result: reply, Error: err},
+					nil, true, utils.NonTransactional)
+			}
+		}()
 	}
 	// end of RPC caching
 
@@ -259,13 +272,26 @@ func (rs *Responder) DebitMonetary(ctx *context.Context, cdr *CDRWithAPIOpts, re
 	return
 }
 
+// rpcCacheKey identifies one request about a session: its runs and its consecutive debits each need their own response.
+func rpcCacheKey(method string, cd *CallDescriptor) string {
+	var cost float64
+	var usage time.Duration
+	for _, incr := range cd.Increments {
+		cost += incr.Cost * float64(max(incr.CompressFactor, 1))
+		usage += incr.Duration * time.Duration(max(incr.CompressFactor, 1))
+	}
+	return utils.ConcatenatedKey(method, cd.CgrID, cd.RunID, cd.ToR,
+		strconv.FormatInt(cd.TimeStart.UnixNano(), 10), strconv.FormatInt(cd.TimeEnd.UnixNano(), 10),
+		cd.DurationIndex.String(), usage.String(), strconv.FormatFloat(cost, 'g', -1, 64))
+}
+
 func (rs *Responder) MaxDebit(ctx *context.Context, arg *CallDescriptorWithAPIOpts, reply *CallCost) (err error) {
 	// RPC caching
 	if arg.Tenant == utils.EmptyString {
 		arg.Tenant = config.CgrConfig().GeneralCfg().DefaultTenant
 	}
 	if arg.CgrID != utils.EmptyString && config.CgrConfig().CacheCfg().Partitions[utils.CacheRPCResponses].Limit != 0 {
-		cacheKey := utils.ConcatenatedKey(utils.ResponderMaxDebit, arg.CgrID)
+		cacheKey := rpcCacheKey(utils.ResponderMaxDebit, arg.CallDescriptor)
 		refID := guardian.Guardian.GuardIDs("",
 			config.CgrConfig().GeneralCfg().LockingTimeout, cacheKey) // RPC caching needs to be atomic
 		defer guardian.Guardian.UnguardIDs(refID)
@@ -277,9 +303,13 @@ func (rs *Responder) MaxDebit(ctx *context.Context, arg *CallDescriptorWithAPIOp
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			if err == nil { // nothing was charged otherwise
+				Cache.Set(utils.CacheRPCResponses, cacheKey,
+					&utils.CachedRPCResponse{Result: reply, Error: err},
+					nil, true, utils.NonTransactional)
+			}
+		}()
 	}
 	// end of RPC caching
 	if arg.Subject == "" {
@@ -305,7 +335,7 @@ func (rs *Responder) RefundIncrements(ctx *context.Context, arg *CallDescriptorW
 		arg.Tenant = config.CgrConfig().GeneralCfg().DefaultTenant
 	}
 	if arg.CgrID != utils.EmptyString && config.CgrConfig().CacheCfg().Partitions[utils.CacheRPCResponses].Limit != 0 {
-		cacheKey := utils.ConcatenatedKey(utils.ResponderRefundIncrements, arg.CgrID)
+		cacheKey := rpcCacheKey(utils.ResponderRefundIncrements, arg.CallDescriptor)
 		refID := guardian.Guardian.GuardIDs("",
 			config.CgrConfig().GeneralCfg().LockingTimeout, cacheKey) // RPC caching needs to be atomic
 		defer guardian.Guardian.UnguardIDs(refID)
@@ -317,9 +347,13 @@ func (rs *Responder) RefundIncrements(ctx *context.Context, arg *CallDescriptorW
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			if err == nil { // nothing was charged otherwise
+				Cache.Set(utils.CacheRPCResponses, cacheKey,
+					&utils.CachedRPCResponse{Result: reply, Error: err},
+					nil, true, utils.NonTransactional)
+			}
+		}()
 	}
 	// end of RPC caching
 
@@ -346,7 +380,7 @@ func (rs *Responder) RefundRounding(ctx *context.Context, arg *CallDescriptorWit
 		arg.Tenant = config.CgrConfig().GeneralCfg().DefaultTenant
 	}
 	if arg.CgrID != utils.EmptyString && config.CgrConfig().CacheCfg().Partitions[utils.CacheRPCResponses].Limit != 0 {
-		cacheKey := utils.ConcatenatedKey(utils.ResponderRefundRounding, arg.CgrID)
+		cacheKey := rpcCacheKey(utils.ResponderRefundRounding, arg.CallDescriptor)
 		refID := guardian.Guardian.GuardIDs("",
 			config.CgrConfig().GeneralCfg().LockingTimeout, cacheKey) // RPC caching needs to be atomic
 		defer guardian.Guardian.UnguardIDs(refID)
@@ -358,9 +392,13 @@ func (rs *Responder) RefundRounding(ctx *context.Context, arg *CallDescriptorWit
 			}
 			return cachedResp.Error
 		}
-		defer Cache.Set(utils.CacheRPCResponses, cacheKey,
-			&utils.CachedRPCResponse{Result: reply, Error: err},
-			nil, true, utils.NonTransactional)
+		defer func() {
+			if err == nil { // nothing was charged otherwise
+				Cache.Set(utils.CacheRPCResponses, cacheKey,
+					&utils.CachedRPCResponse{Result: reply, Error: err},
+					nil, true, utils.NonTransactional)
+			}
+		}()
 	}
 
 	if arg.Subject == "" {

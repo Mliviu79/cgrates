@@ -24,6 +24,9 @@ type Holder struct {
 	Engine    Engine
 	Positions Positions
 	Parents   Parents
+	Credit    *Credit
+	// TickEvery is how often running calls are checked against their accounts' credit.
+	TickEvery time.Duration
 	Lease     *Lease
 	Log       *slog.Logger
 	// CallTimeout bounds the engine calls of one message.
@@ -46,9 +49,20 @@ func (h *Holder) Run(ctx context.Context) error {
 		defer close(kept)
 		cancel(h.Lease.Keep(runCtx, rev))
 	}()
+	if err := h.Credit.Load(runCtx); err != nil {
+		cancel(nil)
+		<-kept
+		return err
+	}
+	ticked := make(chan struct{})
+	go func() {
+		defer close(ticked)
+		h.tick(runCtx)
+	}()
 	err = h.consume(runCtx)
 	cancel(nil)
 	<-kept
+	<-ticked
 	if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause // the lease is lost: nothing to release
 	}
@@ -131,7 +145,10 @@ func (h *Holder) handle(ctx context.Context, seq uint64, subject string, data []
 			refused = applyErr
 			return nil
 		}
-		return applyErr
+		if applyErr != nil {
+			return applyErr
+		}
+		return h.credit(ctx, msg)
 	}); err != nil {
 		return err
 	}
@@ -141,6 +158,49 @@ func (h *Holder) handle(ctx context.Context, seq uint64, subject string, data []
 	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
 		return h.Positions.Advance(ctx, seq)
 	})
+}
+
+// credit tells the credit states what a message changed.
+func (h *Holder) credit(ctx context.Context, msg any) error {
+	switch m := msg.(type) {
+	case *contract.Usage:
+		ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+		if err := h.Credit.OnMoney(ctx, ref); err != nil {
+			return err
+		}
+		parent, err := h.Parents.Parent(ctx, m.Tenant, m.Account)
+		if err != nil || parent == nil {
+			return err
+		}
+		return h.Credit.OnMoney(ctx, *parent)
+	case *contract.TopUp:
+		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+	case *contract.Account:
+		return h.Credit.OnAccount(ctx, m)
+	case *contract.CallAnswered:
+		return h.Credit.OnAnswered(ctx, m)
+	case *contract.CallEnded:
+		return h.Credit.OnEnded(ctx, m)
+	}
+	return nil
+}
+
+// tick checks running calls against their accounts' credit until ctx ends.
+func (h *Holder) tick(ctx context.Context) {
+	t := time.NewTicker(h.TickEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			tickCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+			if err := h.Credit.Tick(tickCtx, now); err != nil {
+				h.Log.Error("credit check failed", "error", err)
+			}
+			cancel()
+		}
+	}
 }
 
 func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do func(context.Context) error) error {

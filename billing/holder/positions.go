@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -84,6 +85,8 @@ type Parents interface {
 	SetParent(ctx context.Context, tenant, account string, parent *contract.AccountRef) error
 	// HasChildren reports whether tenant/account is another account's parent.
 	HasChildren(ctx context.Context, tenant, account string) (bool, error)
+	// Children lists the accounts whose parent is tenant/account.
+	Children(ctx context.Context, tenant, account string) ([]contract.AccountRef, error)
 }
 
 // RedisParents keeps each account's parent under Prefix+"parent:"+tenant+":"+account; ids hold no ':'.
@@ -146,6 +149,23 @@ func (p *RedisParents) SetParent(ctx context.Context, tenant, account string, pa
 func (p *RedisParents) HasChildren(ctx context.Context, tenant, account string) (bool, error) {
 	n, err := p.Client.Do(ctx, p.Client.B().Scard().Key(p.children(tenant, account)).Build()).AsInt64()
 	return n > 0, err
+}
+
+// Children implements Parents.
+func (p *RedisParents) Children(ctx context.Context, tenant, account string) ([]contract.AccountRef, error) {
+	members, err := p.Client.Do(ctx, p.Client.B().Smembers().Key(p.children(tenant, account)).Build()).AsStrSlice()
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]contract.AccountRef, 0, len(members))
+	for _, m := range members {
+		t, a, ok := strings.Cut(m, ":")
+		if !ok {
+			return nil, fmt.Errorf("child %q of %s/%s is not tenant:account", m, tenant, account)
+		}
+		refs = append(refs, contract.AccountRef{Tenant: t, Account: a})
+	}
+	return refs, nil
 }
 
 func doAll(ctx context.Context, c rueidis.Client, cmds rueidis.Commands) error {

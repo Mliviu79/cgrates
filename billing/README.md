@@ -24,10 +24,21 @@ holder.
 An account may name a parent account (any tenant, one level): each usage line is then charged to the account at
 its card and to the parent at `wholesale_card_version`, each with its own key. Parents live in `<prefix>parent:*`.
 
+## Credit states
+
+Each account is healthy, low or exhausted, from its balance plus credit limit less its calls' estimated cost (rate
+stamped at answer times seconds, kept for `-settle-grace` after the end until the usage lines are charged). Low:
+what is left would not cover one more `-grant-window` for each running call and one new call; healthy again at
+`-recovery` times that. Exhausted: nothing left, or the account is not active. A child's state is the worse of its
+own and its parent's. Each change is written to the `entitle` bucket (key `tenant.account`) and published on
+`billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A
+postpaid account is warned once at `-warn-at` of its credit limit.
+
 ## Stream and bucket
 
 Created by the operator, not by the holder: stream `BILLING` with subjects `billing.in.>` (file storage, three
-replicas in production), key-value bucket `billing_holder` with TTL equal to `-lease-ttl`.
+replicas in production), key-value bucket `billing_holder` with TTL equal to `-lease-ttl`, key-value bucket `entitle`, and a stream
+capturing `billing.out.state`.
 
 ## Tests
 

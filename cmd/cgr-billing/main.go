@@ -28,6 +28,9 @@ type config struct {
 	redisAddr, redisUser, redisPassword, prefix   string
 	redisDB                                       int
 	callTimeout, maxBackoff                       time.Duration
+	entitleBucket                                 string
+	credit                                        holder.CreditConfig
+	tickEvery                                     time.Duration
 }
 
 func main() {
@@ -47,6 +50,12 @@ func main() {
 	flag.StringVar(&c.prefix, "prefix", "billing_holder:", "prefix of the holder's Redis keys")
 	flag.DurationVar(&c.callTimeout, "call-timeout", 30*time.Second, "bound on the engine calls of one message")
 	flag.DurationVar(&c.maxBackoff, "max-backoff", 30*time.Second, "longest wait between attempts at a message")
+	flag.StringVar(&c.entitleBucket, "entitle-bucket", "entitle", "key-value bucket of the accounts' entitlements")
+	flag.DurationVar(&c.credit.GrantWindow, "grant-window", time.Minute, "call time one grant covers")
+	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
+	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", 2*time.Minute, "how long an ended call's estimated cost counts")
+	flag.Float64Var(&c.credit.WarnAt, "warn-at", 0.9, "share of a credit limit used at which the account is warned")
+	flag.DurationVar(&c.tickEvery, "tick", time.Second, "how often running calls are checked against their credit")
 	flag.Parse()
 	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")
 
@@ -86,6 +95,10 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	} else if status.TTL() != c.leaseTTL {
 		return fmt.Errorf("lease bucket %s has TTL %s, want %s", c.leaseBucket, status.TTL(), c.leaseTTL)
 	}
+	entitle, err := js.KeyValue(ctx, c.entitleBucket)
+	if err != nil {
+		return fmt.Errorf("entitlement bucket %s: %w", c.entitleBucket, err)
+	}
 	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{c.redisAddr}, SelectDB: c.redisDB,
 		Username: c.redisUser, Password: c.redisPassword, DisableCache: true})
 	if err != nil {
@@ -100,11 +113,16 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	if err := holder.CheckEngine(ctx, eng); err != nil {
 		return err
 	}
+	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
 	h := &holder.Holder{
-		Stream:      stream,
-		Engine:      eng,
-		Positions:   &holder.RedisPositions{Client: rc, Prefix: c.prefix},
-		Parents:     &holder.RedisParents{Client: rc, Prefix: c.prefix},
+		Stream:    stream,
+		Engine:    eng,
+		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix},
+		Parents:   parents,
+		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents,
+			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
+			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
+		TickEvery:   c.tickEvery,
 		Lease:       &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
 		Log:         log,
 		CallTimeout: c.callTimeout,

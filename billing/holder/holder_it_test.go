@@ -50,6 +50,19 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer js.DeleteKeyValue(context.Background(), "billing_holder_"+run)
+	entitle, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "entitle_" + run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer js.DeleteKeyValue(context.Background(), "entitle_"+run)
+	if err := js.DeleteStream(ctx, "BILLING_OUT_IT"); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "BILLING_OUT_IT",
+		Subjects: []string{NoticeSubject}}); err != nil {
+		t.Fatal(err)
+	}
+	defer js.DeleteStream(context.Background(), "BILLING_OUT_IT")
 	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
 		SelectDB: 11, DisableCache: true})
 	if err != nil {
@@ -97,9 +110,14 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	positions := &RedisPositions{Client: rc, Prefix: "billing_holder_" + run + ":"}
 	runHolder := func(name string) {
 		t.Helper()
-		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: &RedisParents{Client: rc, Prefix: positions.Prefix},
-			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
-			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
+		parents := &RedisParents{Client: rc, Prefix: positions.Prefix}
+		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: parents,
+			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
+				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
+				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
+			TickEvery: 100 * time.Millisecond,
+			Lease:     &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
+			Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 100 * time.Millisecond}
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
@@ -126,6 +144,14 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	runHolder("first")
 	if got := balanceOf(t, eng, account); math.Abs(got-want) > 1e-9 {
 		t.Fatalf("balance %v, want %v", got, want)
+	}
+	entry, err := entitle.Get(ctx, "r-acme."+account)
+	if err != nil {
+		t.Fatalf("no entitlement for the account: %v", err)
+	}
+	var e Entitlement
+	if err := json.Unmarshal(entry.Value(), &e); err != nil || e.CreditState != StateHealthy {
+		t.Fatalf("entitlement %s (%v), want healthy", entry.Value(), err)
 	}
 	refused, err := rc.Do(ctx, rc.B().Llen().Key(positions.Prefix+"refused").Build()).AsInt64()
 	if err != nil || refused != 1 {

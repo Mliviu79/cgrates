@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/utils"
 )
 
 type fakePositions struct {
@@ -48,7 +49,10 @@ func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) 
 }
 
 func newTestHolder(eng Engine, pos Positions) *Holder {
-	return &Holder{Engine: eng, Positions: pos, Parents: newFakeParents(), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	parents := newFakeParents()
+	return &Holder{Engine: eng, Positions: pos, Parents: parents,
+		Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents, Store: newFakeCreditStore(),
+			Out: &fakePublisher{}, accounts: map[contract.AccountRef]*account{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout: time.Second, MaxBackoff: time.Millisecond}
 }
 
@@ -68,8 +72,14 @@ func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
 		readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 3 || pos.applied != 7 {
-		t.Fatalf("%d calls, applied %d; want 3 calls and 7", len(eng.calls), pos.applied)
+	charges := 0
+	for _, c := range eng.calls {
+		if c.method == utils.CDRsV2ProcessEvent {
+			charges++
+		}
+	}
+	if charges != 3 || pos.applied != 7 {
+		t.Fatalf("%d charge attempts, applied %d; want 3 and 7", charges, pos.applied)
 	}
 }
 

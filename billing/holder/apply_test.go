@@ -23,9 +23,10 @@ type call struct {
 
 // fakeEngine records calls and answers CDRsV2.ProcessEvent with cost.
 type fakeEngine struct {
-	calls []call
-	cost  any
-	err   error
+	calls    []call
+	cost     any
+	err      error
+	balances map[string]float64 // by tenant/account
 }
 
 func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) error {
@@ -36,6 +37,13 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 	switch r := reply.(type) {
 	case *string:
 		*r = utils.OK
+	case *engine.Account:
+		a := args.(*utils.AttrGetAccount)
+		v, ok := f.balances[a.Tenant+"/"+a.Account]
+		if !ok {
+			return utils.ErrNotFound
+		}
+		*r = engine.Account{BalanceMap: map[string]engine.Balances{utils.MetaMonetary: {{ID: mainBalance, Value: v}}}}
 	case *[]*utils.EventWithFlags:
 		ev := args.(*engine.ArgV1ProcessEvent).Event
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: f.cost}}}
@@ -176,6 +184,16 @@ func (f fakeParents) SetParent(_ context.Context, tenant, account string, parent
 	}
 	f[contract.AccountRef{Tenant: tenant, Account: account}] = *parent
 	return nil
+}
+
+func (f fakeParents) Children(_ context.Context, tenant, account string) ([]contract.AccountRef, error) {
+	var out []contract.AccountRef
+	for child, p := range f {
+		if p == (contract.AccountRef{Tenant: tenant, Account: account}) {
+			out = append(out, child)
+		}
+	}
+	return out, nil
 }
 
 func (f fakeParents) HasChildren(_ context.Context, tenant, account string) (bool, error) {

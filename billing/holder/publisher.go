@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -51,6 +52,17 @@ func (p *NATSPublisher) Notify(ctx context.Context, n Notice) error {
 		return err
 	}
 	_, err = p.JS.Publish(ctx, NoticeSubject, b)
+	return err
+}
+
+// Charged implements Publisher: the charge key is the message id, so the stream drops a resend within its
+// duplicate window; a reader keeps one charge per key for any resend after it.
+func (p *NATSPublisher) Charged(ctx context.Context, c contract.Charge) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = p.JS.Publish(ctx, contract.SubjectCharge, b, jetstream.WithMsgID(c.Key))
 	return err
 }
 

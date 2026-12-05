@@ -455,3 +455,34 @@ func decodeVersioned(data []byte, into any) error {
 	}
 	return nil
 }
+
+// SubjectCharge carries each charge the holder applied, for usage history and invoices.
+const SubjectCharge = "billing.out.charge"
+
+// Charge layers.
+const (
+	LayerOwn       = "own"       // the account's own charge at its card
+	LayerWholesale = "wholesale" // the parent's charge for its child's usage
+)
+
+// Charge is one charge the holder applied; Key is unique per charge, so a reader that sees one twice keeps one.
+type Charge struct {
+	V           int       `json:"v"`
+	Key         string    `json:"key"`
+	Layer       string    `json:"layer"`
+	LineID      string    `json:"line_id"`
+	CallID      string    `json:"call_id"`
+	Tenant      string    `json:"tenant"`
+	Account     string    `json:"account"`
+	OrgID       string    `json:"org_id"`
+	CampaignID  string    `json:"campaign_id,omitempty"`
+	OccurredAt  time.Time `json:"occurred_at"`
+	Role        string    `json:"role"`
+	Provider    string    `json:"provider"`
+	Model       string    `json:"model"`
+	Dimension   string    `json:"dimension"`
+	Count       Decimal   `json:"count"`
+	KeyOwner    KeyOwner  `json:"key_owner"`
+	CardVersion string    `json:"card_version"`
+	Cost        Decimal   `json:"cost"` // rated cost; with key_owner tenant it moved no money
+}

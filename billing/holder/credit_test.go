@@ -57,6 +57,12 @@ type fakePublisher struct {
 	entitled map[string]string // credit state by tenant.account
 	notices  []Notice
 	commands []command
+	charges  []contract.Charge
+}
+
+func (p *fakePublisher) Charged(_ context.Context, c contract.Charge) error {
+	p.charges = append(p.charges, c)
+	return nil
 }
 
 func (p *fakePublisher) Entitle(_ context.Context, e Entitlement) error {

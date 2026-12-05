@@ -59,7 +59,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "BILLING_OUT_IT",
-		Subjects: []string{NoticeSubject}}); err != nil {
+		Subjects: []string{"billing.out.>"}}); err != nil {
 		t.Fatal(err)
 	}
 	defer js.DeleteStream(context.Background(), "BILLING_OUT_IT")
@@ -169,6 +169,18 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	var e Entitlement
 	if err := json.Unmarshal(entry.Value(), &e); err != nil || e.CreditState != StateHealthy {
 		t.Fatalf("entitlement %s (%v), want healthy", entry.Value(), err)
+	}
+	out, err := js.Stream(ctx, "BILLING_OUT_IT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	charges, err := out.Info(ctx, jetstream.WithSubjectFilter(contract.SubjectCharge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2 distinct usage lines + 1 repeat; the repeat's charge is dropped as a duplicate message id
+	if got := charges.State.Subjects[contract.SubjectCharge]; got != 2 {
+		t.Fatalf("%d charges published, want 2", got)
 	}
 	refused, err := rc.Do(ctx, rc.B().Llen().Key(positions.Prefix+"refused").Build()).AsInt64()
 	if err != nil || refused != 1 {

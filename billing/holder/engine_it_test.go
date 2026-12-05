@@ -59,7 +59,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage_seconds.json", 50 - 1250*0.30/1e6 - 0.0272}, // 67.42 s billed as 68 s at 0.024 per 60 s
 			}
 			for i, s := range steps {
-				if err := apply(t.Context(), eng, newFakeParents(), msg(s.subject, s.fixture)); err != nil {
+				if _, err := apply(t.Context(), eng, newFakeParents(), msg(s.subject, s.fixture)); err != nil {
 					t.Fatalf("step %d %s: %v", i, s.fixture, err)
 				}
 				if s.balance == 0 {
@@ -132,7 +132,7 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 		topUp("platform", reseller), topUp("r-acme", customer),
 		usage, usage, // repeated: each layer charged once
 	} {
-		if err := apply(t.Context(), eng, parents, msg); err != nil {
+		if _, err := apply(t.Context(), eng, parents, msg); err != nil {
 			t.Fatalf("message %d: %v", i, err)
 		}
 	}

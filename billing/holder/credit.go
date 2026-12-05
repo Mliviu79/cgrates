@@ -80,6 +80,8 @@ type Publisher interface {
 	Notify(ctx context.Context, n Notice) error
 	// Command sends a command to a running call.
 	Command(ctx context.Context, callID, cmd, reason string) error
+	// Charged publishes a charge the holder applied.
+	Charged(ctx context.Context, c contract.Charge) error
 }
 
 // Entitlement is what a runtime admits a call against.

@@ -41,20 +41,21 @@ const wholesaleSuffix = "/wholesale"
 var errRating = errors.New("usage line not rated")
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.
-func apply(ctx context.Context, eng Engine, parents Parents, msg any) error {
+// It returns the charges a usage line made, to be published once the message is applied.
+func apply(ctx context.Context, eng Engine, parents Parents, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
 		return applyUsage(ctx, eng, parents, m)
 	case *contract.TopUp:
-		return applyTopUp(ctx, eng, m)
+		return nil, applyTopUp(ctx, eng, m)
 	case *contract.Account:
-		return applyAccount(ctx, eng, parents, m)
+		return nil, applyAccount(ctx, eng, parents, m)
 	case *contract.Prices:
-		return applyPrices(ctx, eng, m)
+		return nil, applyPrices(ctx, eng, m)
 	case *contract.CallAnswered, *contract.CallEnded:
-		return nil // they drive the credit state, which the usage lines settle
+		return nil, nil // they drive the credit state, which the usage lines settle
 	default:
-		return fmt.Errorf("no engine call for %T", msg)
+		return nil, fmt.Errorf("no engine call for %T", msg)
 	}
 }
 
@@ -72,28 +73,37 @@ var usageFlags = []string{
 
 // applyUsage charges the account at its card and, when the account has a parent, the parent at the wholesale card.
 // Each charge has its own key, so a replay redoes only the one that is missing.
-func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Usage) error {
+func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Usage) ([]contract.Charge, error) {
 	parent, err := parents.Parent(ctx, m.Tenant, m.Account)
 	if err != nil {
-		return fmt.Errorf("read parent: %w", err)
+		return nil, fmt.Errorf("read parent: %w", err)
 	}
 	if parent != nil && m.WholesaleCardVersion == "" {
-		return fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version", errRefused,
-			m.LineID, m.Tenant, m.Account)
+		return nil, fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version",
+			errRefused, m.LineID, m.Tenant, m.Account)
 	}
-	if err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID); err != nil {
-		return err
+	own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID)
+	if err != nil {
+		return nil, err
 	}
+	own.Layer = contract.LayerOwn
 	if parent == nil {
-		return nil
+		return []contract.Charge{own}, nil
 	}
-	return charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion, m.LineID+wholesaleSuffix)
+	wholesale, err := charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion,
+		m.LineID+wholesaleSuffix)
+	if err != nil {
+		return nil, err
+	}
+	wholesale.Layer = contract.LayerWholesale
+	return []contract.Charge{own, wholesale}, nil
 }
 
-func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string) error {
+func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string) (
+	contract.Charge, error) {
 	usage, err := scaled(m.Count)
 	if err != nil {
-		return fmt.Errorf("count: %w", err)
+		return contract.Charge{}, fmt.Errorf("count: %w", err)
 	}
 	reqType := utils.MetaPostpaid
 	if m.KeyOwner == contract.KeyOwnerTenant {
@@ -124,18 +134,24 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 	}
 	var out []*utils.EventWithFlags
 	if err := eng.Call(ctx, utils.CDRsV2ProcessEvent, args, &out); err != nil {
-		return err
+		return contract.Charge{}, err
 	}
 	if len(out) == 0 {
-		return fmt.Errorf("%w: %s: no rated event", errRating, key)
+		return contract.Charge{}, fmt.Errorf("%w: %s: no rated event", errRating, key)
 	}
+	var total float64
 	for _, ev := range out {
 		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
 		if err != nil || cost < 0 {
-			return fmt.Errorf("%w: %s: %v", errRating, key, ev.Event[utils.ExtraInfo])
+			return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRating, key, ev.Event[utils.ExtraInfo])
 		}
+		total += cost
 	}
-	return nil
+	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: tenant,
+		Account: account, OrgID: m.OrgID, CampaignID: m.CampaignID, OccurredAt: m.OccurredAt, Role: m.Role,
+		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
+		CardVersion: cardVersion,
+		Cost:        contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil
 }
 
 func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {

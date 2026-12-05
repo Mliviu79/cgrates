@@ -35,6 +35,13 @@ own and its parent's. Each change is written to the `entitle` bucket (key `tenan
 postpaid account is warned once at `-warn-at` of its credit limit. A child's calls also drain its parent at the
 `wholesale_rate` stamped at admission.
 
+## Charge feed
+
+Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,
+tenant, account, org, campaign, model, dimension, count, card version, cost). The key is the message id, so the
+stream drops a resend within its duplicate window; a reader keeps one charge per key for any later replay. This is
+the usage history: the holder stores no CDRs.
+
 ## Grants
 
 The active holder answers `billing.grant` (request/reply): call time up to what the account and its parent can
@@ -46,7 +53,7 @@ are holds, not money: the call's usage lines settle what it cost, so a grant los
 
 Created by the operator, not by the holder: stream `BILLING` with subjects `billing.in.>` (file storage, three
 replicas in production), key-value bucket `billing_holder` with TTL equal to `-lease-ttl`, key-value bucket `entitle`, and a stream
-capturing `billing.out.state`.
+capturing `billing.out.>` (state notices and charges).
 
 ## Tests
 

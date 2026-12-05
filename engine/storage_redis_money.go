@@ -1,0 +1,111 @@
+// Copyright ITsysCOM GmbH
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/cgrates/cgrates/utils"
+	"github.com/redis/rueidis"
+)
+
+const (
+	// redisAccountVersionPrefix keys an account's version beside the account (see Account.Version).
+	redisAccountVersionPrefix = "accver_"
+	// redisMoneyRecordPrefix keys the money records (see MoneyRecord).
+	redisMoneyRecordPrefix = "mnyrec_"
+)
+
+// redisMoneyWrite stores the accounts and the record in one script, which Redis runs atomically.
+// KEYS: record, then account and version key per account. ARGV: record (empty for none), then
+// the version read and the new account per account. Durable only with appendfsync always.
+var redisMoneyWrite = rueidis.NewLuaScript(`
+if ARGV[1] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then return 'EXISTS' end
+local n = (#KEYS - 1) / 2
+for i = 1, n do
+  local v = redis.call('GET', KEYS[2 * i + 1]) or '0'
+  if v ~= ARGV[2 * i] then return 'ACCOUNT_CHANGED' end
+end
+for i = 1, n do
+  redis.call('SET', KEYS[2 * i], ARGV[2 * i + 1])
+  redis.call('SET', KEYS[2 * i + 1], tostring(tonumber(ARGV[2 * i]) + 1))
+end
+if ARGV[1] ~= '' then redis.call('SET', KEYS[1], ARGV[1]) end
+return 'OK'
+`)
+
+// SetAccountsWithRecordDrv implements MoneyWriter with one Lua script.
+func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
+	keys := []string{redisMoneyRecordPrefix}
+	args := []string{utils.EmptyString}
+	if rec != nil {
+		b, err := rs.ms.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		keys[0] += rec.Key
+		args[0] = string(b)
+	}
+	now := time.Now()
+	for _, acc := range accs {
+		next := *acc
+		next.Version = acc.Version + 1
+		next.UpdateTime = now
+		b, err := rs.ms.Marshal(&next)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
+		args = append(args, strconv.FormatInt(acc.Version, 10), string(b))
+	}
+	res, err := redisMoneyWrite.Exec(context.Background(), rs.client, keys, args).ToString()
+	if err != nil {
+		return err
+	}
+	switch res {
+	case "OK":
+	case utils.ErrExists.Error():
+		return utils.ErrExists
+	case utils.ErrAccountChanged.Error():
+		return utils.ErrAccountChanged
+	default:
+		return fmt.Errorf("unexpected money write reply %q", res)
+	}
+	for _, acc := range accs {
+		acc.Version++
+		acc.UpdateTime = now
+	}
+	return nil
+}
+
+// GetMoneyRecordDrv implements MoneyWriter.
+func (rs *RedisStorage) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
+	var values []byte
+	if err := rs.Cmd(&values, redis_GET, redisMoneyRecordPrefix+key); err != nil {
+		return nil, err
+	}
+	if len(values) == 0 {
+		return nil, utils.ErrNotFound
+	}
+	rec := new(MoneyRecord)
+	if err := rs.ms.Unmarshal(values, rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// accountVersion reads the version stored beside an account; an account written before versions existed has 0.
+func (rs *RedisStorage) accountVersion(id string) (int64, error) {
+	var values []byte
+	if err := rs.Cmd(&values, redis_GET, redisAccountVersionPrefix+id); err != nil {
+		return 0, err
+	}
+	if len(values) == 0 {
+		return 0, nil
+	}
+	return strconv.ParseInt(string(values), 10, 64)
+}

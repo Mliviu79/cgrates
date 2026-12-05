@@ -818,6 +818,9 @@ func (rs *RedisStorage) GetAccountDrv(key string) (ub *Account, err error) {
 	if err = rs.ms.Unmarshal(values, ub); err != nil {
 		return nil, err
 	}
+	if ub.Version, err = rs.accountVersion(key); err != nil {
+		return nil, err
+	}
 	return ub, nil
 }
 
@@ -827,11 +830,14 @@ func (rs *RedisStorage) SetAccountDrv(acc *Account) (err error) {
 	if result, err = rs.ms.Marshal(acc); err != nil {
 		return
 	}
-	return rs.Cmd(nil, redis_SET, utils.AccountPrefix+acc.ID, string(result))
+	if err = rs.Cmd(nil, redis_SET, utils.AccountPrefix+acc.ID, string(result)); err != nil {
+		return
+	}
+	return rs.Cmd(nil, redis_SET, redisAccountVersionPrefix+acc.ID, strconv.FormatInt(acc.Version, 10))
 }
 
 func (rs *RedisStorage) RemoveAccountDrv(key string) (err error) {
-	return rs.Cmd(nil, redis_DEL, utils.AccountPrefix+key)
+	return rs.Cmd(nil, redis_DEL, utils.AccountPrefix+key, redisAccountVersionPrefix+key)
 }
 
 // Limit will only retrieve the last n items out of history, newest first

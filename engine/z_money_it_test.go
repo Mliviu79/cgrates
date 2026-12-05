@@ -14,32 +14,64 @@ import (
 	"github.com/cgrates/cgrates/utils"
 )
 
-// The money write needs MongoDB as a replica set (transactions), for example:
+// The money write needs MongoDB as a replica set (transactions) and Redis, for example:
 //
 //	docker run -d -p 127.0.0.1:27017:27017 mongo:8 --replSet rs0
 //	docker exec <id> mongosh --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-func newMoneyMongoDM(t *testing.T) (*MongoStorage, *DataManager) {
+//	docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine --appendonly yes --appendfsync always
+func TestMoneyWrite(t *testing.T) {
+	tests := map[string]func(*testing.T, string){
+		"RepeatedDebitChargesOnce": testMoneyRepeatedDebitChargesOnce,
+		"StaleAccountIsRefused": testMoneyStaleAccountIsRefused,
+		"AccountsAndRecordAreOneWrite": testMoneyAccountsAndRecordAreOneWrite,
+		"RepeatedRefundRefundsOnce": testMoneyRepeatedRefundRefundsOnce,
+		"DistinctRequestsAreAllCharged": testMoneyDistinctRequestsAreAllCharged,
+	}
+	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
+		for name, test := range tests {
+			t.Run(backend+"/"+name, func(t *testing.T) { test(t, backend) })
+		}
+	}
+}
+
+func newMoneyDM(t *testing.T, backend string) (MoneyWriter, *DataManager) {
 	t.Helper()
 	cfg := config.NewDefaultCGRConfig()
-	ms, err := NewMongoStorage("mongodb", "127.0.0.1", "27017", "cgrates_money_it?directConnection=true", "", "",
-		utils.MsgPack, utils.DataDB, nil, 10*time.Second)
-	if err != nil {
-		t.Fatal(err)
+	var db DataDB
+	var mw MoneyWriter
+	switch backend {
+	case utils.MetaMongo:
+		ms, err := NewMongoStorage("mongodb", "127.0.0.1", "27017", "cgrates_money_it?directConnection=true", "", "",
+			utils.MsgPack, utils.DataDB, nil, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = ms.Flush(""); err != nil {
+			t.Fatal(err)
+		}
+		if err = ms.EnsureIndexes(); err != nil {
+			t.Fatal(err)
+		}
+		db, mw = ms, ms
+	case utils.MetaRedis:
+		rs, err := NewRedisStorage("127.0.0.1:6379", 10, "", "", utils.MsgPack, 10, 20, "", false,
+			5*time.Second, 0, 5*time.Second, 0, 0, false, "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = rs.Flush(""); err != nil {
+			t.Fatal(err)
+		}
+		db, mw = rs, rs
 	}
-	if err = ms.Flush(""); err != nil {
-		t.Fatal(err)
-	}
-	if err = ms.EnsureIndexes(); err != nil {
-		t.Fatal(err)
-	}
-	dmMoney := NewDataManager(ms, cfg.CacheCfg(), nil)
+	dmMoney := NewDataManager(db, cfg.CacheCfg(), nil)
 	prev := dm
 	SetDataStorage(dmMoney)
 	t.Cleanup(func() {
 		SetDataStorage(prev)
-		ms.Close()
+		db.Close()
 	})
-	return ms, dmMoney
+	return mw, dmMoney
 }
 
 func moneyAccount(t *testing.T, dmMoney *DataManager, value float64) {
@@ -106,8 +138,8 @@ func moneyCD() *CallDescriptor {
 }
 
 // A debit repeated after its reply was lost (the client never saw it) is answered from its record, not charged again.
-func TestMoneyMongoRepeatedDebitChargesOnce(t *testing.T) {
-	_, dmMoney := newMoneyMongoDM(t)
+func testMoneyRepeatedDebitChargesOnce(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	for i := 0; i < 3; i++ {
 		if _, err := moneyCD().DebitMonetary(nil, 2.5); err != nil {
@@ -128,8 +160,8 @@ func TestMoneyMongoRepeatedDebitChargesOnce(t *testing.T) {
 }
 
 // An engine that read the account before another engine wrote it cannot store its stale copy.
-func TestMoneyMongoStaleAccountIsRefused(t *testing.T) {
-	_, dmMoney := newMoneyMongoDM(t)
+func testMoneyStaleAccountIsRefused(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	stale, err := dmMoney.GetAccount("cgrates.org:1001") // the paused engine's read
 	if err != nil {
@@ -148,8 +180,8 @@ func TestMoneyMongoStaleAccountIsRefused(t *testing.T) {
 }
 
 // When the record is already there the accounts are not written either: both or neither.
-func TestMoneyMongoAccountsAndRecordAreOneWrite(t *testing.T) {
-	ms, dmMoney := newMoneyMongoDM(t)
+func testMoneyAccountsAndRecordAreOneWrite(t *testing.T, backend string) {
+	ms, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	acc, err := dmMoney.GetAccount("cgrates.org:1001")
 	if err != nil {
@@ -168,8 +200,8 @@ func TestMoneyMongoAccountsAndRecordAreOneWrite(t *testing.T) {
 }
 
 // A refund repeated after a crash gives the money back once.
-func TestMoneyMongoRepeatedRefundRefundsOnce(t *testing.T) {
-	_, dmMoney := newMoneyMongoDM(t)
+func testMoneyRepeatedRefundRefundsOnce(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	for i := 0; i < 3; i++ {
 		cd := moneyCD()
@@ -187,8 +219,8 @@ func TestMoneyMongoRepeatedRefundRefundsOnce(t *testing.T) {
 }
 
 // Requests that only share their time window are different requests: other accounts, other calls, or no call id.
-func TestMoneyMongoDistinctRequestsAreAllCharged(t *testing.T) {
-	_, dmMoney := newMoneyMongoDM(t)
+func testMoneyDistinctRequestsAreAllCharged(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
 	for _, id := range []string{"1001", "1003"} {
 		moneyAccountID(t, dmMoney, id, 10)
 	}

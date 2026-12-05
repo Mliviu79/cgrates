@@ -29,6 +29,7 @@ type erEvent struct {
 	rawEvent map[string]any
 	cgrEvent *utils.CGREvent
 	rdrCfg   *config.EventReaderCfg
+	done     func(err error) // reports the processing result to the reader, nil if the reader does not need it
 }
 
 // NewERService instantiates the ERService
@@ -133,6 +134,9 @@ func (erS *ERService) ListenAndServe(stopChan, cfgRldChan chan struct{}) error {
 			erS.concurrentEvents <- struct{}{}
 			go func() {
 				err := erS.processEvent(erEv.cgrEvent, erEv.rdrCfg)
+				if erEv.done != nil {
+					erEv.done(err)
+				}
 				if err != nil {
 					utils.Logger.Warning(
 						fmt.Sprintf("<%s> reading event: <%s> from reader: <%s> got error: <%v>",
@@ -147,6 +151,9 @@ func (erS *ERService) ListenAndServe(stopChan, cfgRldChan chan struct{}) error {
 			}()
 		case pEv := <-erS.partialEvents:
 			completeCgrEv, err := erS.processPartialEvent(pEv.cgrEvent, pEv.rdrCfg)
+			if pEv.done != nil { // the event is in the partial cache now
+				pEv.done(err)
+			}
 			if err != nil {
 				utils.Logger.Warning(
 					fmt.Sprintf("<%s> reading partial event: <%s> from reader: <%s> got error: <%v>",

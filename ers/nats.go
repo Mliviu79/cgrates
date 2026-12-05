@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -79,15 +80,18 @@ func (rdr *NatsER) Serve() error {
 		return err
 	}
 	// Define the message handler. Its content will get executed for every received message.
-	handleMessage := func(msgData []byte) {
+	handleMessage := func(msgData []byte, done func(err error)) {
 		// If the rdr.cap channel buffer is empty, block until a resource is available. Otherwise
 		// allocate one resource and start processing the message.
 		if rdr.Config().ConcurrentReqs != -1 {
 			rdr.cap <- struct{}{}
 		}
 		go func() {
-			handlerErr := rdr.processMessage(msgData)
+			handlerErr := rdr.processMessageWithDone(msgData, done)
 			if handlerErr != nil {
+				if done != nil {
+					done(handlerErr)
+				}
 				utils.Logger.Warning(
 					fmt.Sprintf("<%s> processing message %s error: %s",
 						utils.ERs, string(msgData), handlerErr.Error()))
@@ -115,7 +119,7 @@ func (rdr *NatsER) Serve() error {
 		// Subscribe to the appropriate NATS subject.
 		if !rdr.jetStream {
 			_, err = nc.QueueSubscribe(rdr.subject, rdr.queueID, func(msg *nats.Msg) {
-				handleMessage(msg.Data)
+				handleMessage(msg.Data, nil)
 			})
 			if err != nil {
 				nc.Drain()
@@ -141,7 +145,7 @@ func (rdr *NatsER) Serve() error {
 			cons, err = js.CreateOrUpdateConsumer(ctx, rdr.streamName, jetstream.ConsumerConfig{
 				FilterSubject: rdr.subject,
 				Durable:       rdr.consumerName,
-				AckPolicy:     jetstream.AckAllPolicy,
+				AckPolicy:     jetstream.AckExplicitPolicy,
 			})
 			if err != nil {
 				nc.Drain()
@@ -150,7 +154,7 @@ func (rdr *NatsER) Serve() error {
 			}
 
 			_, err = cons.Consume(func(msg jetstream.Msg) {
-				handleMessage(msg.Data())
+				handleMessage(msg.Data(), func(err error) { rdr.settle(msg, err) })
 			})
 			if err != nil {
 				nc.Drain()
@@ -171,10 +175,53 @@ func (rdr *NatsER) Serve() error {
 	return nil
 }
 
+// errUnreadableMsg marks a message that can never be processed.
+var errUnreadableMsg = errors.New("unreadable message")
+
+// A message whose processing failed is delivered again after natsRetryDelay times the number of tries, natsMaxTries times.
+const (
+	natsRetryDelay = 5 * time.Second
+	natsMaxTries   = 60 // about 2.5 hours
+)
+
+// settle tells JetStream what happened to the message. An event CGRateS already has counts as processed.
+func (rdr *NatsER) settle(msg jetstream.Msg, err error) {
+	var ackErr error
+	switch {
+	case err == nil || err.Error() == utils.ErrExists.Error() ||
+		err.Error() == utils.ErrSessionNotFound.Error(): // an update for a session that ended
+		ackErr = msg.Ack()
+	case errors.Is(err, errUnreadableMsg):
+		ackErr = msg.Term()
+	default:
+		tries := uint64(1)
+		if meta, errMeta := msg.Metadata(); errMeta == nil {
+			tries = meta.NumDelivered
+		}
+		if tries >= natsMaxTries {
+			utils.Logger.Err(fmt.Sprintf("<%s> reader <%s> gives up on message %s after %d tries: <%v>",
+				utils.ERs, rdr.Config().ID, string(msg.Data()), tries, err))
+			ackErr = msg.Term()
+			break
+		}
+		ackErr = msg.NakWithDelay(time.Duration(tries) * natsRetryDelay)
+	}
+	if ackErr != nil {
+		utils.Logger.Warning(
+			fmt.Sprintf("<%s> reader <%s> could not settle a message: <%v>",
+				utils.ERs, rdr.Config().ID, ackErr))
+	}
+}
+
 func (rdr *NatsER) processMessage(msg []byte) (err error) {
+	return rdr.processMessageWithDone(msg, nil)
+}
+
+// processMessageWithDone calls done with the result once the event was processed.
+func (rdr *NatsER) processMessageWithDone(msg []byte, done func(err error)) (err error) {
 	var decodedMessage map[string]any
 	if err = json.Unmarshal(msg, &decodedMessage); err != nil {
-		return
+		return fmt.Errorf("%w: %w", errUnreadableMsg, err)
 	}
 
 	reqVars := &utils.DataNode{Type: utils.NMMapType, Map: map[string]*utils.DataNode{utils.MetaReaderID: utils.NewLeafNode(rdr.cgrCfg.ERsCfg().Readers[rdr.cfgIdx].ID)}}
@@ -189,6 +236,9 @@ func (rdr *NatsER) processMessage(msg []byte) (err error) {
 	var pass bool
 	if pass, err = rdr.fltrS.Pass(agReq.Tenant, rdr.Config().Filters,
 		agReq); err != nil || !pass {
+		if err == nil && done != nil { // not meant for this reader
+			done(nil)
+		}
 		return
 	}
 	if err = agReq.SetFields(rdr.Config().Fields); err != nil {
@@ -207,6 +257,7 @@ func (rdr *NatsER) processMessage(msg []byte) (err error) {
 		cgrEvent: cgrEv,
 		rawEvent: rawEvent,
 		rdrCfg:   rdr.Config(),
+		done:     done,
 	}
 	return
 }

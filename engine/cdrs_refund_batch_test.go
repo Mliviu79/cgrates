@@ -30,7 +30,7 @@ func (db *failingCDRStorDB) SetCDR(cdr *CDR, allowUpdate bool) error {
 func TestCDRsProcessEventsRefundsPerCDR(t *testing.T) {
 	Cache.Clear(nil)
 	cfg := config.NewDefaultCGRConfig()
-	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, utils.RateSConnsCfg)
+	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, "refundsPerCDR")
 	cfg.CdrsCfg().RaterConns = []string{ralsConn}
 	var refunds int
 	clMock := &ccMock{

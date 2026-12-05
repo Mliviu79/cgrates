@@ -1,0 +1,10 @@
+#Tenant,ID,Context,FilterIDs,ActivationInterval,AttributeFilterIDs,Path,Type,Value,Blocker,Weight
+t1,ATTR_IN,*chargers,,,,*req.ToR,*constant,*generic,false,10
+t1,ATTR_IN,,,,,*req.Category,*constant,tok_in,,
+t1,ATTR_IN,,,,,*req.Usage,*variable,~*req.TokensIn,,
+t1,ATTR_OUT,*chargers,,,,*req.ToR,*constant,*generic,false,10
+t1,ATTR_OUT,,,,,*req.Category,*constant,tok_out,,
+t1,ATTR_OUT,,,,,*req.Usage,*variable,~*req.TokensOut,,
+t1,ATTR_TTS,*chargers,,,,*req.ToR,*constant,*generic,false,10
+t1,ATTR_TTS,,,,,*req.Category,*constant,tts,,
+t1,ATTR_TTS,,,,,*req.Usage,*variable,~*req.TtsChars,,

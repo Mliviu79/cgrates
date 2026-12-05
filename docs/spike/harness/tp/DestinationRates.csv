@@ -1,0 +1,7 @@
+#Id,DestinationId,RatesTag,RoundingMethod,RoundingDecimals,MaxCost,MaxCostStrategy
+DR_VOICE,*any,RT_VOICE,*middle,12,0,
+DR_IN,*any,RT_IN,*middle,12,0,
+DR_OUT,*any,RT_OUT,*middle,12,0,
+DR_TTS,*any,RT_TTS,*middle,12,0,
+DR_IN1000,*any,RT_IN1000,*middle,12,0,
+DR_IN10,*any,RT_IN10,*middle,12,0,

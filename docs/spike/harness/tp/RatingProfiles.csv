@@ -1,0 +1,7 @@
+#Tenant,Category,Subject,ActivationTime,RatingPlanId,RatesFallbackSubject
+t1,voice,*any,2026-01-01T00:00:00Z,RP_VOICE,
+t1,tok_in,*any,2026-01-01T00:00:00Z,RP_IN,
+t1,tok_out,*any,2026-01-01T00:00:00Z,RP_OUT,
+t1,tts,*any,2026-01-01T00:00:00Z,RP_TTS,
+t1,tok_in1000,*any,2026-01-01T00:00:00Z,RP_IN1000,
+t1,tok_in10,*any,2026-01-01T00:00:00Z,RP_IN10,

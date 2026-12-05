@@ -1,0 +1,6 @@
+#Tenant,ID,FilterIDs,ActivationInterval,RunID,AttributeIDs,Weight
+t1,CH_VOICE,*string:~*req.Category:voice|voice_c1,,voice,*none,40
+t1,CH_IN,*string:~*req.OriginHost:runtime;*gt:~*req.TokensIn:0,,tok_in,ATTR_IN,30
+t1,CH_OUT,*string:~*req.OriginHost:runtime;*gt:~*req.TokensOut:0,,tok_out,ATTR_OUT,20
+t1,CH_TTS,*string:~*req.OriginHost:runtime;*gt:~*req.TtsChars:0,,tts,ATTR_TTS,10
+t1,CH_GEN,*string:~*req.ToR:*generic,,units,*none,5

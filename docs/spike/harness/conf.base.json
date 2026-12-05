@@ -1,0 +1,462 @@
+{
+ "general": {
+  "log_level": 4,
+  "node_id": "spike",
+  "default_tenant": "t1",
+  "rounding_decimals": 12
+ },
+ "listen": {
+  "rpc_json": ":2012",
+  "rpc_gob": ":2013",
+  "http": ":2080",
+  "birpc_json": ":2014"
+ },
+ "data_db": {
+  "db_type": "*redis",
+  "db_host": "cgrspike-redis",
+  "db_port": 6379,
+  "db_name": "10"
+ },
+ "stor_db": {
+  "db_type": "*postgres",
+  "db_host": "cgrspike-pg",
+  "db_port": 5432,
+  "db_name": "cgrates",
+  "db_user": "cgrates",
+  "db_password": "*env:CGR_DB_PASSWORD"
+ },
+ "rals": {
+  "enabled": true,
+  "thresholds_conns": [
+   "*internal"
+  ],
+  "balance_rating_subject": {
+   "*any": "*zero1ns",
+   "*voice": "*zero1s"
+  }
+ },
+ "schedulers": {
+  "enabled": true,
+  "thresholds_conns": [
+   "*internal"
+  ]
+ },
+ "cdrs": {
+  "enabled": true,
+  "chargers_conns": [
+   "*internal"
+  ],
+  "rals_conns": [
+   "*internal"
+  ],
+  "session_cost_retries": 2
+ },
+ "chargers": {
+  "enabled": true,
+  "attributes_conns": [
+   "*internal"
+  ]
+ },
+ "attributes": {
+  "enabled": true
+ },
+ "resources": {
+  "enabled": true,
+  "store_interval": "-1"
+ },
+ "thresholds": {
+  "enabled": true,
+  "store_interval": "-1",
+  "ees_conns": [
+   "*internal"
+  ],
+  "ees_exporter_ids": [],
+  "apiers_conns": [
+   "*internal"
+  ]
+ },
+ "sessions": {
+  "enabled": true,
+  "min_dur_low_balance": "2s",
+  "chargers_conns": [
+   "*internal"
+  ],
+  "rals_conns": [
+   "*internal"
+  ],
+  "cdrs_conns": [
+   "*internal"
+  ],
+  "resources_conns": [
+   "*internal"
+  ],
+  "attributes_conns": [
+   "*internal"
+  ],
+  "backup_interval": "0s"
+ },
+ "apiers": {
+  "enabled": true,
+  "scheduler_conns": [
+   "*internal"
+  ],
+  "ees_conns": [
+   "*internal"
+  ]
+ },
+ "ers": {
+  "enabled": true,
+  "sessions_conns": [
+   "*internal"
+  ],
+  "readers": [
+   {
+    "id": "call_end",
+    "type": "*nats_json_map",
+    "source_path": "nats://cgrspike-nats:4222",
+    "run_delay": "-1",
+    "tenant": "~*req.tenant",
+    "opts": {
+     "natsJetStream": true,
+     "natsStreamName": "CALLS",
+     "natsConsumerName": "cgr_end",
+     "natsSubject": "calls.end"
+    },
+    "flags": [
+     "*cdrs"
+    ],
+    "fields": [
+     {
+      "tag": "ToR",
+      "path": "*cgreq.ToR",
+      "type": "*constant",
+      "value": "*voice"
+     },
+     {
+      "tag": "OriginID",
+      "path": "*cgreq.OriginID",
+      "type": "*variable",
+      "value": "~*req.call_id",
+      "mandatory": true
+     },
+     {
+      "tag": "OriginHost",
+      "path": "*cgreq.OriginHost",
+      "type": "*constant",
+      "value": "runtime"
+     },
+     {
+      "tag": "RequestType",
+      "path": "*cgreq.RequestType",
+      "type": "*constant",
+      "value": "*postpaid"
+     },
+     {
+      "tag": "Tenant",
+      "path": "*cgreq.Tenant",
+      "type": "*variable",
+      "value": "~*req.tenant",
+      "mandatory": true
+     },
+     {
+      "tag": "Category",
+      "path": "*cgreq.Category",
+      "type": "*constant",
+      "value": "voice"
+     },
+     {
+      "tag": "Account",
+      "path": "*cgreq.Account",
+      "type": "*variable",
+      "value": "~*req.account",
+      "mandatory": true
+     },
+     {
+      "tag": "Subject",
+      "path": "*cgreq.Subject",
+      "type": "*variable",
+      "value": "~*req.account"
+     },
+     {
+      "tag": "Destination",
+      "path": "*cgreq.Destination",
+      "type": "*constant",
+      "value": "call"
+     },
+     {
+      "tag": "SetupTime",
+      "path": "*cgreq.SetupTime",
+      "type": "*variable",
+      "value": "~*req.answer_time"
+     },
+     {
+      "tag": "AnswerTime",
+      "path": "*cgreq.AnswerTime",
+      "type": "*variable",
+      "value": "~*req.answer_time"
+     },
+     {
+      "tag": "Usage",
+      "path": "*cgreq.Usage",
+      "type": "*usage_difference",
+      "value": "~*req.end_time;~*req.answer_time"
+     },
+     {
+      "tag": "TokensIn",
+      "path": "*cgreq.TokensIn",
+      "type": "*variable",
+      "value": "~*req.tokens_in"
+     },
+     {
+      "tag": "TokensOut",
+      "path": "*cgreq.TokensOut",
+      "type": "*variable",
+      "value": "~*req.tokens_out"
+     },
+     {
+      "tag": "TtsChars",
+      "path": "*cgreq.TtsChars",
+      "type": "*variable",
+      "value": "~*req.tts_chars"
+     }
+    ]
+   },
+   {
+    "id": "live_answer",
+    "type": "*nats_json_map",
+    "source_path": "nats://cgrspike-nats:4222",
+    "run_delay": "-1",
+    "tenant": "~*req.tenant",
+    "opts": {
+     "natsJetStream": true,
+     "natsStreamName": "CALLS",
+     "natsConsumerName": "cgr_live_answer",
+     "natsSubject": "calls.live.answer"
+    },
+    "flags": [
+     "*initiate",
+     "*accounts"
+    ],
+    "fields": [
+     {
+      "tag": "ToR",
+      "path": "*cgreq.ToR",
+      "type": "*constant",
+      "value": "*voice"
+     },
+     {
+      "tag": "OriginID",
+      "path": "*cgreq.OriginID",
+      "type": "*variable",
+      "value": "~*req.call_id",
+      "mandatory": true
+     },
+     {
+      "tag": "OriginHost",
+      "path": "*cgreq.OriginHost",
+      "type": "*constant",
+      "value": "runtime"
+     },
+     {
+      "tag": "Tenant",
+      "path": "*cgreq.Tenant",
+      "type": "*variable",
+      "value": "~*req.tenant",
+      "mandatory": true
+     },
+     {
+      "tag": "Category",
+      "path": "*cgreq.Category",
+      "type": "*constant",
+      "value": "voice"
+     },
+     {
+      "tag": "Account",
+      "path": "*cgreq.Account",
+      "type": "*variable",
+      "value": "~*req.account",
+      "mandatory": true
+     },
+     {
+      "tag": "Subject",
+      "path": "*cgreq.Subject",
+      "type": "*variable",
+      "value": "~*req.account"
+     },
+     {
+      "tag": "Destination",
+      "path": "*cgreq.Destination",
+      "type": "*constant",
+      "value": "call"
+     },
+     {
+      "tag": "SetupTime",
+      "path": "*cgreq.SetupTime",
+      "type": "*variable",
+      "value": "~*req.answer_time"
+     },
+     {
+      "tag": "AnswerTime",
+      "path": "*cgreq.AnswerTime",
+      "type": "*variable",
+      "value": "~*req.answer_time"
+     },
+     {
+      "tag": "RequestType",
+      "path": "*cgreq.RequestType",
+      "type": "*constant",
+      "value": "*prepaid"
+     },
+     {
+      "tag": "DebitInterval",
+      "path": "*opts.*sessionsDebitInterval",
+      "type": "*constant",
+      "value": "5s"
+     }
+    ]
+   },
+   {
+    "id": "live_end",
+    "type": "*nats_json_map",
+    "source_path": "nats://cgrspike-nats:4222",
+    "run_delay": "-1",
+    "tenant": "~*req.tenant",
+    "opts": {
+     "natsJetStream": true,
+     "natsStreamName": "CALLS",
+     "natsConsumerName": "cgr_live_end",
+     "natsSubject": "calls.live.end"
+    },
+    "flags": [
+     "*terminate",
+     "*accounts",
+     "*cdrs"
+    ],
+    "fields": [
+     {
+      "tag": "ToR",
+      "path": "*cgreq.ToR",
+      "type": "*constant",
+      "value": "*voice"
+     },
+     {
+      "tag": "OriginID",
+      "path": "*cgreq.OriginID",
+      "type": "*variable",
+      "value": "~*req.call_id",
+      "mandatory": true
+     },
+     {
+      "tag": "OriginHost",
+      "path": "*cgreq.OriginHost",
+      "type": "*constant",
+      "value": "runtime"
+     },
+     {
+      "tag": "Tenant",
+      "path": "*cgreq.Tenant",
+      "type": "*variable",
+      "value": "~*req.tenant",
+      "mandatory": true
+     },
+     {
+      "tag": "Category",
+      "path": "*cgreq.Category",
+      "type": "*constant",
+      "value": "voice"
+     },
+     {
+      "tag": "Account",
+      "path": "*cgreq.Account",
+      "type": "*variable",
+      "value": "~*req.account",
+      "mandatory": true
+     },
+     {
+      "tag": "Subject",
+      "path": "*cgreq.Subject",
+      "type": "*variable",
+      "value": "~*req.account"
+     },
+     {
+      "tag": "Destination",
+      "path": "*cgreq.Destination",
+      "type": "*constant",
+      "value": "call"
+     },
+     {
+      "tag": "SetupTime",
+      "path": "*cgreq.SetupTime",
+      "type": "*variable",
+      "value": "~*req.answer_time"
+     },
+     {
+      "tag": "AnswerTime",
+      "path": "*cgreq.AnswerTime",
+      "type": "*variable",
+      "value": "~*req.answer_time"
+     },
+     {
+      "tag": "Usage",
+      "path": "*cgreq.Usage",
+      "type": "*usage_difference",
+      "value": "~*req.end_time;~*req.answer_time"
+     },
+     {
+      "tag": "RequestType",
+      "path": "*cgreq.RequestType",
+      "type": "*constant",
+      "value": "*prepaid"
+     }
+    ]
+   }
+  ]
+ },
+ "ees": {
+  "enabled": true,
+  "exporters": [
+   {
+    "id": "alerts",
+    "type": "*nats_json_map",
+    "export_path": "nats://cgrspike-nats:4222",
+    "synchronous": true,
+    "attempts": 1,
+    "opts": {
+     "natsSubject": "billing.alerts"
+    },
+    "fields": [
+     {
+      "tag": "account",
+      "path": "*exp.account",
+      "type": "*variable",
+      "value": "~*req.AccountID"
+     },
+     {
+      "tag": "acc2",
+      "path": "*exp.account_obj",
+      "type": "*variable",
+      "value": "~*req.Account"
+     },
+     {
+      "tag": "type",
+      "path": "*exp.event",
+      "type": "*variable",
+      "value": "~*req.EventType"
+     },
+     {
+      "tag": "id",
+      "path": "*exp.threshold",
+      "type": "*variable",
+      "value": "~*req.ID"
+     },
+     {
+      "tag": "hits",
+      "path": "*exp.hits",
+      "type": "*variable",
+      "value": "~*req.Hits"
+     }
+    ]
+   }
+  ]
+ }
+}

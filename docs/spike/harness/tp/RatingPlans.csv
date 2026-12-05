@@ -1,0 +1,7 @@
+#Id,DestinationRatesId,TimingTag,Weight
+RP_VOICE,DR_VOICE,*any,10
+RP_IN,DR_IN,*any,10
+RP_OUT,DR_OUT,*any,10
+RP_TTS,DR_TTS,*any,10
+RP_IN1000,DR_IN1000,*any,10
+RP_IN10,DR_IN10,*any,10

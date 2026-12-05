@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package holder applies the billing input stream to the rating engine: one active holder at a time, in stream
+// order, from the position it stored beside the engine's money writes.
+package holder
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+// InputSubjects are the stream subjects the holder applies.
+const InputSubjects = "billing.in.>"
+
+// Holder applies the billing stream to the engine.
+type Holder struct {
+	Stream    jetstream.Stream
+	Engine    Engine
+	Positions Positions
+	Lease     *Lease
+	Log       *slog.Logger
+	// CallTimeout bounds the engine calls of one message.
+	CallTimeout time.Duration
+	// MaxBackoff bounds the wait between attempts at a message that failed.
+	MaxBackoff time.Duration
+}
+
+// Run waits for the lease, then applies the stream until ctx ends or the lease is lost.
+func (h *Holder) Run(ctx context.Context) error {
+	rev, err := h.Lease.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	h.Log.Info("lease taken", "holder", h.Lease.Holder)
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		cancel(h.Lease.Keep(runCtx, rev))
+	}()
+	err = h.consume(runCtx)
+	cancel(nil)
+	<-kept
+	if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause // the lease is lost: nothing to release
+	}
+	releaseCtx, done := context.WithTimeout(context.Background(), h.Lease.TTL/3)
+	defer done()
+	if relErr := h.Lease.Release(releaseCtx, rev); relErr != nil { // a standby takes over at once
+		h.Log.Warn("lease not released", "error", relErr)
+	}
+	return err
+}
+
+func (h *Holder) consume(ctx context.Context) error {
+	applied, err := h.Positions.Applied(ctx)
+	if err != nil {
+		return fmt.Errorf("read applied position: %w", err)
+	}
+	cfg := jetstream.OrderedConsumerConfig{FilterSubjects: []string{InputSubjects}}
+	if applied > 0 {
+		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
+		cfg.OptStartSeq = applied + 1
+	}
+	cons, err := h.Stream.OrderedConsumer(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("open stream consumer: %w", err)
+	}
+	msgs, err := cons.Messages()
+	if err != nil {
+		return fmt.Errorf("read stream: %w", err)
+	}
+	stopped := make(chan struct{})
+	defer close(stopped)
+	go func() {
+		select {
+		case <-ctx.Done():
+			msgs.Stop()
+		case <-stopped:
+		}
+	}()
+	defer msgs.Stop()
+	h.Log.Info("applying stream", "from", applied+1)
+	for {
+		msg, err := msgs.Next()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("read stream: %w", err)
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			return fmt.Errorf("read message metadata: %w", err)
+		}
+		if err := h.handle(ctx, meta.Sequence.Stream, msg.Subject(), msg.Data()); err != nil {
+			return err
+		}
+	}
+}
+
+// handle applies one message, retrying until it is applied or refused; only ctx ending stops it.
+func (h *Holder) handle(ctx context.Context, seq uint64, subject string, data []byte) error {
+	log := h.Log.With("seq", seq, "subject", subject)
+	msg, err := contract.Decode(subject, data)
+	if errors.Is(err, contract.ErrInvalid) {
+		log.Error("message refused", "error", err)
+		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
+			return h.Positions.Refuse(ctx, Refused{Seq: seq, Subject: subject, Data: string(data),
+				Reason: err.Error(), At: time.Now().UTC()})
+		})
+	}
+	if err := h.retry(ctx, log, "apply", func(ctx context.Context) error {
+		if err != nil { // a newer contract version: wait for a holder that reads it
+			return err
+		}
+		return apply(ctx, h.Engine, msg)
+	}); err != nil {
+		return err
+	}
+	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
+		return h.Positions.Advance(ctx, seq)
+	})
+}
+
+func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do func(context.Context) error) error {
+	wait := 100 * time.Millisecond
+	for {
+		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		err := do(callCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		log.Error(what+" failed, retrying", "error", err, "in", wait)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, h.MaxBackoff)
+	}
+}

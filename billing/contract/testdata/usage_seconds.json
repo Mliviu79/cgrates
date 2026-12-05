@@ -1,0 +1,1 @@
+{"v":1,"line_id":"01JF8Z5Q3T/telephony/seconds","call_id":"01JF8Z5Q3T","tenant":"own:acme","account":"acc-1","org_id":"org-1","campaign_id":"camp-1","occurred_at":"2026-12-05T10:01:12Z","role":"telephony","provider":"sip","model":"outbound","dimension":"seconds","count":"67.42","key_owner":"platform","card_version":"card-7"}

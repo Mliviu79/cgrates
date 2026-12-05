@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package contract holds the JSON messages the billing holder takes from other services over NATS. Each side keeps
+// its own types; the fixtures in testdata are the shared truth both sides test against.
+package contract
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// Version is the only contract version this holder reads.
+const Version = 1
+
+// Subjects of the messages on the billing input stream.
+const (
+	SubjectCallAnswered = "billing.in.call.answered"
+	SubjectCallEnded    = "billing.in.call.ended"
+	SubjectUsage        = "billing.in.usage"
+	SubjectTopUp        = "billing.in.topup"
+	SubjectAccount      = "billing.in.account"
+	SubjectPrices       = "billing.in.prices"
+)
+
+var (
+	// ErrUnknownVersion is a message written for a contract version this holder does not read.
+	ErrUnknownVersion = errors.New("unknown contract version")
+	// ErrInvalid is a message that cannot be read or breaks the contract.
+	ErrInvalid = errors.New("invalid message")
+)
+
+// Decimal is an exact decimal number written as a string, such as "0.0125"; money and counts are never floats.
+type Decimal string
+
+var decimalPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+
+func (d Decimal) valid() bool { return decimalPattern.MatchString(string(d)) }
+
+func (d Decimal) positive() bool {
+	return d.valid() && d[0] != '-' && !zeroPattern.MatchString(string(d))
+}
+
+var zeroPattern = regexp.MustCompile(`^0(\.0+)?$`)
+
+// KeyOwner says whose provider key paid for a usage line.
+type KeyOwner string
+
+const (
+	// KeyOwnerPlatform is our key: the line moves money.
+	KeyOwnerPlatform KeyOwner = "platform"
+	// KeyOwnerTenant is the tenant's own key: the line is rated and moves no money.
+	KeyOwnerTenant KeyOwner = "tenant"
+)
+
+// CallAnswered starts a call's connected time; the key is CallID.
+type CallAnswered struct {
+	V           int       `json:"v"`
+	CallID      string    `json:"call_id"`
+	Tenant      string    `json:"tenant"`
+	Account     string    `json:"account"`
+	OrgID       string    `json:"org_id"`
+	CampaignID  string    `json:"campaign_id,omitempty"`
+	IngressID   string    `json:"ingress_id,omitempty"`
+	CardVersion string    `json:"card_version"`
+	Rate        Decimal   `json:"rate"`
+	AnsweredAt  time.Time `json:"answered_at"`
+}
+
+// CallEnded ends a call; the key is CallID.
+type CallEnded struct {
+	V        int       `json:"v"`
+	CallID   string    `json:"call_id"`
+	EndedAt  time.Time `json:"ended_at"`
+	Answered bool      `json:"answered"`
+}
+
+// Usage is one priced quantity of a call; the key is LineID.
+type Usage struct {
+	V           int       `json:"v"`
+	LineID      string    `json:"line_id"`
+	CallID      string    `json:"call_id"`
+	Tenant      string    `json:"tenant"`
+	Account     string    `json:"account"`
+	OrgID       string    `json:"org_id"`
+	CampaignID  string    `json:"campaign_id,omitempty"`
+	OccurredAt  time.Time `json:"occurred_at"`
+	Role        string    `json:"role"`
+	Provider    string    `json:"provider"`
+	Model       string    `json:"model"`
+	Dimension   string    `json:"dimension"`
+	Count       Decimal   `json:"count"`
+	KeyOwner    KeyOwner  `json:"key_owner"`
+	CardVersion string    `json:"card_version"`
+}
+
+// TopUp adds money to an account's balance; the key is TopUpID.
+type TopUp struct {
+	V        int     `json:"v"`
+	TopUpID  string  `json:"topup_id"`
+	Tenant   string  `json:"tenant"`
+	Account  string  `json:"account"`
+	Amount   Decimal `json:"amount"`
+	Currency string  `json:"currency"`
+	Reason   string  `json:"reason"`
+}
+
+// Account is the current state of a billing account.
+type Account struct {
+	V           int      `json:"v"`
+	Tenant      string   `json:"tenant"`
+	Account     string   `json:"account"`
+	Currency    string   `json:"currency"`
+	Status      string   `json:"status"`
+	CreditLimit Decimal  `json:"credit_limit"`
+	Budgets     []Budget `json:"budgets"`
+}
+
+// Account statuses.
+const (
+	AccountActive    = "active"
+	AccountSuspended = "suspended"
+	AccountClosed    = "closed"
+)
+
+// Budget caps the spend of an organization or a campaign inside an account.
+type Budget struct {
+	Scope  string  `json:"scope"`
+	ID     string  `json:"id"`
+	Amount Decimal `json:"amount"`
+	Period string  `json:"period"`
+}
+
+// Prices is one version of a tenant's price card. A version never changes once sent.
+type Prices struct {
+	V           int        `json:"v"`
+	CardVersion string     `json:"card_version"`
+	Tenant      string     `json:"tenant"`
+	EffectiveAt time.Time  `json:"effective_at"`
+	Rows        []PriceRow `json:"rows"`
+}
+
+// PriceRow prices Unit units of a model's dimension at UnitPrice.
+type PriceRow struct {
+	Dimension string  `json:"dimension"`
+	Model     string  `json:"model"`
+	Unit      Decimal `json:"unit"`
+	UnitPrice Decimal `json:"unit_price"`
+}
+
+// Decode reads the message sent on subject and checks it against the contract. It returns a pointer to one of the
+// message types, an error wrapping ErrUnknownVersion for another contract version, or one wrapping ErrInvalid.
+func Decode(subject string, data []byte) (any, error) {
+	var head struct {
+		V *int `json:"v"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if head.V == nil {
+		return nil, fmt.Errorf("%w: no contract version", ErrInvalid)
+	}
+	if *head.V != Version {
+		return nil, fmt.Errorf("%w: %d", ErrUnknownVersion, *head.V)
+	}
+	var msg interface{ check() error }
+	switch subject {
+	case SubjectCallAnswered:
+		msg = new(CallAnswered)
+	case SubjectCallEnded:
+		msg = new(CallEnded)
+	case SubjectUsage:
+		msg = new(Usage)
+	case SubjectTopUp:
+		msg = new(TopUp)
+	case SubjectAccount:
+		msg = new(Account)
+	case SubjectPrices:
+		msg = new(Prices)
+	default:
+		return nil, fmt.Errorf("%w: unknown subject %q", ErrInvalid, subject)
+	}
+	if err := json.Unmarshal(data, msg); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := msg.check(); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrInvalid, subject, err)
+	}
+	return msg, nil
+}
+
+func missing(fields map[string]string) error {
+	for name, value := range fields {
+		if value == "" {
+			return fmt.Errorf("%s is empty", name)
+		}
+	}
+	return nil
+}
+
+func (m *CallAnswered) check() error {
+	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
+		"org_id": m.OrgID, "card_version": m.CardVersion}); err != nil {
+		return err
+	}
+	if !m.Rate.valid() || m.Rate[0] == '-' {
+		return fmt.Errorf("rate %q is not a decimal of zero or more", m.Rate)
+	}
+	if m.AnsweredAt.IsZero() {
+		return errors.New("answered_at is empty")
+	}
+	return nil
+}
+
+func (m *CallEnded) check() error {
+	if m.CallID == "" {
+		return errors.New("call_id is empty")
+	}
+	if m.EndedAt.IsZero() {
+		return errors.New("ended_at is empty")
+	}
+	return nil
+}
+
+func (m *Usage) check() error {
+	if err := missing(map[string]string{"line_id": m.LineID, "call_id": m.CallID, "tenant": m.Tenant,
+		"account": m.Account, "org_id": m.OrgID, "role": m.Role, "provider": m.Provider, "model": m.Model,
+		"dimension": m.Dimension, "card_version": m.CardVersion}); err != nil {
+		return err
+	}
+	if m.OccurredAt.IsZero() {
+		return errors.New("occurred_at is empty")
+	}
+	if !m.Count.valid() || m.Count[0] == '-' {
+		return fmt.Errorf("count %q is not a decimal of zero or more", m.Count)
+	}
+	if m.KeyOwner != KeyOwnerPlatform && m.KeyOwner != KeyOwnerTenant {
+		return fmt.Errorf("key_owner %q is neither platform nor tenant", m.KeyOwner)
+	}
+	return nil
+}
+
+func (m *TopUp) check() error {
+	if err := missing(map[string]string{"topup_id": m.TopUpID, "tenant": m.Tenant, "account": m.Account,
+		"currency": m.Currency, "reason": m.Reason}); err != nil {
+		return err
+	}
+	if !m.Amount.positive() {
+		return fmt.Errorf("amount %q is not a positive decimal", m.Amount)
+	}
+	return nil
+}
+
+func (m *Account) check() error {
+	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account,
+		"currency": m.Currency}); err != nil {
+		return err
+	}
+	switch m.Status {
+	case AccountActive, AccountSuspended, AccountClosed:
+	default:
+		return fmt.Errorf("status %q is not active, suspended or closed", m.Status)
+	}
+	if !m.CreditLimit.valid() || m.CreditLimit[0] == '-' {
+		return fmt.Errorf("credit_limit %q is not a decimal of zero or more", m.CreditLimit)
+	}
+	for i, b := range m.Budgets {
+		if b.Scope != "org" && b.Scope != "campaign" {
+			return fmt.Errorf("budgets[%d].scope %q is neither org nor campaign", i, b.Scope)
+		}
+		if b.ID == "" || b.Period == "" {
+			return fmt.Errorf("budgets[%d] has no id or period", i)
+		}
+		if !b.Amount.valid() || b.Amount[0] == '-' {
+			return fmt.Errorf("budgets[%d].amount %q is not a decimal of zero or more", i, b.Amount)
+		}
+	}
+	return nil
+}
+
+func (m *Prices) check() error {
+	if err := missing(map[string]string{"card_version": m.CardVersion, "tenant": m.Tenant}); err != nil {
+		return err
+	}
+	if m.EffectiveAt.IsZero() {
+		return errors.New("effective_at is empty")
+	}
+	if len(m.Rows) == 0 {
+		return errors.New("rows is empty")
+	}
+	seen := make(map[[2]string]bool, len(m.Rows))
+	for i, r := range m.Rows {
+		if r.Dimension == "" || r.Model == "" {
+			return fmt.Errorf("rows[%d] has no dimension or model", i)
+		}
+		if seen[[2]string{r.Model, r.Dimension}] {
+			return fmt.Errorf("rows[%d] prices %s %s twice", i, r.Model, r.Dimension)
+		}
+		seen[[2]string{r.Model, r.Dimension}] = true
+		if !r.Unit.positive() {
+			return fmt.Errorf("rows[%d].unit %q is not a positive decimal", i, r.Unit)
+		}
+		if !r.UnitPrice.valid() || r.UnitPrice[0] == '-' {
+			return fmt.Errorf("rows[%d].unit_price %q is not a decimal of zero or more", i, r.UnitPrice)
+		}
+	}
+	return nil
+}

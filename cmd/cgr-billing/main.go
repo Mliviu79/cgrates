@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Command cgr-billing applies a JetStream stream of billing messages to a cgr-engine running beside it, keeping
+// the applied position in the engine's Redis.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/holder"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/redis/rueidis"
+)
+
+type config struct {
+	natsURL, natsCreds, stream, leaseBucket, name string
+	leaseTTL                                      time.Duration
+	engineAddr, engineCodec                       string
+	redisAddr, redisUser, redisPassword, prefix   string
+	redisDB                                       int
+	callTimeout, maxBackoff                       time.Duration
+}
+
+func main() {
+	var c config
+	host, _ := os.Hostname()
+	flag.StringVar(&c.natsURL, "nats", nats.DefaultURL, "NATS server URL")
+	flag.StringVar(&c.natsCreds, "nats-creds", "", "NATS credentials file")
+	flag.StringVar(&c.stream, "stream", "BILLING", "JetStream stream of billing messages")
+	flag.StringVar(&c.leaseBucket, "lease-bucket", "billing_holder", "key-value bucket of the holder lease")
+	flag.DurationVar(&c.leaseTTL, "lease-ttl", 15*time.Second, "lease lifetime")
+	flag.StringVar(&c.name, "name", host, "this holder's name in the lease")
+	flag.StringVar(&c.engineAddr, "engine", "127.0.0.1:2012", "engine RPC address")
+	flag.StringVar(&c.engineCodec, "engine-codec", holder.CodecJSON, "engine RPC codec: json or gob")
+	flag.StringVar(&c.redisAddr, "redis", "127.0.0.1:6379", "the engine's DataDB Redis address")
+	flag.IntVar(&c.redisDB, "redis-db", 10, "the engine's DataDB Redis database")
+	flag.StringVar(&c.redisUser, "redis-user", "", "Redis user")
+	flag.StringVar(&c.prefix, "prefix", "billing_holder:", "prefix of the holder's Redis keys")
+	flag.DurationVar(&c.callTimeout, "call-timeout", 30*time.Second, "bound on the engine calls of one message")
+	flag.DurationVar(&c.maxBackoff, "max-backoff", 30*time.Second, "longest wait between attempts at a message")
+	flag.Parse()
+	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")
+
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, c, log); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("holder stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, c config, log *slog.Logger) error {
+	var opts []nats.Option
+	if c.natsCreds != "" {
+		opts = append(opts, nats.UserCredentials(c.natsCreds))
+	}
+	nc, err := nats.Connect(c.natsURL, opts...)
+	if err != nil {
+		return fmt.Errorf("connect to NATS: %w", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return err
+	}
+	stream, err := js.Stream(ctx, c.stream)
+	if err != nil {
+		return fmt.Errorf("stream %s: %w", c.stream, err)
+	}
+	kv, err := js.KeyValue(ctx, c.leaseBucket)
+	if err != nil {
+		return fmt.Errorf("lease bucket %s: %w", c.leaseBucket, err)
+	}
+	if status, err := kv.Status(ctx); err != nil {
+		return err
+	} else if status.TTL() != c.leaseTTL {
+		return fmt.Errorf("lease bucket %s has TTL %s, want %s", c.leaseBucket, status.TTL(), c.leaseTTL)
+	}
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{c.redisAddr}, SelectDB: c.redisDB,
+		Username: c.redisUser, Password: c.redisPassword, DisableCache: true})
+	if err != nil {
+		return fmt.Errorf("connect to Redis: %w", err)
+	}
+	defer rc.Close()
+	eng, err := holder.NewRPCEngine(c.engineAddr, c.engineCodec)
+	if err != nil {
+		return err
+	}
+	defer eng.Close()
+	if err := holder.CheckEngine(ctx, eng); err != nil {
+		return err
+	}
+	h := &holder.Holder{
+		Stream:      stream,
+		Engine:      eng,
+		Positions:   &holder.RedisPositions{Client: rc, Prefix: c.prefix},
+		Lease:       &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
+		Log:         log,
+		CallTimeout: c.callTimeout,
+		MaxBackoff:  c.maxBackoff,
+	}
+	return h.Run(ctx)
+}

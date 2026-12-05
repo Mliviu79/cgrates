@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+)
+
+type fakePositions struct {
+	applied uint64
+	refused []Refused
+}
+
+func (p *fakePositions) Applied(context.Context) (uint64, error) { return p.applied, nil }
+
+func (p *fakePositions) Advance(_ context.Context, seq uint64) error {
+	p.applied = seq
+	return nil
+}
+
+func (p *fakePositions) Refuse(_ context.Context, r Refused) error {
+	p.refused = append(p.refused, r)
+	p.applied = r.Seq
+	return nil
+}
+
+// flakyEngine fails its first failures calls.
+type flakyEngine struct {
+	fakeEngine
+	failures int
+}
+
+func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) error {
+	if f.failures > 0 {
+		f.failures--
+		f.calls = append(f.calls, call{method, args})
+		return errors.New("engine down")
+	}
+	return f.fakeEngine.Call(ctx, method, args, reply)
+}
+
+func newTestHolder(eng Engine, pos Positions) *Holder {
+	return &Holder{Engine: eng, Positions: pos, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		CallTimeout: time.Second, MaxBackoff: time.Millisecond}
+}
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../contract/testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
+	eng := &flakyEngine{fakeEngine: fakeEngine{cost: 0.1}, failures: 2}
+	pos := &fakePositions{applied: 6}
+	if err := newTestHolder(eng, pos).handle(t.Context(), 7, contract.SubjectUsage,
+		readFixture(t, "usage.json")); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.calls) != 3 || pos.applied != 7 {
+		t.Fatalf("%d calls, applied %d; want 3 calls and 7", len(eng.calls), pos.applied)
+	}
+}
+
+func TestHandleRefusesAnInvalidMessageAndMovesOn(t *testing.T) {
+	eng := &fakeEngine{}
+	pos := &fakePositions{}
+	if err := newTestHolder(eng, pos).handle(t.Context(), 3, contract.SubjectUsage,
+		readFixture(t, "refused/usage_unknown_key_owner.json")); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.calls) != 0 || len(pos.refused) != 1 || pos.applied != 3 {
+		t.Fatalf("%d calls, refused %+v, applied %d", len(eng.calls), pos.refused, pos.applied)
+	}
+}
+
+func TestHandleWaitsOnANewerContractVersion(t *testing.T) {
+	eng := &fakeEngine{}
+	pos := &fakePositions{applied: 2}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	err := newTestHolder(eng, pos).handle(ctx, 3, contract.SubjectTopUp,
+		readFixture(t, "refused/topup_unknown_version.json"))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("handle error = %v, want the deadline", err)
+	}
+	if len(eng.calls) != 0 || len(pos.refused) != 0 || pos.applied != 2 {
+		t.Fatalf("%d calls, refused %+v, applied %d; want nothing applied", len(eng.calls), pos.refused,
+			pos.applied)
+	}
+}

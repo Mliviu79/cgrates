@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package contract
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// subjectOf names the subject a fixture is sent on from its file name.
+func subjectOf(t *testing.T, name string) string {
+	t.Helper()
+	for prefix, subject := range map[string]string{
+		"call_answered": SubjectCallAnswered,
+		"call_ended":    SubjectCallEnded,
+		"usage":         SubjectUsage,
+		"topup":         SubjectTopUp,
+		"account":       SubjectAccount,
+		"prices":        SubjectPrices,
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return subject
+		}
+	}
+	t.Fatalf("fixture %s names no message type", name)
+	return ""
+}
+
+func fixtures(t *testing.T, pattern string) []string {
+	t.Helper()
+	names, err := filepath.Glob(filepath.Join("testdata", pattern))
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no fixtures match %s: %v", pattern, err)
+	}
+	return names
+}
+
+func TestFixturesDecodeAndEncodeUnchanged(t *testing.T) {
+	for _, path := range fixtures(t, "*.json") {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := Decode(subjectOf(t, filepath.Base(path)), data)
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			again, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want, got map[string]any
+			if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(again, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("encoded again as\n%s\nwant\n%s", again, data)
+			}
+		})
+	}
+}
+
+func TestRefusedFixtures(t *testing.T) {
+	for _, path := range fixtures(t, "refused/*.json") {
+		name := filepath.Base(path)
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ErrInvalid
+			if strings.Contains(name, "unknown_version") {
+				want = ErrUnknownVersion
+			}
+			if _, err := Decode(subjectOf(t, name), data); !errors.Is(err, want) {
+				t.Fatalf("Decode error = %v, want %v", err, want)
+			}
+		})
+	}
+}
+
+func TestDecodeRefusesUnknownSubject(t *testing.T) {
+	if _, err := Decode("billing.in.other", []byte(`{"v":1}`)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Decode error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestDecodeRefusesMissingVersion(t *testing.T) {
+	if _, err := Decode(SubjectCallEnded, []byte(`{"call_id":"c"}`)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Decode error = %v, want ErrInvalid", err)
+	}
+}

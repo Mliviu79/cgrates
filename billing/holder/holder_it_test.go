@@ -1,0 +1,143 @@
+//go:build integration
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/redis/rueidis"
+)
+
+// TestHolderAppliesTheStreamOnceAndReplays needs, besides the engine of TestEngineAppliesTheFixtures, a NATS server
+// with JetStream at BILLING_NATS (default 127.0.0.1:4222) and the engine's Redis at BILLING_REDIS (default
+// 127.0.0.1:6379, database 11).
+func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
+	ctx := t.Context()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	nc, err := nats.Connect(envOr("BILLING_NATS", "127.0.0.1:4222"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a stream left by an earlier run that stopped half way
+	if err := js.DeleteStream(ctx, "BILLING_IT"); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "BILLING_IT", Subjects: []string{InputSubjects}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer js.DeleteStream(context.Background(), "BILLING_IT")
+	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "billing_holder_" + run, TTL: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer js.DeleteKeyValue(context.Background(), "billing_holder_"+run)
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	account := "acc-" + run
+	publish := func(subject, fixture string, edit func(map[string]any)) uint64 {
+		var m map[string]any
+		if err := json.Unmarshal(readFixture(t, fixture), &m); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := m["account"]; has {
+			m["account"] = account
+		}
+		if edit != nil {
+			edit(m)
+		}
+		data, _ := json.Marshal(m)
+		ack, err := js.Publish(ctx, subject, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	key := func(field string) func(map[string]any) {
+		return func(m map[string]any) { m[field] = run + "/" + m[field].(string) }
+	}
+	publish(contract.SubjectPrices, "prices.json", nil)
+	publish(contract.SubjectAccount, "account.json", nil)
+	publish(contract.SubjectTopUp, "topup.json", key("topup_id"))
+	publish(contract.SubjectTopUp, "topup.json", key("topup_id"))
+	publish(contract.SubjectUsage, "refused/usage_unknown_key_owner.json", nil)
+	publish(contract.SubjectUsage, "usage.json", key("line_id"))
+	publish(contract.SubjectUsage, "usage.json", key("line_id"))
+	last := publish(contract.SubjectUsage, "usage_seconds.json", key("line_id"))
+	want := 50 - 1250*0.30/1e6 - 0.0272
+
+	positions := &RedisPositions{Client: rc, Prefix: "billing_holder_" + run + ":"}
+	runHolder := func(name string) {
+		t.Helper()
+		h := &Holder{Stream: stream, Engine: eng, Positions: positions,
+			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
+			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
+			MaxBackoff: 100 * time.Millisecond}
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- h.Run(runCtx) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			applied, err := positions.Applied(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied == last {
+				break
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatalf("%s applied up to %d of %d: %v", name, applied, last, <-done)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+		<-done
+	}
+
+	runHolder("first")
+	if got := balanceOf(t, eng, account); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("balance %v, want %v", got, want)
+	}
+	refused, err := rc.Do(ctx, rc.B().Llen().Key(positions.Prefix+"refused").Build()).AsInt64()
+	if err != nil || refused != 1 {
+		t.Fatalf("%d refused messages (%v), want 1", refused, err)
+	}
+
+	// Redis lost the position: the next holder applies the whole stream again and moves no money.
+	if err := rc.Do(ctx, rc.B().Del().Key(positions.Prefix+"position").Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	runHolder("second")
+	if got := balanceOf(t, eng, account); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("balance after the replay %v, want %v", got, want)
+	}
+}

@@ -1614,6 +1614,7 @@ const (
 	APIerSv1AddBalance                        = "APIerSv1.AddBalance"
 	APIerSv1DebitBalance                      = "APIerSv1.DebitBalance"
 	APIerSv1SetAccount                        = "APIerSv1.SetAccount"
+	APIerSv1TopUpOnce                         = "APIerSv1.TopUpOnce"
 	APIerSv1GetAccountsCount                  = "APIerSv1.GetAccountsCount"
 	APIerSv1GetAccountIDs                     = "APIerSv1.GetAccountIDs"
 	APIerSv1GetDataDBVersions                 = "APIerSv1.GetDataDBVersions"

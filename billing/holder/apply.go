@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cgrates/cgrates/apier/v1"
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/config"
+	"github.com/cgrates/cgrates/engine"
+	"github.com/cgrates/cgrates/utils"
+)
+
+// unitScale is the number of engine usage nanoseconds in one counted unit, so counts keep six decimals.
+const unitScale = 1_000_000
+
+// mainBalance is the monetary balance top-ups go to and usage is debited from.
+const mainBalance = "main"
+
+// ratingActivation activates every card's rating plans from the start: a card is chosen by its version, stamped at
+// admission, never by time.
+const ratingActivation = "2000-01-01T00:00:00Z"
+
+// errRating is a usage line the engine could not price, such as one naming a card or a model the engine lacks.
+var errRating = errors.New("usage line not rated")
+
+// apply hands one decoded message to the engine. Applying a message again changes no money.
+func apply(ctx context.Context, eng Engine, msg any) error {
+	switch m := msg.(type) {
+	case *contract.Usage:
+		return applyUsage(ctx, eng, m)
+	case *contract.TopUp:
+		return applyTopUp(ctx, eng, m)
+	case *contract.Account:
+		return applyAccount(ctx, eng, m)
+	case *contract.Prices:
+		return applyPrices(ctx, eng, m)
+	case *contract.CallAnswered, *contract.CallEnded:
+		return nil // they drive the credit state, which the usage lines settle
+	default:
+		return fmt.Errorf("no engine call for %T", msg)
+	}
+}
+
+// usageFlags rate and debit a line without storing a CDR: a stored CDR would outlive a lost money write after a
+// Redis crash and turn the replay into a refund. The account's money records answer a repeat.
+var usageFlags = []string{
+	utils.MetaRALs, utils.MetaReprocess,
+	utils.MetaStore + utils.InInFieldSep + utils.FalseStr,
+	utils.MetaExport + utils.InInFieldSep + utils.FalseStr,
+	utils.MetaChargers + utils.InInFieldSep + utils.FalseStr,
+	utils.MetaAttributes + utils.InInFieldSep + utils.FalseStr,
+	utils.MetaThresholds + utils.InInFieldSep + utils.FalseStr,
+	utils.MetaStats + utils.InInFieldSep + utils.FalseStr,
+}
+
+func applyUsage(ctx context.Context, eng Engine, m *contract.Usage) error {
+	usage, err := scaled(m.Count)
+	if err != nil {
+		return fmt.Errorf("count: %w", err)
+	}
+	reqType := utils.MetaPostpaid
+	if m.KeyOwner == contract.KeyOwnerTenant {
+		reqType = utils.MetaRated
+	}
+	args := &engine.ArgV1ProcessEvent{
+		Flags: usageFlags,
+		CGREvent: utils.CGREvent{
+			Tenant: m.Tenant,
+			ID:     utils.GenUUID(), // a fixed id would let the engine's response cache answer a replay
+			Event: map[string]any{
+				utils.CGRID:        lineCGRID(m.LineID),
+				utils.RunID:        utils.MetaDefault,
+				utils.OriginID:     m.LineID,
+				utils.OriginHost:   "billing",
+				utils.ToR:          utils.MetaGeneric,
+				utils.RequestType:  reqType,
+				utils.Tenant:       m.Tenant,
+				utils.AccountField: m.Account,
+				utils.Subject:      ratingSubject(m.CardVersion, m.Model),
+				utils.Category:     escape(m.Dimension),
+				utils.Destination:  utils.MetaAny,
+				utils.SetupTime:    m.OccurredAt,
+				utils.AnswerTime:   m.OccurredAt,
+				utils.Usage:        usage,
+			},
+		},
+	}
+	var out []*utils.EventWithFlags
+	if err := eng.Call(ctx, utils.CDRsV2ProcessEvent, args, &out); err != nil {
+		return err
+	}
+	if len(out) == 0 {
+		return fmt.Errorf("%w: %s: no rated event", errRating, m.LineID)
+	}
+	for _, ev := range out {
+		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
+		if err != nil || cost < 0 {
+			return fmt.Errorf("%w: %s: %v", errRating, m.LineID, ev.Event[utils.ExtraInfo])
+		}
+	}
+	return nil
+}
+
+func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {
+	value, err := strconv.ParseFloat(string(m.Amount), 64)
+	if err != nil {
+		return fmt.Errorf("amount: %w", err)
+	}
+	var reply string
+	return eng.Call(ctx, utils.APIerSv1TopUpOnce, &v1.AttrTopUpOnce{
+		Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value, Key: m.TopUpID,
+	}, &reply)
+}
+
+func applyAccount(ctx context.Context, eng Engine, m *contract.Account) error {
+	var reply string
+	return eng.Call(ctx, utils.APIerSv1SetAccount, &utils.AttrSetAccount{Tenant: m.Tenant, Account: m.Account},
+		&reply)
+}
+
+// applyPrices loads each row of a card as its own rating plan and binds it to the card's rating subject for the
+// row's model, under the row's dimension.
+func applyPrices(ctx context.Context, eng Engine, m *contract.Prices) error {
+	tpID := "card_" + idOf(m.Tenant, m.CardVersion)
+	for _, row := range m.Rows {
+		if err := loadRow(ctx, eng, tpID, m, row); err != nil {
+			return fmt.Errorf("%s %s: %w", row.Model, row.Dimension, err)
+		}
+	}
+	return nil
+}
+
+func loadRow(ctx context.Context, eng Engine, tpID string, m *contract.Prices, row contract.PriceRow) error {
+	unit, err := scaled(row.Unit)
+	if err != nil {
+		return fmt.Errorf("unit: %w", err)
+	}
+	price, err := strconv.ParseFloat(string(row.UnitPrice), 64)
+	if err != nil {
+		return fmt.Errorf("unit_price: %w", err)
+	}
+	id := idOf(m.Tenant, m.CardVersion, row.Model, row.Dimension)
+	var reply string
+	calls := []struct {
+		method string
+		args   any
+	}{
+		{utils.APIerSv1SetTPRate, &utils.TPRateRALs{TPid: tpID, ID: "RT_" + id, RateSlots: []*utils.RateSlot{{
+			Rate:               price,
+			RateUnit:           strconv.FormatInt(int64(unit), 10),
+			RateIncrement:      strconv.Itoa(unitScale), // one counted unit
+			GroupIntervalStart: "0",
+		}}}},
+		{utils.APIerSv1SetTPDestinationRate, &utils.TPDestinationRate{TPid: tpID, ID: "DR_" + id,
+			DestinationRates: []*utils.DestinationRate{{
+				DestinationId: utils.MetaAny, RateId: "RT_" + id,
+				RoundingMethod: utils.MetaRoundingMiddle, RoundingDecimals: 12,
+			}}}},
+		{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: "RP_" + id,
+			RatingPlanBindings: []*utils.TPRatingPlanBinding{{
+				DestinationRatesId: "DR_" + id, TimingId: utils.MetaAny, Weight: 10,
+			}}}},
+		{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: "RP_" + id}},
+		{utils.APIerSv1SetRatingProfile, &utils.AttrSetRatingProfile{
+			Tenant: m.Tenant, Category: escape(row.Dimension), Subject: ratingSubject(m.CardVersion, row.Model),
+			Overwrite: true,
+			RatingPlanActivations: []*utils.TPRatingActivation{{
+				ActivationTime: ratingActivation, RatingPlanId: "RP_" + id,
+			}},
+		}},
+	}
+	for _, c := range calls {
+		if err := eng.Call(ctx, c.method, c.args, &reply); err != nil {
+			return fmt.Errorf("%s: %w", c.method, err)
+		}
+	}
+	return nil
+}
+
+// scaled turns a decimal count of units into engine usage, refusing more than six decimals.
+func scaled(d contract.Decimal) (time.Duration, error) {
+	r, ok := new(big.Rat).SetString(string(d))
+	if !ok {
+		return 0, fmt.Errorf("%q is not a decimal", d)
+	}
+	r.Mul(r, new(big.Rat).SetInt64(unitScale))
+	if !r.IsInt() {
+		return 0, fmt.Errorf("%q has more than six decimals", d)
+	}
+	if !r.Num().IsInt64() {
+		return 0, fmt.Errorf("%q is too large", d)
+	}
+	return time.Duration(r.Num().Int64()), nil
+}
+
+// ratingSubject names the engine rating subject of one model on one card. A version is immutable, so the
+// engine's cached rating plans never go stale.
+func ratingSubject(cardVersion, model string) string {
+	return escape(cardVersion) + "/" + escape(model)
+}
+
+// escape keeps the engine's key separator out of names it builds keys from.
+func escape(s string) string {
+	return strings.NewReplacer("%", "%25", "/", "%2F", utils.ConcatenatedKeySep, "%3A").Replace(s)
+}
+
+// lineCGRID is the engine's id of a usage line; the account's money record for it is keyed by this id.
+func lineCGRID(lineID string) string { return utils.Sha1(lineID) }
+
+// idOf names engine tariff objects after the parts that make them unique.
+func idOf(parts ...string) string {
+	h := sha1.New()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:20]
+}
+
+// MinRoundingDecimals is the fewest decimals the engine may keep: it rounds each counted unit's cost, and a token
+// can cost a few tenths of a millionth.
+const MinRoundingDecimals = 9
+
+// CheckEngine refuses an engine that would round the cost of a counted unit away.
+func CheckEngine(ctx context.Context, eng Engine) error {
+	var general map[string]any
+	if err := eng.Call(ctx, utils.ConfigSv1GetConfig,
+		&config.SectionWithAPIOpts{Section: config.GENERAL_JSN}, &general); err != nil {
+		return fmt.Errorf("read engine config: %w", err)
+	}
+	section, _ := general[config.GENERAL_JSN].(map[string]any)
+	decimals, err := utils.IfaceAsTInt64(section[utils.RoundingDecimalsCfg])
+	if err != nil {
+		return fmt.Errorf("engine rounding decimals: %w", err)
+	}
+	if decimals < MinRoundingDecimals {
+		return fmt.Errorf("engine keeps %d decimals, want at least %d (general.rounding_decimals)", decimals,
+			MinRoundingDecimals)
+	}
+	return nil
+}

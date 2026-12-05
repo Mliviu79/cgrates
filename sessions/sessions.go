@@ -1677,6 +1677,14 @@ func (sS *SessionS) restoreSySession(s *Session) (err error) {
 // before the start modifying/creating sessions
 func (sS *SessionS) restoreSessions(sessions []*Session) error {
 	for _, s := range sessions {
+		if ended, err := sS.sessionEnded(s.CGRID); err != nil {
+			utils.Logger.Warning(fmt.Sprintf("<%s> could not check if session <%s> ended before restoring it: %v", utils.SessionS, s.CGRID, err))
+		} else if ended { // it ended after the last backup
+			sS.removeSsCGRIDsMux.Lock()
+			sS.removeSsCGRIDs.Add(s.CGRID)
+			sS.removeSsCGRIDsMux.Unlock()
+			continue
+		}
 		tor, _ := s.EventStart[utils.ToR].(string)
 		if tor == utils.EmptyString {
 			tor = utils.MetaVoice
@@ -1694,6 +1702,27 @@ func (sS *SessionS) restoreSessions(sessions []*Session) error {
 		}
 	}
 	return nil
+}
+
+// guardSession makes the requests about one session run one after the other.
+func (sS *SessionS) guardSession(cgrID string) (refID string) {
+	return guardian.Guardian.GuardIDs("", sS.cgrCfg.GeneralCfg().LockingTimeout, utils.ConcatenatedKey(utils.SessionS, cgrID))
+}
+
+// sessionEnded tells if the session was already ended: it is in the closed sessions cache or its CDR is stored.
+func (sS *SessionS) sessionEnded(cgrID string) (ended bool, err error) {
+	if engine.Cache.HasItem(utils.CacheClosedSessions, cgrID) {
+		return true, nil
+	}
+	if len(sS.cgrCfg.SessionSCfg().CDRsConns) == 0 {
+		return
+	}
+	var count int64
+	if err = sS.connMgr.Call(context.TODO(), sS.cgrCfg.SessionSCfg().CDRsConns, utils.CDRsV1GetCDRsCount,
+		&utils.RPCCDRsFilterWithAPIOpts{RPCCDRsFilter: &utils.RPCCDRsFilter{CGRIDs: []string{cgrID}}}, &count); err != nil {
+		return
+	}
+	return count != 0, nil
 }
 
 // initSession handles a new session
@@ -2806,6 +2835,16 @@ func (sS *SessionS) BiRPCv1InitiateSession(ctx *context.Context,
 			return utils.NewErrAttributeS(err)
 		}
 	}
+	if args.InitSession { // refuse before anything is allocated for the session
+		cgrID := GetSetCGRID(args.CGREvent.Event)
+		defer guardian.Guardian.UnguardIDs(sS.guardSession(cgrID))
+		var ended bool
+		if ended, err = sS.sessionEnded(cgrID); err != nil {
+			return
+		} else if ended {
+			return utils.ErrExists
+		}
+	}
 	if args.AllocateResources {
 		if len(sS.cgrCfg.SessionSCfg().ResourceSConns) == 0 {
 			return utils.NewErrNotConnected(utils.ResourceS)
@@ -3102,11 +3141,18 @@ func (sS *SessionS) BiRPCv1UpdateSession(ctx *context.Context,
 			}
 		}
 		cgrID := GetSetCGRID(ev)
+		defer guardian.Guardian.UnguardIDs(sS.guardSession(cgrID))
 		s := sS.getRelocateSession(cgrID,
 			ev.GetStringIgnoreErrors(utils.InitialOriginID),
 			ev.GetStringIgnoreErrors(utils.OriginID),
 			ev.GetStringIgnoreErrors(utils.OriginHost))
 		if s == nil {
+			var ended bool
+			if ended, err = sS.sessionEnded(cgrID); err != nil {
+				return
+			} else if ended {
+				return utils.ErrSessionNotFound
+			}
 			if s, err = sS.initSession(args.CGREvent, sS.sBiRPCClients.BiJClntID(ctx.Client), ev.GetStringIgnoreErrors(utils.OriginID),
 				dbtItvl, false, args.ForceDuration); err != nil {
 				return err
@@ -3254,6 +3300,7 @@ func (sS *SessionS) BiRPCv1TerminateSession(ctx *context.Context,
 	ev := engine.MapEvent(args.CGREvent.Event)
 	opts := engine.MapEvent(args.APIOpts)
 	cgrID := GetSetCGRID(ev)
+	defer guardian.Guardian.UnguardIDs(sS.guardSession(cgrID))
 	originID := ev.GetStringIgnoreErrors(utils.OriginID)
 	if syRequest {
 		if len(sS.cgrCfg.SessionSCfg().ApierSConns) == 0 {

@@ -1,0 +1,101 @@
+package engine
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/cgrates/birpc"
+	"github.com/cgrates/birpc/context"
+	"github.com/cgrates/cgrates/config"
+	"github.com/cgrates/cgrates/utils"
+)
+
+// failingCDRStorDB fails to store the CDR of one origin.
+type failingCDRStorDB struct {
+	*InternalDB
+	failOriginID string
+}
+
+func (db *failingCDRStorDB) SetCDR(cdr *CDR, allowUpdate bool) error {
+	if cdr.OriginID == db.failOriginID {
+		return errors.New("store failed")
+	}
+	return db.InternalDB.SetCDR(cdr, allowUpdate)
+}
+
+// Two events of one batch share the *default run. The first arrives already charged, the second
+// is charged by this request. When storing the second fails, its charge is refunded even though
+// another CDR of the same run was charged before.
+func TestCDRsProcessEventsRefundsPerCDR(t *testing.T) {
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, utils.RateSConnsCfg)
+	cfg.CdrsCfg().RaterConns = []string{ralsConn}
+	var refunds int
+	clMock := &ccMock{
+		calls: map[string]func(ctx *context.Context, args any, reply any) error{
+			utils.ResponderDebit: func(ctx *context.Context, args, reply any) error {
+				cd := args.(*CallDescriptorWithAPIOpts)
+				*reply.(*CallCost) = CallCost{
+					Tenant: cd.Tenant, Account: cd.Account, Subject: cd.Subject, ToR: utils.MetaVoice,
+					Cost: 1,
+					Timespans: TimeSpans{{
+						TimeStart: cd.TimeStart, TimeEnd: cd.TimeStart.Add(time.Minute),
+						Cost: 1, CompressFactor: 1,
+						Increments: Increments{{
+							Duration: time.Minute, Cost: 1, CompressFactor: 1,
+							BalanceInfo: &DebitInfo{
+								AccountID: "cgrates.org:1001",
+								Monetary:  &MonetaryInfo{UUID: "money", Value: 9},
+							},
+						}},
+					}},
+				}
+				return nil
+			},
+			utils.ResponderRefundIncrements: func(ctx *context.Context, args, reply any) error {
+				refunds++
+				return nil
+			},
+		},
+	}
+	clientConn := make(chan birpc.ClientConnector, 1)
+	clientConn <- clMock
+	connMgr := NewConnManager(cfg, map[string]chan birpc.ClientConnector{ralsConn: clientConn})
+	db, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdrS := &CDRServer{
+		cgrCfg:  cfg,
+		cdrDb:   &failingCDRStorDB{InternalDB: db, failOriginID: "charged-now"},
+		dm:      NewDataManager(db, cfg.CacheCfg(), connMgr),
+		connMgr: connMgr,
+	}
+	answer := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	event := func(originID string) map[string]any {
+		return map[string]any{
+			utils.OriginID: originID, utils.OriginHost: "host", utils.RunID: utils.MetaDefault,
+			utils.RequestType: utils.MetaPostpaid, utils.ToR: utils.MetaVoice,
+			utils.Tenant: "cgrates.org", utils.AccountField: "1001", utils.Subject: "1001",
+			utils.Destination: "1002", utils.SetupTime: answer, utils.AnswerTime: answer,
+			utils.Usage: time.Minute,
+		}
+	}
+	chargedBefore := event("charged-before")
+	chargedBefore[utils.CostDetails] = &EventCost{
+		CGRID: "before", RunID: utils.MetaDefault, StartTime: answer,
+		Usage: utils.DurationPointer(time.Minute), Cost: utils.Float64Pointer(1),
+	}
+	evs := []*utils.CGREvent{
+		{Tenant: "cgrates.org", ID: "ev1", Event: chargedBefore},
+		{Tenant: "cgrates.org", ID: "ev2", Event: event("charged-now")},
+	}
+	if _, err := cdrS.processEvents(evs, &cdrProcessingArgs{ralS: true, store: true}); err == nil {
+		t.Fatal("expected the store failure")
+	}
+	if refunds != 1 {
+		t.Errorf("refunds: want 1 (the CDR charged by this request), got %d", refunds)
+	}
+}

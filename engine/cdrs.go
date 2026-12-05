@@ -741,11 +741,11 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 			}
 		}
 	}
-	alreadyCharged := make(map[string]bool) // runs whose cost was debited before this request
-	for _, cdr := range cdrs {
-		if cdr != nil && cdr.CostDetails != nil {
-			alreadyCharged[cdr.RunID] = true
-		}
+	// CDRs whose cost was debited before this request, by position: CDRs of one batch can share a run.
+	// Rating replaces cdrs[i] in place and appends extra CDRs, which this request charged.
+	alreadyCharged := make([]bool, len(cdrs))
+	for i, cdr := range cdrs {
+		alreadyCharged[i] = cdr != nil && cdr.CostDetails != nil
 	}
 	if args.ralS {
 		for i, cdr := range cdrs {
@@ -771,8 +771,8 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 	}
 	if args.store {
 		refundCDRCosts := func() { // will be used to refund all CDRs on errors
-			for _, cdr := range cdrs { // refund what we have charged since duplicates are not allowed
-				if alreadyCharged[cdr.RunID] {
+			for i, cdr := range cdrs { // refund what we have charged since duplicates are not allowed
+				if i < len(alreadyCharged) && alreadyCharged[i] {
 					continue
 				}
 				if _, errRfd := cdrS.refundEventCost(cdr.CostDetails,

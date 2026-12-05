@@ -1,0 +1,7 @@
+  killed run 0: 4000 events, 4000 charge rows, balance 86.670000, charged too often -1.0 events | 0.6s A has the lease, starts its engine; 2.0s A answers, clients go there; 4.7s A killed; 7.6s B has the lease, starts its engine; 9.0s B answers, clients go there
+  killed run 1: 4000 events, 4000 charge rows, balance 86.673333, charged too often -2.0 events | 1.5s A has the lease, starts its engine; 2.9s A answers, clients go there; 5.5s A killed; 8.5s B has the lease, starts its engine; 9.9s B answers, clients go there
+  killed run 2: 4000 events, 4000 charge rows, balance 86.666667, charged too often -0.0 events | 1.6s A has the lease, starts its engine; 2.9s A answers, clients go there; 5.7s A killed; 8.5s B has the lease, starts its engine; 9.8s B answers, clients go there
+  killed run 3: 4000 events, 4000 charge rows, balance 86.666667, charged too often -0.0 events | 1.5s A has the lease, starts its engine; 2.8s A answers, clients go there; 5.8s A killed; 9.4s B has the lease, starts its engine; 10.8s B answers, clients go there
+  killed run 4: 4000 events, 4000 charge rows, balance 86.670000, charged too often -1.0 events | 1.5s A has the lease, starts its engine; 2.9s A answers, clients go there; 6.0s A killed; 9.0s B has the lease, starts its engine; 10.3s B answers, clients go there
+money_records 20002
+money_records 20002 refunds 3

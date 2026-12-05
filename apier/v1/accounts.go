@@ -418,6 +418,35 @@ type AttrAddBalance struct {
 func (apierSv1 *APIerSv1) AddBalance(ctx *context.Context, attr *AttrAddBalance, reply *string) error {
 	return apierSv1.modifyBalance(utils.MetaTopUp, attr, reply)
 }
+// AttrTopUpOnce names a top-up that is applied once per Key, however often it is sent.
+type AttrTopUpOnce struct {
+	Tenant    string
+	Account   string
+	BalanceID string // the monetary balance to add to, created when missing
+	Value     float64
+	Key       string // the top-up's own id, e.g. the payment's
+}
+
+// TopUpOnce adds Value to the account's monetary balance BalanceID once per Key; it needs a DataDB that stores
+// money records.
+func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, reply *string) error {
+	if missing := utils.MissingStructFields(attr, []string{utils.AccountField, "BalanceID", "Key"}); len(missing) != 0 {
+		return utils.NewErrMandatoryIeMissing(missing...)
+	}
+	if attr.Value <= 0 {
+		return utils.NewErrMandatoryIeMissing(utils.Value)
+	}
+	tnt := attr.Tenant
+	if tnt == utils.EmptyString {
+		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
+	}
+	if _, err := engine.TopUpOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key); err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = utils.OK
+	return nil
+}
+
 func (apierSv1 *APIerSv1) DebitBalance(ctx *context.Context, attr *AttrAddBalance, reply *string) error {
 	return apierSv1.modifyBalance(utils.MetaDebit, attr, reply)
 }

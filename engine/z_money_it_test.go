@@ -22,6 +22,7 @@ import (
 func TestMoneyWrite(t *testing.T) {
 	tests := map[string]func(*testing.T, string){
 		"ChangedAccountIsDebitedAgain":  testMoneyChangedAccountIsDebitedAgain,
+		"TopUpAppliesOncePerKey":        testMoneyTopUpAppliesOncePerKey,
 		"RepeatedDebitChargesOnce":      testMoneyRepeatedDebitChargesOnce,
 		"StaleAccountIsRefused":         testMoneyStaleAccountIsRefused,
 		"AccountsAndRecordAreOneWrite":  testMoneyAccountsAndRecordAreOneWrite,
@@ -283,5 +284,28 @@ func testMoneyChangedAccountIsDebitedAgain(t *testing.T, backend string) {
 	}
 	if got := moneyBalance(t, dmMoney); got != 109 {
 		t.Errorf("balance: want 109 (10 + 100 top-up - 1 debit), got %v", got)
+	}
+}
+
+// A top-up sent again (a redelivered payment) adds its money once; another payment adds again.
+func testMoneyTopUpAppliesOncePerKey(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	for i := 0; i < 3; i++ {
+		if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1"); err != nil {
+			t.Fatalf("top-up %d: %v", i, err)
+		}
+	}
+	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := moneyBalance(t, dmMoney); got != 20 {
+		t.Errorf("balance: want 20 (two payments of 5), got %v", got)
+	}
+	if _, err := TopUpOnce("cgrates.org", "2002", "money", 7, "payment-3"); err != nil { // a new account
+		t.Fatal(err)
+	}
+	if got := moneyBalanceID(t, dmMoney, "2002"); got != 7 {
+		t.Errorf("new account: want 7, got %v", got)
 	}
 }

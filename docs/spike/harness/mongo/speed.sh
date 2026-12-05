@@ -1,7 +1,8 @@
 #!/bin/bash
 # authorize + initiate + terminate with 32 clients on 1000 accounts, 60 s, as in the spike's 9-speed.sh; needs bin/cgrload.
 cd "$(dirname "$0")"
-st(){ docker stats --no-stream --format '    {{.Name}} cpu {{.CPUPerc}} mem {{.MemUsage}}' cgrspike-engine cgrspike-mongo | sort; }
+STATS=${STATS:-cgrspike-engine cgrspike-mongo}  # containers to sample
+st(){ docker stats --no-stream --format '    {{.Name}} cpu {{.CPUPerc}} mem {{.MemUsage}}' $STATS | sort; }
 python3 - <<'P'
 from cg import *
 from concurrent.futures import ThreadPoolExecutor

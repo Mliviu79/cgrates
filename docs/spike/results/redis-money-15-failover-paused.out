@@ -1,0 +1,7 @@
+  paused run 0: 4000 events, 4000 charge rows, balance 86.680000, charged too often -4.0 events | 0.6s A has the lease, starts its engine; 2.0s A answers, clients go there; 4.5s A paused; 7.8s B has the lease, starts its engine; 9.2s B answers, clients go there; 10.3s A runs again and has not looked at the lease yet; 11.5s A killed by its keeper
+  paused run 1: 4000 events, 4000 charge rows, balance 86.683333, charged too often -5.0 events | 1.6s A has the lease, starts its engine; 3.1s A answers, clients go there; 5.8s A paused; 8.8s B has the lease, starts its engine; 10.2s B answers, clients go there; 11.3s A runs again and has not looked at the lease yet; 12.6s A killed by its keeper
+  paused run 2: 4000 events, 4000 charge rows, balance 86.670000, charged too often -1.0 events | 1.5s A has the lease, starts its engine; 2.8s A answers, clients go there; 5.6s A paused; 8.7s B has the lease, starts its engine; 10.0s B answers, clients go there; 11.1s A runs again and has not looked at the lease yet; 12.4s A killed by its keeper
+money records 11991, refunds 0
+fo0p3949e|4000|4|ACCOUNT_CHANGED
+fo1p3949e|4000|4|ACCOUNT_CHANGED
+fo2p3949e|4000|1|ACCOUNT_CHANGED

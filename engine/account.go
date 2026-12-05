@@ -32,13 +32,16 @@ type AttrSetAccount struct {
 // Account structure containing information about user's credit (minutes, cents, sms...).'
 // This can represent a user or a shared group.
 type Account struct {
-	ID                string
-	BalanceMap        map[string]Balances
-	UnitCounters      UnitCounters
-	ActionTriggers    ActionTriggers
-	AllowNegative     bool
-	Disabled          bool
-	UpdateTime        time.Time
+	ID             string
+	BalanceMap     map[string]Balances
+	UnitCounters   UnitCounters
+	ActionTriggers ActionTriggers
+	AllowNegative  bool
+	Disabled       bool
+	UpdateTime     time.Time
+	// Version counts the account's stored writes. A storage that checks it refuses a write based on an older read
+	// with utils.ErrAccountChanged, so an engine that read the account before another one wrote it cannot overwrite it.
+	Version           int64
 	executingTriggers bool
 }
 

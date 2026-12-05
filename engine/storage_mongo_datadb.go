@@ -1072,7 +1072,6 @@ func (ms *MongoStorage) SetAccountDrv(acc *Account) error {
 		return err
 	})
 }
-
 func (ms *MongoStorage) RemoveAccountDrv(key string) error {
 	return ms.query(func(sctx mongo.SessionContext) error {
 		dr, err := ms.getCol(ColAcc).DeleteOne(sctx, bson.M{"id": key})

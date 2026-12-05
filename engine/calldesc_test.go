@@ -2541,7 +2541,7 @@ func TestCDRefundIncrementspanic(t *testing.T) {
 			Monetary: &MonetaryInfo{UUID: "moneya2"}, AccountID: ub.ID}},
 	}
 	cd := &CallDescriptor{ToR: utils.MetaVoice, Increments: increments}
-	if _, err := cd.refundIncrements(nil); err != nil {
+	if _, err := cd.refundIncrements(nil, utils.EmptyString); err != nil {
 		t.Fatal(err)
 	}
 	ub, _ = dm.GetAccount(ub.ID)
@@ -2653,7 +2653,7 @@ func TestCDRefundIncrementWarning(t *testing.T) {
 	}
 	cd := &CallDescriptor{ToR: utils.MetaVoice, Increments: increments}
 	expLog := `Could not get the account to be refunded`
-	if _, err := cd.refundIncrements(nil); err != nil {
+	if _, err := cd.refundIncrements(nil, utils.EmptyString); err != nil {
 		t.Error(err)
 	} else if rcvLog := buf.String(); !strings.Contains(rcvLog, expLog) {
 		t.Errorf("Logger %v doesn't contain %v", rcvLog, expLog)

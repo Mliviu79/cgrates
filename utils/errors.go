@@ -72,6 +72,8 @@ var (
 	ErrNoBackupFound                    = errors.New("NO_BACKUP_FOUND")
 	ErrCorrelationUndefined             = errors.New("CORRELATION_UNDEFINED")
 	ErrWithErrors                       = errors.New("WITH_ERRORS")
+	// ErrAccountChanged reports that an account was written by someone else since it was read.
+	ErrAccountChanged = errors.New("ACCOUNT_CHANGED")
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():                       ErrNoMoreData,
@@ -118,6 +120,7 @@ var (
 		ErrWrongPath.Error():                        ErrWrongPath,
 		ErrDSPHostNotFound.Error():                  ErrDSPHostNotFound,
 		ErrWithErrors.Error():                       ErrWithErrors,
+		ErrAccountChanged.Error():                   ErrAccountChanged,
 	}
 )
 

@@ -625,7 +625,11 @@ func (dm *DataManager) SetAccount(acc *Account) error {
 			acc = stored
 		}
 	}
-	if err := dm.dataDB.SetAccountDrv(acc); err != nil {
+	if mw, ok := dm.dataDB.(MoneyWriter); ok { // refuses to overwrite a newer write
+		if err := mw.SetAccountsWithRecordDrv([]*Account{acc}, nil); err != nil {
+			return err
+		}
+	} else if err := dm.dataDB.SetAccountDrv(acc); err != nil {
 		return err
 	}
 	itm := config.CgrConfig().DataDbCfg().Items[utils.MetaAccounts]

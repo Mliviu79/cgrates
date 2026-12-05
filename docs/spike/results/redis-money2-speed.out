@@ -1,0 +1,39 @@
+PC load before: 6.02 7.01 7.45; appendfsync everysec
+1000 accounts ready
+== 32 clients, 1000 accounts
+cgrspike-engine cpu 255.55% mem 224.1MiB / 31.31GiB
+cgrspike-pg cpu 16.63% mem 51.71MiB / 31.31GiB
+cgrspike-redis cpu 61.77% mem 56.9MiB / 31.31GiB
+    PC load 8.31
+  AuthorizeEvent       889.5/s p50   13.87 ms p99   39.63 ms max   104.9 ms
+  InitiateSession      889.5/s p50   15.87 ms p99   46.66 ms max    93.2 ms
+  TerminateSession     889.8/s p50    1.88 ms p99    8.36 ms max    44.8 ms
+  whole call           889.3/s p50   31.99 ms p99   85.75 ms max   144.9 ms
+  errors: map[]
+== 32 clients, all on one account
+cgrspike-engine cpu 140.86% mem 235.6MiB / 31.31GiB
+cgrspike-pg cpu 8.38% mem 56.02MiB / 31.31GiB
+cgrspike-redis cpu 32.32% mem 129MiB / 31.31GiB
+    PC load 9.72
+  AuthorizeEvent       349.3/s p50   22.52 ms p99   48.53 ms max    82.1 ms
+  InitiateSession      348.9/s p50   29.22 ms p99   62.06 ms max   147.4 ms
+  TerminateSession     349.0/s p50   36.62 ms p99   66.71 ms max   121.5 ms
+  whole call           348.8/s p50   87.61 ms p99  151.56 ms max   217.2 ms
+  errors: map[]
+== 32 clients, 1000 accounts, plus the CDR
+cgrspike-engine cpu 294.06% mem 315.7MiB / 31.31GiB
+cgrspike-pg cpu 61.04% mem 102.4MiB / 31.31GiB
+cgrspike-redis cpu 34.20% mem 182.6MiB / 31.31GiB
+    PC load 11.29
+  AuthorizeEvent       639.2/s p50   15.86 ms p99   54.26 ms max   195.1 ms
+  InitiateSession      639.2/s p50   18.89 ms p99   67.30 ms max   198.7 ms
+  TerminateSession     639.4/s p50    2.52 ms p99   12.68 ms max    59.0 ms
+  ProcessCDR           639.4/s p50    5.20 ms p99   25.00 ms max   220.0 ms
+  whole call           638.9/s p50   43.83 ms p99  135.26 ms max   297.4 ms
+  errors: map[]
+money left 99998835.23 spent 1164.77 | sessions open 0 | cdrs 39891
+cgrspike-engine cpu 3.65% mem 371.9MiB / 31.31GiB
+cgrspike-pg cpu 0.02% mem 146.6MiB / 31.31GiB
+cgrspike-redis cpu 0.43% mem 218.9MiB / 31.31GiB
+changed=0 exists=0 dup=0 err=0
+money records 232954, refunds 116477

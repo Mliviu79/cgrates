@@ -1,0 +1,80 @@
+# Engine 651b63b07, Redis 7 (appendfsync everysec) + Postgres 17, fresh databases per codec, 32 closed-loop clients, 60 s per round.
+# JSON: the spike load client, JSON-RPC over HTTP :2080 with keep-alive. GOB: the same calls and events over GOB-RPC :2013 (cgrates/rpcclient *gob), one persistent TCP connection per client.
+
+## JSON-RPC over HTTP
+JSON-RPC over HTTP :2080; PC load before: 8.75 5.21 6.02
+1000 accounts ready
+== 32 clients, 1000 accounts
+cgrspike-engine cpu 233.80% mem 217.9MiB / 31.31GiB
+cgrspike-pg cpu 19.42% mem 54.25MiB / 31.31GiB
+cgrspike-redis cpu 80.19% mem 58.27MiB / 31.31GiB
+    PC load 10.97
+  AuthorizeEvent       839.2/s p50   14.79 ms p99   41.26 ms max    94.4 ms
+  InitiateSession      839.2/s p50   16.93 ms p99   48.86 ms max   117.4 ms
+  TerminateSession     839.4/s p50    2.00 ms p99    8.65 ms max    36.2 ms
+  whole call           838.9/s p50   34.11 ms p99   88.22 ms max   189.6 ms
+  errors: map[]
+== 32 clients, all on one account
+cgrspike-engine cpu 136.69% mem 219.7MiB / 31.31GiB
+cgrspike-pg cpu 7.72% mem 58.93MiB / 31.31GiB
+cgrspike-redis cpu 32.88% mem 122.2MiB / 31.31GiB
+    PC load 10.24
+  AuthorizeEvent       337.6/s p50   22.74 ms p99   52.68 ms max   154.2 ms
+  InitiateSession      337.6/s p50   29.91 ms p99   69.74 ms max   159.5 ms
+  TerminateSession     337.5/s p50   38.30 ms p99   71.88 ms max   154.7 ms
+  whole call           337.1/s p50   89.67 ms p99  176.22 ms max   334.6 ms
+  errors: map[]
+== 32 clients, 1000 accounts, plus the CDR
+cgrspike-engine cpu 280.94% mem 317.9MiB / 31.31GiB
+cgrspike-pg cpu 72.40% mem 105MiB / 31.31GiB
+cgrspike-redis cpu 35.56% mem 176.5MiB / 31.31GiB
+    PC load 11.09
+  AuthorizeEvent       619.3/s p50   16.34 ms p99   58.05 ms max   150.6 ms
+  InitiateSession      619.2/s p50   19.37 ms p99   70.13 ms max   265.5 ms
+  TerminateSession     619.5/s p50    2.60 ms p99   13.60 ms max   142.3 ms
+  ProcessCDR           619.5/s p50    5.31 ms p99   22.58 ms max   167.9 ms
+  whole call           619.0/s p50   44.86 ms p99  140.25 ms max   312.0 ms
+  errors: map[]
+money left 99998887.13 spent 1112.87 | sessions open 0 | cdrs 38651
+cgrspike-engine cpu 3.56% mem 360.1MiB / 31.31GiB
+cgrspike-pg cpu 0.03% mem 146.3MiB / 31.31GiB
+cgrspike-redis cpu 0.40% mem 212.2MiB / 31.31GiB
+
+## GOB-RPC
+GOB-RPC :2013, one persistent TCP connection per worker; PC load before: 4.00 6.37 6.58
+1000 accounts ready
+== 32 clients, 1000 accounts
+cgrspike-engine cpu 230.43% mem 237.8MiB / 31.31GiB
+cgrspike-pg cpu 18.28% mem 49.6MiB / 31.31GiB
+cgrspike-redis cpu 45.67% mem 58.68MiB / 31.31GiB
+    PC load 5.91
+  AuthorizeEvent       940.5/s p50   13.34 ms p99   35.76 ms max    82.0 ms
+  InitiateSession      940.5/s p50   15.20 ms p99   41.66 ms max   108.7 ms
+  TerminateSession     940.7/s p50    1.66 ms p99    6.77 ms max    28.1 ms
+  whole call           940.2/s p50   30.50 ms p99   74.94 ms max   171.2 ms
+  errors: map[]
+== 32 clients, all on one account
+cgrspike-engine cpu 129.35% mem 243.9MiB / 31.31GiB
+cgrspike-pg cpu 9.72% mem 54.05MiB / 31.31GiB
+cgrspike-redis cpu 30.48% mem 132.8MiB / 31.31GiB
+    PC load 7.53
+  AuthorizeEvent       345.6/s p50   25.30 ms p99   55.82 ms max   147.6 ms
+  InitiateSession      345.6/s p50   29.51 ms p99   61.35 ms max   152.3 ms
+  TerminateSession     345.9/s p50   32.75 ms p99   62.64 ms max   149.1 ms
+  whole call           345.4/s p50   88.54 ms p99  171.37 ms max   319.3 ms
+  errors: map[]
+== 32 clients, 1000 accounts, plus the CDR
+cgrspike-engine cpu 281.27% mem 333.3MiB / 31.31GiB
+cgrspike-pg cpu 82.74% mem 116.4MiB / 31.31GiB
+cgrspike-redis cpu 41.64% mem 190.1MiB / 31.31GiB
+    PC load 10.74
+  AuthorizeEvent       687.5/s p50   14.98 ms p99   51.73 ms max   124.7 ms
+  InitiateSession      687.5/s p50   17.67 ms p99   63.47 ms max   173.8 ms
+  TerminateSession     687.8/s p50    2.14 ms p99   10.37 ms max    46.6 ms
+  ProcessCDR           687.7/s p50    4.84 ms p99   19.87 ms max    98.6 ms
+  whole call           687.1/s p50   40.67 ms p99  127.31 ms max   241.3 ms
+  errors: map[]
+money left 99998779.19 spent 1220.81 | sessions open 0 | cdrs 42717
+cgrspike-engine cpu 4.01% mem 413.9MiB / 31.31GiB
+cgrspike-pg cpu 0.02% mem 153.5MiB / 31.31GiB
+cgrspike-redis cpu 0.46% mem 229.4MiB / 31.31GiB

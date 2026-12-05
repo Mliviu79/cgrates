@@ -1,0 +1,32 @@
+1000 accounts ready
+== 32 clients, 1000 accounts
+cgrspike-engine cpu 226.70% mem 153MiB / 31.31GiB
+cgrspike-mongo cpu 137.83% mem 380.6MiB / 31.31GiB
+    PC load 9.55
+  AuthorizeEvent       522.7/s p50   19.39 ms p99   56.81 ms max   114.9 ms
+  InitiateSession      522.6/s p50   28.36 ms p99   72.12 ms max   155.8 ms
+  TerminateSession     522.8/s p50    7.94 ms p99   20.53 ms max    93.1 ms
+  whole call           522.3/s p50   56.81 ms p99  133.07 ms max   220.5 ms
+  errors: map[]
+== 32 clients, all on one account
+cgrspike-engine cpu 57.30% mem 128MiB / 31.31GiB
+cgrspike-mongo cpu 41.16% mem 419.4MiB / 31.31GiB
+    PC load 8.74
+  AuthorizeEvent       100.8/s p50   79.40 ms p99  151.54 ms max   255.2 ms
+  InitiateSession      100.5/s p50   85.98 ms p99  168.97 ms max   255.4 ms
+  TerminateSession     100.7/s p50  146.73 ms p99  213.95 ms max   306.5 ms
+  whole call           100.3/s p50  311.86 ms p99  426.37 ms max   541.8 ms
+  errors: map[]
+== 32 clients, 1000 accounts, plus the CDR
+cgrspike-engine cpu 245.15% mem 203.1MiB / 31.31GiB
+cgrspike-mongo cpu 164.08% mem 527MiB / 31.31GiB
+    PC load 9.94
+  AuthorizeEvent       451.5/s p50   17.55 ms p99   61.58 ms max   137.0 ms
+  InitiateSession      451.5/s p50   28.54 ms p99   76.97 ms max   160.8 ms
+  TerminateSession     451.6/s p50    9.24 ms p99   23.87 ms max   111.8 ms
+  ProcessCDR           451.6/s p50    8.38 ms p99   21.31 ms max   101.6 ms
+  whole call           451.1/s p50   65.76 ms p99  153.99 ms max   299.2 ms
+  errors: map[]
+money left 99999335.58 spent 664.42 | sessions open 0 | cdrs 28054
+cgrspike-engine cpu 2.14% mem 249.9MiB / 31.31GiB
+cgrspike-mongo cpu 1.00% mem 556.5MiB / 31.31GiB

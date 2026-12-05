@@ -79,9 +79,11 @@ type CallAnswered struct {
 	IngressID   string `json:"ingress_id,omitempty"`
 	CardVersion string `json:"card_version"`
 	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
-	WholesaleCardVersion string    `json:"wholesale_card_version,omitempty"`
-	Rate                 Decimal   `json:"rate"`
-	AnsweredAt           time.Time `json:"answered_at"`
+	WholesaleCardVersion string  `json:"wholesale_card_version,omitempty"`
+	Rate                 Decimal `json:"rate"`
+	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
+	WholesaleRate Decimal   `json:"wholesale_rate,omitempty"`
+	AnsweredAt    time.Time `json:"answered_at"`
 }
 
 // CallEnded ends a call; the key is CallID.
@@ -179,18 +181,6 @@ type PriceRow struct {
 // Decode reads the message sent on subject and checks it against the contract. It returns a pointer to one of the
 // message types, an error wrapping ErrUnknownVersion for another contract version, or one wrapping ErrInvalid.
 func Decode(subject string, data []byte) (any, error) {
-	var head struct {
-		V *int `json:"v"`
-	}
-	if err := json.Unmarshal(data, &head); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	if head.V == nil {
-		return nil, fmt.Errorf("%w: no contract version", ErrInvalid)
-	}
-	if *head.V != Version {
-		return nil, fmt.Errorf("%w: %d", ErrUnknownVersion, *head.V)
-	}
 	var msg interface{ check() error }
 	switch subject {
 	case SubjectCallAnswered:
@@ -208,8 +198,8 @@ func Decode(subject string, data []byte) (any, error) {
 	default:
 		return nil, fmt.Errorf("%w: unknown subject %q", ErrInvalid, subject)
 	}
-	if err := json.Unmarshal(data, msg); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	if err := decodeVersioned(data, msg); err != nil {
+		return nil, err
 	}
 	if err := msg.check(); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrInvalid, subject, err)
@@ -236,6 +226,9 @@ func (m *CallAnswered) check() error {
 	}
 	if !m.Rate.valid() || m.Rate[0] == '-' {
 		return fmt.Errorf("rate %q is not a decimal of zero or more", m.Rate)
+	}
+	if m.WholesaleRate != "" && (!m.WholesaleRate.valid() || m.WholesaleRate[0] == '-') {
+		return fmt.Errorf("wholesale_rate %q is not a decimal of zero or more", m.WholesaleRate)
 	}
 	if m.AnsweredAt.IsZero() {
 		return errors.New("answered_at is empty")
@@ -357,6 +350,108 @@ func (m *Prices) check() error {
 		if !r.UnitPrice.valid() || r.UnitPrice[0] == '-' {
 			return fmt.Errorf("rows[%d].unit_price %q is not a decimal of zero or more", i, r.UnitPrice)
 		}
+	}
+	return nil
+}
+
+// Grant subjects: request/reply, answered by the active holder only.
+const (
+	SubjectGrant       = "billing.grant"
+	SubjectGrantReport = "billing.grant.report"
+)
+
+// Refusal reasons of a grant.
+const (
+	RefusedInsufficientCredit = "insufficient_credit"
+	RefusedSuspended          = "suspended"
+	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
+)
+
+// GrantRequest asks for call time on an account in the low state; the key is (CallID, Seq).
+type GrantRequest struct {
+	V           int     `json:"v"`
+	CallID      string  `json:"call_id"`
+	Seq         int     `json:"seq"`
+	Tenant      string  `json:"tenant"`
+	Account     string  `json:"account"`
+	OrgID       string  `json:"org_id"`
+	CampaignID  string  `json:"campaign_id,omitempty"`
+	CardVersion string  `json:"card_version"`
+	Rate        Decimal `json:"rate"`
+	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
+	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
+	WantSeconds   int     `json:"want_seconds"`
+}
+
+// GrantReply grants call time, or refuses it.
+type GrantReply struct {
+	V              int       `json:"v"`
+	GrantID        string    `json:"grant_id,omitempty"`
+	GrantedSeconds int       `json:"granted_seconds,omitempty"`
+	ValidUntil     time.Time `json:"valid_until,omitzero"`
+	// Final is the last grant the account's credit allows: the call ends when it runs out.
+	Final   bool   `json:"final,omitempty"`
+	Refused string `json:"refused,omitempty"`
+}
+
+// GrantReport tells how much of a grant a call used; Final releases what is left.
+type GrantReport struct {
+	V           int    `json:"v"`
+	GrantID     string `json:"grant_id"`
+	CallID      string `json:"call_id"`
+	UsedSeconds int    `json:"used_seconds"`
+	Final       bool   `json:"final"`
+}
+
+// DecodeGrantRequest reads a grant request; errors wrap ErrUnknownVersion or ErrInvalid like Decode.
+func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
+	var m GrantRequest
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
+		"org_id": m.OrgID, "card_version": m.CardVersion}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if m.WholesaleRate != "" && (!m.WholesaleRate.valid() || m.WholesaleRate[0] == '-') {
+		return nil, fmt.Errorf("%w: wholesale_rate %q", ErrInvalid, m.WholesaleRate)
+	}
+	if !m.Rate.positive() || m.WantSeconds <= 0 || m.Seq < 0 {
+		return nil, fmt.Errorf("%w: rate, want_seconds or seq out of range", ErrInvalid)
+	}
+	return &m, nil
+}
+
+// DecodeGrantReport reads a grant report.
+func DecodeGrantReport(data []byte) (*GrantReport, error) {
+	var m GrantReport
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if m.GrantID == "" || m.CallID == "" || m.UsedSeconds < 0 {
+		return nil, fmt.Errorf("%w: grant_id, call_id or used_seconds", ErrInvalid)
+	}
+	return &m, nil
+}
+
+func decodeVersioned(data []byte, into any) error {
+	var head struct {
+		V *int `json:"v"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if head.V == nil {
+		return fmt.Errorf("%w: no contract version", ErrInvalid)
+	}
+	if *head.V != Version {
+		return fmt.Errorf("%w: %d", ErrUnknownVersion, *head.V)
+	}
+	if err := json.Unmarshal(data, into); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	return nil
 }

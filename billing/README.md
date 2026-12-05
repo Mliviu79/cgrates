@@ -32,7 +32,15 @@ what is left would not cover one more `-grant-window` for each running call and 
 `-recovery` times that. Exhausted: nothing left, or the account is not active. A child's state is the worse of its
 own and its parent's. Each change is written to the `entitle` bucket (key `tenant.account`) and published on
 `billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A
-postpaid account is warned once at `-warn-at` of its credit limit.
+postpaid account is warned once at `-warn-at` of its credit limit. A child's calls also drain its parent at the
+`wholesale_rate` stamped at admission.
+
+## Grants
+
+The active holder answers `billing.grant` (request/reply): call time up to what the account and its parent can
+still pay for, held from both until spent or released by a final `billing.grant.report`. A repeated request (same
+call id and sequence) gets the same reply. Refusals: `insufficient_credit`, `suspended`, `invalid_request`. Grants
+are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
 
 ## Stream and bucket
 

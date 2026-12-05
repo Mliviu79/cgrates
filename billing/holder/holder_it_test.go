@@ -115,9 +115,9 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
 				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
-			TickEvery: 100 * time.Millisecond,
-			Lease:     &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
-			Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
+			TickEvery: 100 * time.Millisecond, Conn: nc,
+			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
+			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 100 * time.Millisecond}
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
@@ -136,6 +136,23 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 				t.Fatalf("%s applied up to %d of %d: %v", name, applied, last, <-done)
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+		// the active holder answers grants
+		req, err := json.Marshal(contract.GrantRequest{V: 1, CallID: "grant-" + name + run, Tenant: "r-acme",
+			Account: account, OrgID: "o", CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		msg, err := nc.Request(contract.SubjectGrant, req, 5*time.Second)
+		if err != nil {
+			cancel()
+			t.Fatalf("grant request: %v", err)
+		}
+		var reply contract.GrantReply
+		if err := json.Unmarshal(msg.Data, &reply); err != nil || reply.GrantedSeconds != 60 {
+			cancel()
+			t.Fatalf("grant reply %s (%v), want 60 s", msg.Data, err)
 		}
 		cancel()
 		<-done

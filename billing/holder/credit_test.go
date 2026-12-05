@@ -231,3 +231,86 @@ func TestPostpaidAccountIsWarnedOnceNearItsLimit(t *testing.T) {
 		t.Fatalf("%d warnings, want 1", warnings)
 	}
 }
+
+func TestChildCallsDrainTheParentAtTheWholesaleRate(t *testing.T) {
+	f := newCreditFixture(t)
+	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}
+	f.account("platform", "r", "5", 0, nil)
+	f.account("r-x", "cust", "0", 100, reseller)
+	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "c1", Tenant: "r-x",
+		Account: "cust", OrgID: "o", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01",
+		AnsweredAt: f.start}); err != nil {
+		t.Fatal(err)
+	}
+	f.at(499)
+	if got := f.state("platform.r"); got == StateExhausted {
+		t.Fatal("reseller exhausted before its limit")
+	}
+	f.at(501) // 5.01 of wholesale cost on a limit of 5
+	if got := f.state("platform.r"); got != StateExhausted {
+		t.Fatalf("reseller %s, want exhausted", got)
+	}
+	if got := f.state("r-x.cust"); got != StateExhausted {
+		t.Fatalf("customer %s, want exhausted with its reseller", got)
+	}
+}
+
+func grantRequest(seq, want int) *contract.GrantRequest {
+	return &contract.GrantRequest{V: 1, CallID: "g1", Seq: seq, Tenant: "platform", Account: "a", OrgID: "o",
+		CardVersion: "c", Rate: "0.01", WantSeconds: want}
+}
+
+func TestGrantHoldsCallTimeAndARepeatGetsTheSameGrant(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", "0", 1, nil) // 100 s at 0.01/s
+	first, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || first.GrantedSeconds != 60 || first.Final {
+		t.Fatalf("first grant %+v (%v), want 60 s, not final", first, err)
+	}
+	again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start.Add(time.Second))
+	if err != nil || again != first {
+		t.Fatalf("repeated grant %+v (%v), want %+v", again, err, first)
+	}
+	second, err := f.credit.Grant(t.Context(), grantRequest(1, 60), f.start)
+	if err != nil || second.GrantedSeconds != 40 || !second.Final {
+		t.Fatalf("second grant %+v (%v), want the 40 s left, final", second, err)
+	}
+	if !second.ValidUntil.Equal(f.start.Add(100 * time.Second)) {
+		t.Fatalf("second grant valid until %s, want 100 s after the first started", second.ValidUntil)
+	}
+	third, err := f.credit.Grant(t.Context(), grantRequest(2, 60), f.start)
+	if err != nil || third.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("third grant %+v (%v), want refused", third, err)
+	}
+}
+
+func TestFinalReportReleasesTheRestOfAGrant(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", "0", 1, nil)
+	if _, err := f.credit.Grant(t.Context(), grantRequest(0, 100), f.start); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.Report(t.Context(), &contract.GrantReport{V: 1, GrantID: "g1/0", CallID: "g1",
+		UsedSeconds: 0, Final: true}, f.start); err != nil {
+		t.Fatal(err)
+	}
+	other := grantRequest(0, 50)
+	other.CallID = "g2"
+	reply, err := f.credit.Grant(t.Context(), other, f.start)
+	if err != nil || reply.GrantedSeconds != 50 {
+		t.Fatalf("grant after release %+v (%v), want 50 s", reply, err)
+	}
+}
+
+func TestSuspendedAccountGetsNoGrant(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 100
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Currency: "EUR", Status: contract.AccountSuspended, CreditLimit: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || reply.Refused != contract.RefusedSuspended {
+		t.Fatalf("grant %+v (%v), want refused as suspended", reply, err)
+	}
+}

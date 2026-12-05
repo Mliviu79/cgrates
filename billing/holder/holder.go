@@ -6,12 +6,14 @@ package holder
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -25,6 +27,8 @@ type Holder struct {
 	Positions Positions
 	Parents   Parents
 	Credit    *Credit
+	// Conn answers grant requests while this holder holds the lease.
+	Conn *nats.Conn
 	// TickEvery is how often running calls are checked against their accounts' credit.
 	TickEvery time.Duration
 	Lease     *Lease
@@ -54,6 +58,19 @@ func (h *Holder) Run(ctx context.Context) error {
 		<-kept
 		return err
 	}
+	subs, err := h.answerGrants(runCtx)
+	if err != nil {
+		cancel(nil)
+		<-kept
+		return err
+	}
+	defer func() {
+		for _, sub := range subs {
+			if unsubErr := sub.Unsubscribe(); unsubErr != nil {
+				h.Log.Warn("grant subscription not closed", "error", unsubErr)
+			}
+		}
+	}()
 	ticked := make(chan struct{})
 	go func() {
 		defer close(ticked)
@@ -183,6 +200,56 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 		return h.Credit.OnEnded(ctx, m)
 	}
 	return nil
+}
+
+// answerGrants answers grant requests and reports until the subscriptions are closed.
+func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error) {
+	grants, err := h.Conn.Subscribe(contract.SubjectGrant, func(m *nats.Msg) {
+		reply := contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}
+		req, err := contract.DecodeGrantRequest(m.Data)
+		if err == nil {
+			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+			reply, err = h.Credit.Grant(callCtx, req, time.Now())
+			cancel()
+		}
+		if err != nil {
+			h.Log.Error("grant request failed", "error", err)
+			if reply.GrantedSeconds == 0 && reply.Refused == "" {
+				return // no answer: the caller retries the same request
+			}
+		}
+		h.respond(m, reply)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("answer grants: %w", err)
+	}
+	reports, err := h.Conn.Subscribe(contract.SubjectGrantReport, func(m *nats.Msg) {
+		rep, err := contract.DecodeGrantReport(m.Data)
+		if err == nil {
+			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+			err = h.Credit.Report(callCtx, rep, time.Now())
+			cancel()
+		}
+		if err != nil {
+			h.Log.Error("grant report failed", "error", err)
+			return
+		}
+		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grants.Unsubscribe())
+	}
+	return []*nats.Subscription{grants, reports}, nil
+}
+
+func (h *Holder) respond(m *nats.Msg, body any) {
+	data, err := json.Marshal(body)
+	if err == nil {
+		err = m.Respond(data)
+	}
+	if err != nil {
+		h.Log.Warn("reply not sent", "subject", m.Subject, "error", err)
+	}
 }
 
 // tick checks running calls against their accounts' credit until ctx ends.

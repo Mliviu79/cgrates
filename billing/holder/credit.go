@@ -44,11 +44,17 @@ type CreditConfig struct {
 
 // Call is a running call as the credit states see it.
 type Call struct {
-	CallID     string              `json:"call_id"`
-	Account    contract.AccountRef `json:"account"`
-	Rate       float64             `json:"rate"` // per second, stamped at admission
-	AnsweredAt time.Time           `json:"answered_at"`
-	EndedAt    time.Time           `json:"ended_at,omitzero"`
+	CallID  string              `json:"call_id"`
+	Account contract.AccountRef `json:"account"`
+	Rate    float64             `json:"rate"` // per second, stamped at admission
+	// WholesaleRate is what the call costs the account's parent per second, stamped at admission.
+	WholesaleRate float64   `json:"wholesale_rate,omitempty"`
+	AnsweredAt    time.Time `json:"answered_at,omitzero"` // zero while a granted call is not answered yet
+	EndedAt       time.Time `json:"ended_at,omitzero"`
+	// GrantedUntil is the end of the call time its grants hold; the part still ahead is held from the account.
+	GrantedUntil time.Time `json:"granted_until,omitzero"`
+	// Grants are the replies already given, by request sequence, so a repeated request gets the same grant.
+	Grants map[int]contract.GrantReply `json:"grants,omitempty"`
 }
 
 // Settings is what an account message sets for the credit states.
@@ -222,13 +228,21 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	call := Call{CallID: m.CallID, Account: ref, Rate: rate, AnsweredAt: m.AnsweredAt}
-	if err := c.Store.PutCall(ctx, call); err != nil {
-		return err
+	if m.WholesaleRate != "" {
+		if call.WholesaleRate, err = strconv.ParseFloat(string(m.WholesaleRate), 64); err != nil {
+			return fmt.Errorf("wholesale_rate: %w", err)
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
+		return err
+	}
+	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
+		call.GrantedUntil, call.Grants = granted.GrantedUntil, granted.Grants
+	}
+	if err := c.Store.PutCall(ctx, call); err != nil {
 		return err
 	}
 	a.calls[call.CallID] = &call
@@ -260,6 +274,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var errs []error
+	due := make(map[contract.AccountRef]bool)
 	for ref, a := range c.accounts {
 		if len(a.calls) == 0 {
 			continue
@@ -273,34 +288,66 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 				delete(a.calls, id)
 			}
 		}
+		due[ref] = true
+		if a.parent != nil { // its calls drain the parent too
+			due[*a.parent] = true
+		}
+	}
+	for ref := range due {
 		errs = append(errs, c.refresh(ctx, ref, now))
 	}
 	return errors.Join(errs...)
 }
 
-// available is what the account can still spend: its balance and credit limit, less its calls' estimated cost.
-func (a *account) available(now time.Time) (avail, running, maxRate float64) {
+// available is what the account can still spend: its balance and credit limit, less its calls' estimated cost and
+// the call time its grants hold, and, for a parent, less its children's calls at their wholesale rate.
+func (c *Credit) available(ref contract.AccountRef, a *account, now time.Time) (avail, running, maxRate float64) {
 	avail = a.balance + a.settings.CreditLimit
 	for _, call := range a.calls {
-		end := now
-		if !call.EndedAt.IsZero() {
-			end = call.EndedAt
-		} else {
+		if call.EndedAt.IsZero() {
 			running++
 		}
-		avail -= call.Rate * end.Sub(call.AnsweredAt).Seconds()
+		avail -= call.Rate * call.heldSeconds(now)
 		maxRate = max(maxRate, call.Rate)
+	}
+	for _, child := range c.accounts {
+		if child.parent == nil || *child.parent != ref {
+			continue
+		}
+		for _, call := range child.calls {
+			if call.EndedAt.IsZero() {
+				running++
+			}
+			avail -= call.WholesaleRate * call.heldSeconds(now)
+			maxRate = max(maxRate, call.WholesaleRate)
+		}
 	}
 	return avail, running, maxRate
 }
 
+// heldSeconds is the call time counted against its account: spent since answer, and granted but not yet spent.
+func (call *Call) heldSeconds(now time.Time) float64 {
+	end := now
+	if !call.EndedAt.IsZero() {
+		end = call.EndedAt
+	}
+	var held float64
+	if !call.AnsweredAt.IsZero() {
+		held = end.Sub(call.AnsweredAt).Seconds()
+	}
+	if call.EndedAt.IsZero() && call.GrantedUntil.After(now) {
+		held += call.GrantedUntil.Sub(now).Seconds()
+	}
+	return held
+}
+
 // ownState derives the account's own state; the low threshold covers one more grant window for each running call
 // and one new call, and turning healthy again needs Recovery times that.
-func (c *Credit) ownState(a *account, now time.Time) (state string, avail float64) {
+func (c *Credit) ownState(ref contract.AccountRef, a *account, now time.Time) (state string, avail float64) {
 	if a.settings.Status != contract.AccountActive {
 		return StateExhausted, 0
 	}
-	avail, running, maxRate := a.available(now)
+	avail, running, maxRate := c.available(ref, a, now)
 	if avail <= 0 {
 		return StateExhausted, avail
 	}
@@ -325,7 +372,7 @@ func (c *Credit) refresh(ctx context.Context, ref contract.AccountRef, now time.
 		return err
 	}
 	prevOwn := a.own
-	own, avail := c.ownState(a, now)
+	own, avail := c.ownState(ref, a, now)
 	a.own = own
 	state := own
 	if a.parent != nil {
@@ -354,7 +401,7 @@ func (c *Credit) ownOf(ctx context.Context, ref contract.AccountRef, now time.Ti
 		return "", err
 	}
 	if a.own == "" {
-		a.own, _ = c.ownState(a, now)
+		a.own, _ = c.ownState(ref, a, now)
 	}
 	return a.own, nil
 }
@@ -373,7 +420,7 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 		}
 		child := c.accounts[childRef]
 		if state := worse(childOwn, parentOwn); state != child.state || !child.published {
-			avail, _, _ := child.available(now)
+			avail, _, _ := c.available(childRef, child, now)
 			errs = append(errs, c.publish(ctx, childRef, child, state, avail, now))
 		}
 	}

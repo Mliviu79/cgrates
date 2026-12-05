@@ -14,6 +14,7 @@ import (
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/engine"
 	"github.com/cgrates/cgrates/utils"
+	"github.com/redis/rueidis"
 )
 
 // TestEngineAppliesTheFixtures needs a cgr-engine at BILLING_ENGINE (default 127.0.0.1:2012, JSON; the GOB
@@ -58,7 +59,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage_seconds.json", 50 - 1250*0.30/1e6 - 0.0272}, // 67.42 s billed as 68 s at 0.024 per 60 s
 			}
 			for i, s := range steps {
-				if err := apply(t.Context(), eng, msg(s.subject, s.fixture)); err != nil {
+				if err := apply(t.Context(), eng, newFakeParents(), msg(s.subject, s.fixture)); err != nil {
 					t.Fatalf("step %d %s: %v", i, s.fixture, err)
 				}
 				if s.balance == 0 {
@@ -74,17 +75,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 
 func balanceOf(t *testing.T, eng Engine, account string) float64 {
 	t.Helper()
-	var acc engine.Account
-	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
-		&utils.AttrGetAccount{Tenant: "r-acme", Account: account}, &acc); err != nil {
-		t.Fatal(err)
-	}
-	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
-		if b.ID == mainBalance {
-			return b.Value
-		}
-	}
-	return 0
+	return balanceIn(t, eng, "r-acme", account)
 }
 
 func envOr(name, def string) string {
@@ -103,4 +94,72 @@ func TestEngineKeepsEnoughDecimals(t *testing.T) {
 	if err := CheckEngine(t.Context(), eng); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestEngineChargesAResellerCustomerAndTheReseller also needs the engine's Redis (BILLING_REDIS, database 11).
+func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	parents := &RedisParents{Client: rc, Prefix: "billing_it_" + run + ":"}
+	reseller, customer := "acc-acme-"+run, "cust-"+run
+	card := func(tenant, version, price string) *contract.Prices {
+		return &contract.Prices{V: 1, CardVersion: version, Tenant: tenant, EffectiveAt: time.Now(),
+			Rows: []contract.PriceRow{{Dimension: "text_in", Model: "gpt-4o-mini", Unit: "1000000", UnitPrice: contract.Decimal(price)}}}
+	}
+	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
+		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
+			CreditLimit: "0", Parent: parent}
+	}
+	usage := decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json").(*contract.Usage)
+	usage.Account, usage.LineID = customer, run+"/"+usage.LineID
+	topUp := func(tenant, acc string) *contract.TopUp {
+		return &contract.TopUp{V: 1, TopUpID: run + tenant, Tenant: tenant, Account: acc, Amount: "10",
+			Currency: "EUR", Reason: "manual"}
+	}
+	for i, msg := range []any{
+		card("r-acme", "acme-card-3", "0.50"), card("platform", "wholesale-acme-2", "0.20"),
+		account("platform", reseller, nil), account("r-acme", customer, &contract.AccountRef{Tenant: "platform", Account: reseller}),
+		topUp("platform", reseller), topUp("r-acme", customer),
+		usage, usage, // repeated: each layer charged once
+	} {
+		if err := apply(t.Context(), eng, parents, msg); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	for _, c := range []struct {
+		tenant, account string
+		want            float64
+	}{
+		{"r-acme", customer, 10 - 2000*0.50/1e6},   // the reseller's price
+		{"platform", reseller, 10 - 2000*0.20/1e6}, // our wholesale price
+	} {
+		if got := balanceIn(t, eng, c.tenant, c.account); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("%s/%s balance %v, want %v", c.tenant, c.account, got, c.want)
+		}
+	}
+}
+
+func balanceIn(t *testing.T, eng Engine, tenant, account string) float64 {
+	t.Helper()
+	var acc engine.Account
+	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
+		&utils.AttrGetAccount{Tenant: tenant, Account: account}, &acc); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		if b.ID == mainBalance {
+			return b.Value
+		}
+	}
+	return 0
 }

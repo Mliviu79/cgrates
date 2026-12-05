@@ -30,18 +30,25 @@ const mainBalance = "main"
 // admission, never by time.
 const ratingActivation = "2000-01-01T00:00:00Z"
 
+// errRefused is a message that the contract allows on its own but the holder's state does not, such as an account
+// that would make two levels of parents. It is kept aside like a message that breaks the contract.
+var errRefused = errors.New("message refused")
+
+// wholesaleSuffix tells a parent's charge for a usage line from the account's own charge.
+const wholesaleSuffix = "/wholesale"
+
 // errRating is a usage line the engine could not price, such as one naming a card or a model the engine lacks.
 var errRating = errors.New("usage line not rated")
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.
-func apply(ctx context.Context, eng Engine, msg any) error {
+func apply(ctx context.Context, eng Engine, parents Parents, msg any) error {
 	switch m := msg.(type) {
 	case *contract.Usage:
-		return applyUsage(ctx, eng, m)
+		return applyUsage(ctx, eng, parents, m)
 	case *contract.TopUp:
 		return applyTopUp(ctx, eng, m)
 	case *contract.Account:
-		return applyAccount(ctx, eng, m)
+		return applyAccount(ctx, eng, parents, m)
 	case *contract.Prices:
 		return applyPrices(ctx, eng, m)
 	case *contract.CallAnswered, *contract.CallEnded:
@@ -63,7 +70,27 @@ var usageFlags = []string{
 	utils.MetaStats + utils.InInFieldSep + utils.FalseStr,
 }
 
-func applyUsage(ctx context.Context, eng Engine, m *contract.Usage) error {
+// applyUsage charges the account at its card and, when the account has a parent, the parent at the wholesale card.
+// Each charge has its own key, so a replay redoes only the one that is missing.
+func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Usage) error {
+	parent, err := parents.Parent(ctx, m.Tenant, m.Account)
+	if err != nil {
+		return fmt.Errorf("read parent: %w", err)
+	}
+	if parent != nil && m.WholesaleCardVersion == "" {
+		return fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version", errRefused,
+			m.LineID, m.Tenant, m.Account)
+	}
+	if err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID); err != nil {
+		return err
+	}
+	if parent == nil {
+		return nil
+	}
+	return charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion, m.LineID+wholesaleSuffix)
+}
+
+func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string) error {
 	usage, err := scaled(m.Count)
 	if err != nil {
 		return fmt.Errorf("count: %w", err)
@@ -75,18 +102,18 @@ func applyUsage(ctx context.Context, eng Engine, m *contract.Usage) error {
 	args := &engine.ArgV1ProcessEvent{
 		Flags: usageFlags,
 		CGREvent: utils.CGREvent{
-			Tenant: m.Tenant,
+			Tenant: tenant,
 			ID:     utils.GenUUID(), // a fixed id would let the engine's response cache answer a replay
 			Event: map[string]any{
-				utils.CGRID:        lineCGRID(m.LineID),
+				utils.CGRID:        lineCGRID(key),
 				utils.RunID:        utils.MetaDefault,
-				utils.OriginID:     m.LineID,
+				utils.OriginID:     key,
 				utils.OriginHost:   "billing",
 				utils.ToR:          utils.MetaGeneric,
 				utils.RequestType:  reqType,
-				utils.Tenant:       m.Tenant,
-				utils.AccountField: m.Account,
-				utils.Subject:      ratingSubject(m.CardVersion, m.Model),
+				utils.Tenant:       tenant,
+				utils.AccountField: account,
+				utils.Subject:      ratingSubject(cardVersion, m.Model),
 				utils.Category:     escape(m.Dimension),
 				utils.Destination:  utils.MetaAny,
 				utils.SetupTime:    m.OccurredAt,
@@ -100,12 +127,12 @@ func applyUsage(ctx context.Context, eng Engine, m *contract.Usage) error {
 		return err
 	}
 	if len(out) == 0 {
-		return fmt.Errorf("%w: %s: no rated event", errRating, m.LineID)
+		return fmt.Errorf("%w: %s: no rated event", errRating, key)
 	}
 	for _, ev := range out {
 		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
 		if err != nil || cost < 0 {
-			return fmt.Errorf("%w: %s: %v", errRating, m.LineID, ev.Event[utils.ExtraInfo])
+			return fmt.Errorf("%w: %s: %v", errRating, key, ev.Event[utils.ExtraInfo])
 		}
 	}
 	return nil
@@ -122,10 +149,31 @@ func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {
 	}, &reply)
 }
 
-func applyAccount(ctx context.Context, eng Engine, m *contract.Account) error {
+// applyAccount creates the account and records its parent, refusing a second level: a parent has no parent and an
+// account with children takes none.
+func applyAccount(ctx context.Context, eng Engine, parents Parents, m *contract.Account) error {
+	if m.Parent != nil {
+		grand, err := parents.Parent(ctx, m.Parent.Tenant, m.Parent.Account)
+		if err != nil {
+			return fmt.Errorf("read parent: %w", err)
+		}
+		if grand != nil {
+			return fmt.Errorf("%w: parent %s/%s has a parent itself", errRefused, m.Parent.Tenant, m.Parent.Account)
+		}
+		children, err := parents.HasChildren(ctx, m.Tenant, m.Account)
+		if err != nil {
+			return fmt.Errorf("read children: %w", err)
+		}
+		if children {
+			return fmt.Errorf("%w: account %s/%s is a parent and cannot take one", errRefused, m.Tenant, m.Account)
+		}
+	}
 	var reply string
-	return eng.Call(ctx, utils.APIerSv1SetAccount, &utils.AttrSetAccount{Tenant: m.Tenant, Account: m.Account},
-		&reply)
+	if err := eng.Call(ctx, utils.APIerSv1SetAccount, &utils.AttrSetAccount{Tenant: m.Tenant, Account: m.Account},
+		&reply); err != nil {
+		return err
+	}
+	return parents.SetParent(ctx, m.Tenant, m.Account, m.Parent)
 }
 
 // applyPrices loads each row of a card as its own rating plan and binds it to the card's rating subject for the

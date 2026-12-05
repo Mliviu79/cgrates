@@ -1,0 +1,1 @@
+{"v":1,"line_id":"01JF9A/llm/text_in","call_id":"01JF9A","tenant":"r-acme","account":"cust-9","org_id":"org-77","occurred_at":"2026-12-05T11:00:00Z","role":"llm","provider":"openai","model":"gpt-4o-mini","dimension":"text_in","count":"2000","key_owner":"platform","card_version":"acme-card-3","wholesale_card_version":"wholesale-acme-2"}

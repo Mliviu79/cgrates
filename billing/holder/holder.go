@@ -23,6 +23,7 @@ type Holder struct {
 	Stream    jetstream.Stream
 	Engine    Engine
 	Positions Positions
+	Parents   Parents
 	Lease     *Lease
 	Log       *slog.Logger
 	// CallTimeout bounds the engine calls of one message.
@@ -109,21 +110,33 @@ func (h *Holder) consume(ctx context.Context) error {
 // handle applies one message, retrying until it is applied or refused; only ctx ending stops it.
 func (h *Holder) handle(ctx context.Context, seq uint64, subject string, data []byte) error {
 	log := h.Log.With("seq", seq, "subject", subject)
-	msg, err := contract.Decode(subject, data)
-	if errors.Is(err, contract.ErrInvalid) {
-		log.Error("message refused", "error", err)
+	refuse := func(reason error) error {
+		log.Error("message refused", "error", reason)
 		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
 			return h.Positions.Refuse(ctx, Refused{Seq: seq, Subject: subject, Data: string(data),
-				Reason: err.Error(), At: time.Now().UTC()})
+				Reason: reason.Error(), At: time.Now().UTC()})
 		})
 	}
+	msg, err := contract.Decode(subject, data)
+	if errors.Is(err, contract.ErrInvalid) {
+		return refuse(err)
+	}
+	var refused error
 	if err := h.retry(ctx, log, "apply", func(ctx context.Context) error {
 		if err != nil { // a newer contract version: wait for a holder that reads it
 			return err
 		}
-		return apply(ctx, h.Engine, msg)
+		applyErr := apply(ctx, h.Engine, h.Parents, msg)
+		if errors.Is(applyErr, errRefused) {
+			refused = applyErr
+			return nil
+		}
+		return applyErr
 	}); err != nil {
 		return err
+	}
+	if refused != nil {
+		return refuse(refused)
 	}
 	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
 		return h.Positions.Advance(ctx, seq)

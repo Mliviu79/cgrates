@@ -97,7 +97,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	positions := &RedisPositions{Client: rc, Prefix: "billing_holder_" + run + ":"}
 	runHolder := func(name string) {
 		t.Helper()
-		h := &Holder{Stream: stream, Engine: eng, Positions: positions,
+		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: &RedisParents{Client: rc, Prefix: positions.Prefix},
 			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
 			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 100 * time.Millisecond}

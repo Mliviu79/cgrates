@@ -58,7 +58,7 @@ func decodeFixture(t *testing.T, subject, name string) any {
 
 func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
-	if err := apply(t.Context(), eng, decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
+	if err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
 	if len(eng.calls) != 1 || eng.calls[0].method != utils.CDRsV2ProcessEvent {
@@ -90,7 +90,7 @@ func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 
 func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
 	eng := &fakeEngine{cost: 0.0468}
-	if err := apply(t.Context(), eng, decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json")); err != nil {
+	if err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json")); err != nil {
 		t.Fatal(err)
 	}
 	if got := eng.calls[0].args.(*engine.ArgV1ProcessEvent).Event[utils.RequestType]; got != utils.MetaRated {
@@ -100,7 +100,7 @@ func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
 
 func TestUnratedUsageFails(t *testing.T) {
 	eng := &fakeEngine{cost: -1.0}
-	err := apply(t.Context(), eng, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage.json"))
 	if !errors.Is(err, errRating) {
 		t.Fatalf("apply error = %v, want errRating", err)
 	}
@@ -108,7 +108,7 @@ func TestUnratedUsageFails(t *testing.T) {
 
 func TestTopUpIsAppliedOncePerID(t *testing.T) {
 	eng := &fakeEngine{}
-	if err := apply(t.Context(), eng, decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
+	if err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
 		t.Fatal(err)
 	}
 	got := eng.calls[0]
@@ -120,7 +120,7 @@ func TestTopUpIsAppliedOncePerID(t *testing.T) {
 
 func TestPricesLoadOneRatingPlanPerRow(t *testing.T) {
 	eng := &fakeEngine{}
-	if err := apply(t.Context(), eng, decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
+	if err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
 		t.Fatal(err)
 	}
 	if len(eng.calls) != 3*5 {
@@ -155,5 +155,93 @@ func TestScaled(t *testing.T) {
 func TestRatingSubjectKeepsKeySeparatorsOut(t *testing.T) {
 	if got := ratingSubject("v:1", "a/b:c%"); got != "v%3A1/a%2Fb%3Ac%25" {
 		t.Fatalf("ratingSubject = %s", got)
+	}
+}
+
+type fakeParents map[contract.AccountRef]contract.AccountRef
+
+func newFakeParents() fakeParents { return fakeParents{} }
+
+func (f fakeParents) Parent(_ context.Context, tenant, account string) (*contract.AccountRef, error) {
+	if p, ok := f[contract.AccountRef{Tenant: tenant, Account: account}]; ok {
+		return &p, nil
+	}
+	return nil, nil
+}
+
+func (f fakeParents) SetParent(_ context.Context, tenant, account string, parent *contract.AccountRef) error {
+	if parent == nil {
+		delete(f, contract.AccountRef{Tenant: tenant, Account: account})
+		return nil
+	}
+	f[contract.AccountRef{Tenant: tenant, Account: account}] = *parent
+	return nil
+}
+
+func (f fakeParents) HasChildren(_ context.Context, tenant, account string) (bool, error) {
+	for _, p := range f {
+		if p == (contract.AccountRef{Tenant: tenant, Account: account}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestResellerCustomerUsageChargesTheParentAtTheWholesaleCard(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1}
+	parents := newFakeParents()
+	if err := apply(t.Context(), eng, parents, decodeFixture(t, contract.SubjectAccount, "account_reseller_customer.json")); err != nil {
+		t.Fatal(err)
+	}
+	eng.calls = nil
+	if err := apply(t.Context(), eng, parents, decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json")); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.calls) != 2 {
+		t.Fatalf("%d calls, want 2", len(eng.calls))
+	}
+	own, parent := eng.calls[0].args.(*engine.ArgV1ProcessEvent), eng.calls[1].args.(*engine.ArgV1ProcessEvent)
+	if own.Tenant != "r-acme" || own.Event[utils.AccountField] != "cust-9" || own.Event[utils.Subject] != "acme-card-3/gpt-4o-mini" {
+		t.Errorf("own charge = %s %v %v", own.Tenant, own.Event[utils.AccountField], own.Event[utils.Subject])
+	}
+	if parent.Tenant != "platform" || parent.Event[utils.AccountField] != "acc-acme" ||
+		parent.Event[utils.Subject] != "wholesale-acme-2/gpt-4o-mini" {
+		t.Errorf("parent charge = %s %v %v", parent.Tenant, parent.Event[utils.AccountField], parent.Event[utils.Subject])
+	}
+	if own.Event[utils.CGRID] == parent.Event[utils.CGRID] {
+		t.Error("both charges have one key")
+	}
+}
+
+func TestUsageWithoutWholesaleCardIsRefusedForAResellerCustomer(t *testing.T) {
+	parents := newFakeParents()
+	parents[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] = contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+	eng := &fakeEngine{cost: 0.1}
+	err := apply(t.Context(), eng, parents, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	if !errors.Is(err, errRefused) || len(eng.calls) != 0 {
+		t.Fatalf("apply error = %v after %d calls, want errRefused before any", err, len(eng.calls))
+	}
+}
+
+func TestTwoLevelsOfParentsAreRefused(t *testing.T) {
+	ref := func(tenant, account string) *contract.AccountRef {
+		return &contract.AccountRef{Tenant: tenant, Account: account}
+	}
+	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
+		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
+			CreditLimit: "0", Parent: parent}
+	}
+	parents := newFakeParents()
+	eng := &fakeEngine{}
+	if err := apply(t.Context(), eng, parents, account("r-acme", "cust-9", ref("platform", "acc-acme"))); err != nil {
+		t.Fatal(err)
+	}
+	// the parent takes a parent
+	if err := apply(t.Context(), eng, parents, account("platform", "acc-acme", ref("platform", "acc-top"))); !errors.Is(err, errRefused) {
+		t.Errorf("parent taking a parent: %v, want errRefused", err)
+	}
+	// a child names a child as its parent
+	if err := apply(t.Context(), eng, parents, account("r-acme", "cust-10", ref("r-acme", "cust-9"))); !errors.Is(err, errRefused) {
+		t.Errorf("parent with a parent: %v, want errRefused", err)
 	}
 }

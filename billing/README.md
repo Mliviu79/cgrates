@@ -19,6 +19,11 @@ last money writes and the position together, and the holder applies those messag
 contract are kept in `<prefix>refused` and skipped; a message of a newer contract version waits for an upgraded
 holder.
 
+## Parent accounts
+
+An account may name a parent account (any tenant, one level): each usage line is then charged to the account at
+its card and to the parent at `wholesale_card_version`, each with its own key. Parents live in `<prefix>parent:*`.
+
 ## Stream and bucket
 
 Created by the operator, not by the holder: stream `BILLING` with subjects `billing.in.>` (file storage, three

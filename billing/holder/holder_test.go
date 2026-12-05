@@ -48,7 +48,7 @@ func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) 
 }
 
 func newTestHolder(eng Engine, pos Positions) *Holder {
-	return &Holder{Engine: eng, Positions: pos, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	return &Holder{Engine: eng, Positions: pos, Parents: newFakeParents(), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout: time.Second, MaxBackoff: time.Millisecond}
 }
 
@@ -98,5 +98,19 @@ func TestHandleWaitsOnANewerContractVersion(t *testing.T) {
 	if len(eng.calls) != 0 || len(pos.refused) != 0 || pos.applied != 2 {
 		t.Fatalf("%d calls, refused %+v, applied %d; want nothing applied", len(eng.calls), pos.refused,
 			pos.applied)
+	}
+}
+
+func TestHandleRefusesWhatTheStateRefuses(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1}
+	pos := &fakePositions{}
+	h := newTestHolder(eng, pos)
+	h.Parents.(fakeParents)[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
+		contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+	if err := h.handle(t.Context(), 4, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
+		t.Fatal(err)
+	}
+	if len(pos.refused) != 1 || pos.applied != 4 {
+		t.Fatalf("refused %+v, applied %d; want one refused at 4", pos.refused, pos.applied)
 	}
 }

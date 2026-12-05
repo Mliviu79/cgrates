@@ -104,6 +104,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Stream:      stream,
 		Engine:      eng,
 		Positions:   &holder.RedisPositions{Client: rc, Prefix: c.prefix},
+		Parents:     &holder.RedisParents{Client: rc, Prefix: c.prefix},
 		Lease:       &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
 		Log:         log,
 		CallTimeout: c.callTimeout,

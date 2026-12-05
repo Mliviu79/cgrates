@@ -70,16 +70,18 @@ const (
 
 // CallAnswered starts a call's connected time; the key is CallID.
 type CallAnswered struct {
-	V           int       `json:"v"`
-	CallID      string    `json:"call_id"`
-	Tenant      string    `json:"tenant"`
-	Account     string    `json:"account"`
-	OrgID       string    `json:"org_id"`
-	CampaignID  string    `json:"campaign_id,omitempty"`
-	IngressID   string    `json:"ingress_id,omitempty"`
-	CardVersion string    `json:"card_version"`
-	Rate        Decimal   `json:"rate"`
-	AnsweredAt  time.Time `json:"answered_at"`
+	V           int    `json:"v"`
+	CallID      string `json:"call_id"`
+	Tenant      string `json:"tenant"`
+	Account     string `json:"account"`
+	OrgID       string `json:"org_id"`
+	CampaignID  string `json:"campaign_id,omitempty"`
+	IngressID   string `json:"ingress_id,omitempty"`
+	CardVersion string `json:"card_version"`
+	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
+	WholesaleCardVersion string    `json:"wholesale_card_version,omitempty"`
+	Rate                 Decimal   `json:"rate"`
+	AnsweredAt           time.Time `json:"answered_at"`
 }
 
 // CallEnded ends a call; the key is CallID.
@@ -107,6 +109,8 @@ type Usage struct {
 	Count       Decimal   `json:"count"`
 	KeyOwner    KeyOwner  `json:"key_owner"`
 	CardVersion string    `json:"card_version"`
+	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
+	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
 }
 
 // TopUp adds money to an account's balance; the key is TopUpID.
@@ -129,6 +133,15 @@ type Account struct {
 	Status      string   `json:"status"`
 	CreditLimit Decimal  `json:"credit_limit"`
 	Budgets     []Budget `json:"budgets"`
+	// Parent is the account charged a second time for this account's usage, at its own card: a reseller's account
+	// for its customers. A parent has no parent.
+	Parent *AccountRef `json:"parent,omitempty"`
+}
+
+// AccountRef names an account in a tenant.
+type AccountRef struct {
+	Tenant  string `json:"tenant"`
+	Account string `json:"account"`
 }
 
 // Account statuses.
@@ -282,6 +295,17 @@ func (m *Account) check() error {
 	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account,
 		"currency": m.Currency}); err != nil {
 		return err
+	}
+	if m.Parent != nil {
+		if m.Parent.Tenant == "" || m.Parent.Account == "" {
+			return errors.New("parent has no tenant or account")
+		}
+		if err := checkIDs(m.Parent.Tenant, m.Parent.Account); err != nil {
+			return fmt.Errorf("parent: %w", err)
+		}
+		if *m.Parent == (AccountRef{Tenant: m.Tenant, Account: m.Account}) {
+			return errors.New("parent is the account itself")
+		}
 	}
 	switch m.Status {
 	case AccountActive, AccountSuspended, AccountClosed:

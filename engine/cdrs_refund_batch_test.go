@@ -99,3 +99,28 @@ func TestCDRsProcessEventsRefundsPerCDR(t *testing.T) {
 		t.Errorf("refunds: want 1 (the CDR charged by this request), got %d", refunds)
 	}
 }
+
+// The debit for a CDR names its call and run, which keys its money record.
+func TestCDRsGetCostFromRaterNamesTheRequest(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig()
+	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, "costFromRaterIdentity")
+	cfg.CdrsCfg().RaterConns = []string{ralsConn}
+	var got *CallDescriptor
+	clientConn := make(chan birpc.ClientConnector, 1)
+	clientConn <- &ccMock{calls: map[string]func(ctx *context.Context, args any, reply any) error{
+		utils.ResponderDebit: func(ctx *context.Context, args, reply any) error {
+			got = args.(*CallDescriptorWithAPIOpts).CallDescriptor
+			return nil
+		},
+	}}
+	cdrS := &CDRServer{cgrCfg: cfg,
+		connMgr: NewConnManager(cfg, map[string]chan birpc.ClientConnector{ralsConn: clientConn})}
+	cdr := &CDR{CGRID: "cgrid-1", RunID: utils.MetaDefault, RequestType: utils.MetaPostpaid,
+		Tenant: "cgrates.org", Account: "1001", AnswerTime: time.Now(), Usage: time.Minute}
+	if _, err := cdrS.getCostFromRater(&CDRWithAPIOpts{CDR: cdr}); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.CgrID != "cgrid-1" || got.RunID != utils.MetaDefault {
+		t.Errorf("debit request: want CgrID cgrid-1 and RunID %s, got %+v", utils.MetaDefault, got)
+	}
+}

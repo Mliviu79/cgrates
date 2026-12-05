@@ -19,6 +19,16 @@ type MoneyRecord struct {
 	CreatedAt time.Time
 }
 
+// moneyKey names one charging request for its money record: the account, the session run and the exact part of it.
+// Without a CgrID the request cannot be told apart from another one, so it gets no key and no record.
+func moneyKey(method string, cd *CallDescriptor) string {
+	if cd.CgrID == utils.EmptyString {
+		return utils.EmptyString
+	}
+	return utils.ConcatenatedKey(cd.Tenant, cd.Account, cd.Subject, cd.Category, cd.Destination,
+		rpcCacheKey(method, cd))
+}
+
 // MoneyWriter is implemented by a DataDB that can store accounts and a money record atomically.
 type MoneyWriter interface {
 	// SetAccountsWithRecordDrv stores the accounts and the record, if any, in one transaction. It returns

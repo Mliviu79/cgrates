@@ -785,7 +785,7 @@ func (cd *CallDescriptor) recordedDebit(key string, account *Account) (*CallCost
 
 func (cd *CallDescriptor) Debit(fltrS *FilterS) (cc *CallCost, err error) {
 	cd.account = nil // make sure it's not cached
-	key := rpcCacheKey(utils.ResponderDebit, cd)
+	key := moneyKey(utils.ResponderDebit, cd)
 	err = guardian.Guardian.Guard(func() (_ error) {
 		// lock all group members
 		account, err := cd.getAccount()
@@ -822,7 +822,10 @@ func (cd *CallDescriptor) Debit(fltrS *FilterS) (cc *CallCost, err error) {
 
 func (cd *CallDescriptor) DebitMonetary(fltrS *FilterS, cost float64) (cc *CallCost, err error) {
 	cd.account = nil // make sure it's not cached
-	key := utils.ConcatenatedKey(rpcCacheKey(utils.ResponderDebitMonetary, cd), strconv.FormatFloat(cost, 'g', -1, 64))
+	key := moneyKey(utils.ResponderDebitMonetary, cd)
+	if key != utils.EmptyString {
+		key = utils.ConcatenatedKey(key, strconv.FormatFloat(cost, 'g', -1, 64))
+	}
 	err = guardian.Guardian.Guard(func() (_ error) {
 		// lock all group members
 		account, err := cd.getAccount()
@@ -862,8 +865,8 @@ func (cd *CallDescriptor) DebitMonetary(fltrS *FilterS, cost float64) (cc *CallC
 // This methods combines the Debit and GetMaxSessionDuration and will debit the max available time as returned
 // by the GetMaxSessionDuration method. The amount filed has to be filled in call descriptor.
 func (cd *CallDescriptor) MaxDebit(fltrS *FilterS) (cc *CallCost, err error) {
-	cd.account = nil                                // make sure it's not cached
-	key := rpcCacheKey(utils.ResponderMaxDebit, cd) // before the debit shortens the call descriptor
+	cd.account = nil                             // make sure it's not cached
+	key := moneyKey(utils.ResponderMaxDebit, cd) // before the debit shortens the call descriptor
 	err = guardian.Guardian.Guard(func() (err error) {
 		account, err := cd.getAccount()
 		if err != nil {
@@ -985,7 +988,7 @@ func (cd *CallDescriptor) refundIncrements(fltrS *FilterS, key string) (acnt *Ac
 }
 
 func (cd *CallDescriptor) RefundIncrements(fltrS *FilterS) (acnt *Account, err error) {
-	key := rpcCacheKey(utils.ResponderRefundIncrements, cd)
+	key := moneyKey(utils.ResponderRefundIncrements, cd)
 	// get account list for locking
 	// all must be locked in order to use cache
 	cd.Increments.Decompress()
@@ -1046,7 +1049,7 @@ func (cd *CallDescriptor) applyRefundRounding(old *Account, fltrS *FilterS) (cha
 }
 
 func (cd *CallDescriptor) RefundRounding(fltrS *FilterS) (acc *Account, err error) {
-	key := rpcCacheKey(utils.ResponderRefundRounding, cd)
+	key := moneyKey(utils.ResponderRefundRounding, cd)
 	accMap := make(utils.StringMap)
 	for _, inc := range cd.Increments {
 		accMap[utils.AccountPrefix+inc.BalanceInfo.AccountID] = true

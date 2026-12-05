@@ -248,6 +248,8 @@ func (cdrS *CDRServer) getCostFromRater(cdr *CDRWithAPIOpts) (*CallCost, error) 
 		timeStart = cdr.SetupTime
 	}
 	cd := &CallDescriptor{
+		CgrID:           cdr.CGRID, // names the request, so a debit repeated after a crash is not charged twice
+		RunID:           cdr.RunID,
 		ToR:             cdr.ToR,
 		Tenant:          cdr.Tenant,
 		Category:        cdr.Category,

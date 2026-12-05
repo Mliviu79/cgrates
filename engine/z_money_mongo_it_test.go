@@ -44,8 +44,13 @@ func newMoneyMongoDM(t *testing.T) (*MongoStorage, *DataManager) {
 
 func moneyAccount(t *testing.T, dmMoney *DataManager, value float64) {
 	t.Helper()
+	moneyAccountID(t, dmMoney, "1001", value)
+}
+
+func moneyAccountID(t *testing.T, dmMoney *DataManager, id string, value float64) {
+	t.Helper()
 	if err := dmMoney.SetRatingProfile(&RatingProfile{
-		Id: "*out:cgrates.org:call:1001",
+		Id: "*out:cgrates.org:call:" + id,
 		RatingPlanActivations: RatingPlanActivations{{
 			ActivationTime: time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC), RatingPlanId: "RP_1PERMIN",
 		}},
@@ -67,7 +72,7 @@ func moneyAccount(t *testing.T, dmMoney *DataManager, value float64) {
 		t.Fatal(err)
 	}
 	acc := &Account{
-		ID: "cgrates.org:1001",
+		ID: "cgrates.org:" + id,
 		BalanceMap: map[string]Balances{utils.MetaMonetary: {
 			&Balance{Uuid: "money", ID: "money", Value: value, Weight: 10},
 		}},
@@ -79,7 +84,12 @@ func moneyAccount(t *testing.T, dmMoney *DataManager, value float64) {
 
 func moneyBalance(t *testing.T, dmMoney *DataManager) float64 {
 	t.Helper()
-	acc, err := dmMoney.GetAccount("cgrates.org:1001")
+	return moneyBalanceID(t, dmMoney, "1001")
+}
+
+func moneyBalanceID(t *testing.T, dmMoney *DataManager, id string) float64 {
+	t.Helper()
+	acc, err := dmMoney.GetAccount("cgrates.org:" + id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,5 +183,32 @@ func TestMoneyMongoRepeatedRefundRefundsOnce(t *testing.T) {
 	}
 	if got := moneyBalance(t, dmMoney); got != 12 {
 		t.Errorf("balance: want 12 (one refund), got %v", got)
+	}
+}
+
+// Requests that only share their time window are different requests: other accounts, other calls, or no call id.
+func TestMoneyMongoDistinctRequestsAreAllCharged(t *testing.T) {
+	_, dmMoney := newMoneyMongoDM(t)
+	for _, id := range []string{"1001", "1003"} {
+		moneyAccountID(t, dmMoney, id, 10)
+	}
+	charge := func(account, cgrID string) {
+		t.Helper()
+		cd := moneyCD()
+		cd.Account, cd.Subject, cd.CgrID = account, account, cgrID
+		if _, err := cd.Debit(nil); err != nil {
+			t.Fatalf("debit %s/%s: %v", account, cgrID, err)
+		}
+	}
+	charge("1001", "call-1")
+	charge("1003", "call-1") // same call id and window, other account
+	charge("1001", "call-2") // same account and window, other call
+	charge("1001", "")       // no call id: never answered from a record
+	charge("1001", "")
+	if got := moneyBalanceID(t, dmMoney, "1001"); got != 6 {
+		t.Errorf("1001: want 6 (four debits of 1), got %v", got)
+	}
+	if got := moneyBalanceID(t, dmMoney, "1003"); got != 9 {
+		t.Errorf("1003: want 9 (one debit of 1), got %v", got)
 	}
 }

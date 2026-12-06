@@ -81,7 +81,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				if s.balance == 0 {
 					continue
 				}
-				if got := balanceOf(t, eng, account); math.Abs(got-s.balance) > 1e-7 { // per-increment rounding at 9 decimals
+				if got := balanceOf(t, eng, account); math.Abs(got-s.balance) > 1e-9 {
 					t.Fatalf("step %d %s: balance %v, want %v", i, s.fixture, got, s.balance)
 				}
 			}

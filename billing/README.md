@@ -32,12 +32,13 @@ its card and to the parent at `wholesale_card_version`, each with its own key. P
 A call reports its duration once (dimension `call_seconds`, role `base`, model `platform`) and its usage per model
 (tokens, characters, audio seconds, in whatever unit each provider bills). A model's card rows hold its usage prices
 and its per-minute price (dimension `call_seconds`). The account's `billing_method`, kept by the holder from the
-account message (`minute`, the default, or `usage`), decides what takes money:
+account message (`minute`, the default, or `usage`), decides what takes money. The duration at the platform's
+per-minute price is the call's base and is taken under either method. On top of it:
 
-- minute: the duration at the platform's per-minute price, and the duration at the per-minute price of each model
-  the call's usage names (key `<duration line>/<role>/<model>`, once per call and model, whichever line arrives
-  first: the holder joins them in `<prefix>call:<call id>`, kept 90 days). The usage lines are only priced.
-- usage: each usage line at its usage price; the per-minute items are only priced.
+- minute: the duration at the per-minute price of each model the call's usage names (key
+  `<duration line>/<role>/<model>`, once per call and model, whichever line arrives first: the holder joins them in
+  `<prefix>call:<call id>`, kept 90 days). The usage lines are only priced.
+- usage: each usage line at its usage price; the models' per-minute items are only priced.
 
 Both are priced either way, so switching methods needs no new data and both can be compared on real calls. A model
 the card has no per-minute row for (a carrier's seconds, say) adds nothing per minute. Only lines paid with our key
@@ -82,7 +83,7 @@ the usage history: the holder stores no CDRs.
 
 The active holder answers `billing.grant` (request/reply): call time up to what the account and its parent can
 still pay for, held from both until spent or released by a final `billing.grant.report`. A repeated request (same
-call id and sequence) gets the same reply. Refusals: `insufficient_credit`, `suspended`, `invalid_request`. Grants
+call id and sequence) gets the same reply. Refusals: `insufficient_credit`, `suspended`, `unpaid`, `invalid_request`. Grants
 are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
 
 ## Stream and bucket

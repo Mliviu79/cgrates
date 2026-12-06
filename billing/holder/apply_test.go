@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -310,8 +311,8 @@ func TestBillingMethodDecidesWhatTakesMoney(t *testing.T) {
 		wantBilled      bool
 	}{
 		{contract.MethodUsage, "usage.json", true},
-		{contract.MethodUsage, "usage_call_seconds.json", false},
-		{contract.MethodUsage, "usage_tenant_key.json", false}, // paid with the tenant's own key
+		{contract.MethodUsage, "usage_call_seconds.json", true}, // the base: taken under either method
+		{contract.MethodUsage, "usage_tenant_key.json", false},  // paid with the tenant's own key
 		{contract.MethodMinute, "usage.json", false},
 		{contract.MethodMinute, "usage_call_seconds.json", true},
 		{"", "usage_call_seconds.json", true}, // an account the holder has no settings for bills per minute
@@ -404,6 +405,27 @@ func TestMinutesAreChargedOncePerModelInAnyOrder(t *testing.T) {
 	charges, err := apply(t.Context(), eng, u, usage("usage_seconds.json", "eleven_flash_v2_5", ""))
 	if err != nil || len(charges) != 1 || !charges[0].Billed || charges[0].Dimension != "seconds" {
 		t.Fatalf("usage-billed line of a model without a per-minute price: %+v (%v)", charges, err)
+	}
+}
+
+// Per usage, the call's base is still taken; the models' per-minute items are only priced.
+func TestUsageMethodTakesTheBaseAndPricesTheModelMinutes(t *testing.T) {
+	eng := &fakeEngine{cost: 0.01}
+	s := stMethod(contract.MethodUsage)
+	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
+		t.Fatal(err)
+	}
+	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage_call_seconds.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, c := range charges {
+		got[c.Key] = c.Billed
+	}
+	want := map[string]bool{"01JF8Z5Q3T/call_seconds": true, "01JF8Z5Q3T/call_seconds/llm/gpt-4o-mini": false}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("charges %v, want %v", got, want)
 	}
 }
 

@@ -105,10 +105,11 @@ type payer struct {
 
 // applyUsage prices a call's line for the account and, when it has one, its parent, and takes money as each one's
 // billing method says. A call reports its duration once (dimension call_seconds, priced at the platform's
-// per-minute row) and its usage per model. Per minute, the duration is charged at the platform's row and at the
-// per-minute row of each model the call used (key <duration line>/<role>/<model>), and the usage is only priced;
-// per usage, the usage is charged and the per-minute items only priced. Either way both are priced, so the methods
-// can be compared on real calls. Only lines paid with our key take money.
+// per-minute row) and its usage per model. The duration at the platform's row is the base and is charged under
+// either method. Per minute, the duration is also charged at the per-minute row of each model the call used (key
+// <duration line>/<role>/<model>), and the usage is only priced; per usage, the usage is charged and the models'
+// per-minute items only priced. Either way both are priced, so the methods can be compared on real calls. Only
+// lines paid with our key take money.
 func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
 	payers, err := payersOf(ctx, st, m)
 	if err != nil {
@@ -119,7 +120,7 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		if err != nil {
 			return nil, fmt.Errorf("record the call's duration: %w", err)
 		}
-		out, err := chargeItem(ctx, eng, payers, m, m.LineID, contract.MethodMinute)
+		out, err := chargeItem(ctx, eng, payers, m, m.LineID, anyMethod)
 		if err != nil {
 			return nil, err
 		}
@@ -202,12 +203,16 @@ func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, e
 	return s.BillingMethod, nil
 }
 
+// anyMethod marks an item every billing method takes money for: the call's base.
+const anyMethod = ""
+
 // chargeItem prices one item for every payer, taking money from those whose method is the item's.
 func chargeItem(ctx context.Context, eng Engine, payers []payer, m *contract.Usage, key,
 	itemMethod string) ([]contract.Charge, error) {
 	out := make([]contract.Charge, 0, len(payers))
 	for _, p := range payers {
-		c, err := charge(ctx, eng, m, p.tenant, p.account, p.card, key+p.keySuffix, p.method == itemMethod)
+		bill := itemMethod == anyMethod || p.method == itemMethod
+		c, err := charge(ctx, eng, m, p.tenant, p.account, p.card, key+p.keySuffix, bill)
 		if err != nil {
 			return nil, err
 		}

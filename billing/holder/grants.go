@@ -120,6 +120,9 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 		}
 		next := *call
 		next.GrantedUntil = now
+		if next.EndedAt.IsZero() { // the call's last report: it ended
+			next.EndedAt = now
+		}
 		if err := c.Store.PutCall(ctx, next); err != nil {
 			return err
 		}

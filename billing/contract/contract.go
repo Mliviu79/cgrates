@@ -521,7 +521,7 @@ type GrantReply struct {
 	Refused string `json:"refused,omitempty"`
 }
 
-// GrantReport tells how much of a grant a call used; Final releases what is left.
+// GrantReport tells how much of a grant a call used; Final releases what is left: the call ended.
 type GrantReport struct {
 	V           int    `json:"v"`
 	GrantID     string `json:"grant_id"`

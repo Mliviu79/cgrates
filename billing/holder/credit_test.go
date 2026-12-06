@@ -339,3 +339,77 @@ func TestEntitlementCarriesConcurrency(t *testing.T) {
 		t.Fatalf("entitlement %+v", e)
 	}
 }
+
+func TestACallRunsOutTheGrantThatTookTheLastCredit(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 1, nil) // 100 s at 0.01/s
+	f.answer("g1", "platform", "a", "0.01")
+	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 100), f.start)
+	if err != nil || reply.GrantedSeconds != 100 {
+		t.Fatalf("grant %+v (%v), want all 100 s", reply, err)
+	}
+	if got := f.state("platform.a"); got != StateExhausted {
+		t.Fatalf("state %s, want exhausted: the grant holds all the credit", got)
+	}
+	stops := func() int {
+		n := 0
+		for _, c := range f.out.commands {
+			if c.cmd == CmdStop {
+				n++
+			}
+		}
+		return n
+	}
+	f.at(50)
+	if stops() != 0 {
+		t.Fatalf("commands %v while the call runs on its own grant, want no stop", f.out.commands)
+	}
+	f.at(101)
+	if stops() != 1 {
+		t.Fatalf("commands %v after the grant ran out, want one stop", f.out.commands)
+	}
+	f.at(102)
+	if stops() != 1 {
+		t.Fatalf("commands %v, want the stop sent once", f.out.commands)
+	}
+}
+
+func TestADurationLineSettlesTheEndedCall(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 10, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1",
+		EndedAt: f.start.Add(950 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	f.at(950) // the estimate (9.50) counts until the duration line is charged: 0.50 left
+	if got := f.state("platform.a"); got != StateLow {
+		t.Fatalf("state %s before the line, want low", got)
+	}
+	f.eng.balances["platform/a"] = 0.5 // charged 9.50
+	if err := f.credit.OnSettled(t.Context(), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state("platform.a"); got != StateLow {
+		t.Fatalf("state %s after the line, want low: the call counted once", got)
+	}
+}
+
+func TestFinalReportEndsTheCall(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 1, nil)
+	if _, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.Report(t.Context(), &contract.GrantReport{V: 1, GrantID: "g1/0", CallID: "g1",
+		UsedSeconds: 10, Final: true}, f.start.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	call := f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "a"}].calls["g1"]
+	if call == nil || call.EndedAt.IsZero() {
+		t.Fatalf("call %+v after its final report, want ended", call)
+	}
+}

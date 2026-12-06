@@ -110,10 +110,13 @@ type account struct {
 	own      string  // the state from this account's own credit and org budgets
 	state    string  // the state pushed: the worse of its own and its parent's
 	// campOwn and camps are each budgeted campaign's own state and the state pushed for it.
-	campOwn   map[string]string
-	camps     map[string]string
-	parent    *contract.AccountRef
-	calls     map[string]*Call
+	campOwn map[string]string
+	camps   map[string]string
+	parent  *contract.AccountRef
+	calls   map[string]*Call
+	// stopping holds the running calls the account's state would stop while a grant still covers them, with the
+	// reason: each is stopped once its grant runs out (Tick), unless the state recovers first.
+	stopping  map[string]string
 	loaded    bool
 	published bool
 }
@@ -156,7 +159,7 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a, ok := c.accounts[ref]; ok && a.loaded {
 		return a, nil
 	}
-	a := &account{calls: make(map[string]*Call), campOwn: map[string]string{}}
+	a := &account{calls: make(map[string]*Call), campOwn: map[string]string{}, stopping: map[string]string{}}
 	settings, err := c.Store.Settings(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -272,7 +275,8 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	return c.refresh(ctx, ref, time.Now())
 }
 
-// OnEnded stops a call's cost from growing; it still counts until its usage lines are charged.
+// OnEnded stops a call's cost from growing; it still counts until its duration line is charged (OnSettled), or for
+// SettleGrace at most.
 func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -290,6 +294,24 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 		return c.refresh(ctx, ref, time.Now())
 	}
 	return nil // never answered, or already settled
+}
+
+// OnSettled drops a call whose duration line was charged: the charge is in the balance now, so the call's estimate
+// no longer counts.
+func (c *Credit) OnSettled(ctx context.Context, callID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for ref, a := range c.accounts {
+		if _, ok := a.calls[callID]; !ok {
+			continue
+		}
+		if err := c.Store.DeleteCall(ctx, callID); err != nil {
+			return err
+		}
+		delete(a.calls, callID)
+		return c.refresh(ctx, ref, time.Now())
+	}
+	return nil
 }
 
 // Tick drops settled calls, moves accounts whose running calls drained them into a worse state, and lets accounts
@@ -323,6 +345,9 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	}
 	for ref := range due {
 		errs = append(errs, c.refresh(ctx, ref, now))
+	}
+	for _, a := range c.accounts {
+		errs = append(errs, c.stopOverrun(ctx, a, now))
 	}
 	return errors.Join(errs...)
 }
@@ -575,21 +600,50 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		if !call.EndedAt.IsZero() {
 			continue
 		}
-		now, before := effective(camps, state, call.CampaignID), effective(prevCamps, prev, call.CampaignID)
-		if now == before {
+		after, before := effective(camps, state, call.CampaignID), effective(prevCamps, prev, call.CampaignID)
+		if after != StateExhausted {
+			delete(a.stopping, id)
+		}
+		if after == before {
 			continue
 		}
 		switch {
-		case now == StateExhausted:
+		case after == StateExhausted:
 			reason := "credit_exhausted"
 			if state != StateExhausted || (a.own == StateExhausted && a.credit > 0 &&
 				a.settings.Status == contract.AccountActive) { // a campaign's budget, or the org's, is spent
 				reason = "budget_exhausted"
 			}
+			if call.GrantedUntil.After(now) && a.settings.Status == contract.AccountActive {
+				// the call's own grant holds what it runs on: it runs it out, and is refused the next one
+				a.stopping[id] = reason
+				continue
+			}
 			errs = append(errs, c.Out.Command(ctx, id, CmdStop, reason))
-		case now == StateLow && before == StateHealthy:
+		case after == StateLow && before == StateHealthy:
 			errs = append(errs, c.Out.Command(ctx, id, CmdGrantRequired, "credit_low"))
 		}
+	}
+	return errors.Join(errs...)
+}
+
+// stopOverrun stops the account's calls whose state is exhausted once the grant that covered them has run out.
+func (c *Credit) stopOverrun(ctx context.Context, a *account, now time.Time) error {
+	var errs []error
+	for id, reason := range a.stopping {
+		call, ok := a.calls[id]
+		if !ok || !call.EndedAt.IsZero() {
+			delete(a.stopping, id)
+			continue
+		}
+		if call.GrantedUntil.After(now) {
+			continue
+		}
+		if err := c.Out.Command(ctx, id, CmdStop, reason); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		delete(a.stopping, id)
 	}
 	return errors.Join(errs...)
 }

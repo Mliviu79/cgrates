@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // accounts name their time zone; the image carries no zoneinfo
 
 	"github.com/cgrates/cgrates/billing/holder"
 	"github.com/nats-io/nats.go"

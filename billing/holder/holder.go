@@ -212,6 +212,11 @@ func (h *Holder) state() state {
 func (h *Holder) credit(ctx context.Context, msg any) error {
 	switch m := msg.(type) {
 	case *contract.Usage:
+		if m.Dimension == contract.DimensionCallSeconds {
+			if err := h.Credit.OnSettled(ctx, m.CallID); err != nil {
+				return err
+			}
+		}
 		ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 		if err := h.Credit.OnMoney(ctx, ref); err != nil {
 			return err

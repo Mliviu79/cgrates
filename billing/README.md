@@ -80,14 +80,16 @@ account's `concurrency` (its plan's lines plus extra lines) goes to the runtime 
 ## Credit states
 
 Each account is healthy, low or exhausted, from what it can still spend: its credits less its calls' estimated cost
-(rate stamped at answer times seconds, kept for `-settle-grace` after the end until the usage lines are charged) and
+(rate stamped at answer times seconds, kept after the end until the call's duration line is charged, for
+`-settle-grace` at most; a final grant report ends the call) and
 the call time its grants hold, capped by what is left of its org budgets after the same calls. Low: what is left
 would not cover one more `-grant-window` for each running call and one new call, at the highest running rate (with
 no call running, the highest rate the account has seen, else `-idle-rate`); credit expiring within one grant window
 does not count towards staying healthy; healthy again at `-recovery` times the threshold. Exhausted: nothing left, or
 the account is not active. No balance goes below zero: an account spends only the credit it has. A child's state is
 the worse of its own and its parent's, and a child's calls also drain its parent at the `wholesale_rate` stamped at
-admission.
+admission. A call is never stopped while a grant it holds covers it, also when that grant took the
+last credit: it runs the grant out, is refused the next one, and is stopped if it still runs once the grant is over.
 
 Each budgeted campaign has a state too: the worse of the account's and what its own budgets leave after its own calls
 (the call's `campaign_id` from answer or grant). Each change is written to the `entitle` bucket (key

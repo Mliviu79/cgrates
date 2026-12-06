@@ -114,13 +114,14 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
+	allowances := &holder.RedisAllowances{Client: rc, Prefix: c.prefix}
 	h := &holder.Holder{
 		Stream:     stream,
 		Engine:     eng,
 		Positions:  &holder.RedisPositions{Client: rc, Prefix: c.prefix},
 		Parents:    parents,
-		Allowances: &holder.RedisAllowances{Client: rc, Prefix: c.prefix},
-		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents,
+		Allowances: allowances,
+		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Allowances: allowances,
 			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
 			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
 		Conn:        nc,

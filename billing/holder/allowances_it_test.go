@@ -58,4 +58,21 @@ func TestRedisAllowancesCoverOnceSoonestFirst(t *testing.T) {
 	if got := cover("l3", "llm", 10, day.AddDate(0, 1, 1)); got != 0 { // the llm allowance has expired
 		t.Fatalf("covered %d after expiry, want 0", got)
 	}
+	left := func(when time.Time) int64 {
+		t.Helper()
+		got, err := al.Left(ctx, ref, when)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got / unitScale
+	}
+	if got := left(at); got != 500 { // base all used; llm untouched
+		t.Fatalf("left %d, want 500", got)
+	}
+	if got := left(day.AddDate(0, 1, 1)); got != 0 {
+		t.Fatalf("left %d after expiry, want 0", got)
+	}
+	if got := left(day.Add(-time.Hour)); got != 0 { // not started yet
+		t.Fatalf("left %d before start, want 0", got)
+	}
 }

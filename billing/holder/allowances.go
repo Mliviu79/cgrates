@@ -24,6 +24,8 @@ type Allowances interface {
 	// cover role at at, soonest to expire first, and returns how many it took; for a key it already covered it
 	// returns the first answer.
 	Cover(ctx context.Context, ref contract.AccountRef, role string, at time.Time, key string, units int64) (int64, error)
+	// Left returns the units (scaled) the account's allowances running at now still hold, whatever their roles.
+	Left(ctx context.Context, ref contract.AccountRef, now time.Time) (int64, error)
 }
 
 // coveredTTL keeps each line's covered amount for as long as the stream can hand the line again.
@@ -112,4 +114,32 @@ func (r *RedisAllowances) Cover(ctx context.Context, ref contract.AccountRef, ro
 	}
 	return coverScript.Exec(ctx, r.Client, keys,
 		[]string{strconv.FormatInt(units, 10), strconv.FormatInt(coveredTTL.Milliseconds(), 10)}).AsInt64()
+}
+
+// Left implements Allowances.
+func (r *RedisAllowances) Left(ctx context.Context, ref contract.AccountRef, now time.Time) (int64, error) {
+	ids, err := r.Client.Do(ctx, r.Client.B().Zrangebyscore().Key(r.byAccount(ref)).
+		Min("("+strconv.FormatInt(now.UnixMilli(), 10)).Max("+inf").Build()).AsStrSlice()
+	if err != nil {
+		return 0, err
+	}
+	var left int64
+	for _, id := range ids {
+		fields, err := r.Client.Do(ctx, r.Client.B().Hmget().Key(r.Prefix+"allowance:"+id).Field("left", "starts").
+			Build()).ToArray()
+		if err != nil {
+			return 0, err
+		}
+		leftStr, _ := fields[0].ToString()
+		startsStr, _ := fields[1].ToString()
+		units, errL := strconv.ParseInt(leftStr, 10, 64)
+		starts, errS := strconv.ParseInt(startsStr, 10, 64)
+		if errL != nil || errS != nil {
+			continue // gone since it was listed
+		}
+		if starts <= now.UnixMilli() {
+			left += units
+		}
+	}
+	return left, nil
 }

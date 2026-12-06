@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -83,6 +84,9 @@ type CallAnswered struct {
 	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
 	WholesaleCardVersion string  `json:"wholesale_card_version,omitempty"`
 	Rate                 Decimal `json:"rate"`
+	// IncludedRate is the part of Rate the account's included seconds pay while they last (the price of the call's
+	// covered call seconds); empty when the account's plan covers none of the call.
+	IncludedRate Decimal `json:"included_rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
 	WholesaleRate Decimal   `json:"wholesale_rate,omitempty"`
 	AnsweredAt    time.Time `json:"answered_at"`
@@ -307,6 +311,9 @@ func (m *CallAnswered) check() error {
 	if m.WholesaleRate != "" && (!m.WholesaleRate.valid() || m.WholesaleRate[0] == '-') {
 		return fmt.Errorf("wholesale_rate %q is not a decimal of zero or more", m.WholesaleRate)
 	}
+	if err := checkIncludedRate(m.Rate, m.IncludedRate); err != nil {
+		return err
+	}
 	if m.AnsweredAt.IsZero() {
 		return errors.New("answered_at is empty")
 	}
@@ -469,6 +476,8 @@ type GrantRequest struct {
 	CampaignID  string  `json:"campaign_id,omitempty"`
 	CardVersion string  `json:"card_version"`
 	Rate        Decimal `json:"rate"`
+	// IncludedRate is the part of Rate the account's included seconds pay while they last (see CallAnswered).
+	IncludedRate Decimal `json:"included_rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
 	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
 	WantSeconds   int     `json:"want_seconds"`
@@ -513,7 +522,26 @@ func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
 	if !m.Rate.positive() || m.WantSeconds <= 0 || m.Seq < 0 {
 		return nil, fmt.Errorf("%w: rate, want_seconds or seq out of range", ErrInvalid)
 	}
+	if err := checkIncludedRate(m.Rate, m.IncludedRate); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	return &m, nil
+}
+
+// checkIncludedRate checks that an included rate, when set, is a part of the rate.
+func checkIncludedRate(rate, included Decimal) error {
+	if included == "" {
+		return nil
+	}
+	if !included.valid() || included[0] == '-' {
+		return fmt.Errorf("included_rate %q is not a decimal of zero or more", included)
+	}
+	r, errR := strconv.ParseFloat(string(rate), 64)
+	i, errI := strconv.ParseFloat(string(included), 64)
+	if errR != nil || errI != nil || i > r {
+		return fmt.Errorf("included_rate %s is more than rate %s", included, rate)
+	}
+	return nil
 }
 
 // DecodeGrantReport reads a grant report.

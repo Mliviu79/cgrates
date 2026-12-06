@@ -57,5 +57,15 @@ func (f *fakeAllowances) Cover(_ context.Context, ref contract.AccountRef, role 
 	return got, nil
 }
 
+func (f *fakeAllowances) Left(_ context.Context, ref contract.AccountRef, now time.Time) (int64, error) {
+	var left int64
+	for _, a := range f.list {
+		if a.Tenant == ref.Tenant && a.Account == ref.Account && !now.Before(a.StartsAt) && now.Before(a.ExpiresAt) {
+			left += a.left
+		}
+	}
+	return left, nil
+}
+
 // st is the holder's state with in-memory allowances.
 func st(p Parents) state { return state{Parents: p, Allowances: newFakeAllowances()} }

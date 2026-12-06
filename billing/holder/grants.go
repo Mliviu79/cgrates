@@ -34,6 +34,11 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		}
 	} else {
 		call = &Call{CallID: req.CallID, Account: ref, Rate: rate}
+		if req.IncludedRate != "" {
+			if call.IncludedRate, err = strconv.ParseFloat(string(req.IncludedRate), 64); err != nil {
+				return contract.GrantReply{}, fmt.Errorf("included_rate: %w", err)
+			}
+		}
 		if req.WholesaleRate != "" {
 			if call.WholesaleRate, err = strconv.ParseFloat(string(req.WholesaleRate), 64); err != nil {
 				return contract.GrantReply{}, fmt.Errorf("wholesale_rate: %w", err)
@@ -47,10 +52,10 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 			return contract.GrantReply{}, err
 		}
 	}
-	avail, _, _ := c.available(ref, a, now)
-	seconds := int(math.Floor(avail / rate))
+	avail, _, _, pool := c.available(ref, a, now)
+	seconds := grantable(avail, rate, call.IncludedRate, pool)
 	if a.parent != nil && call.WholesaleRate > 0 {
-		parentAvail, _, _ := c.available(*a.parent, c.accounts[*a.parent], now)
+		parentAvail, _, _, _ := c.available(*a.parent, c.accounts[*a.parent], now)
 		seconds = min(seconds, int(math.Floor(parentAvail/call.WholesaleRate)))
 	}
 	switch {
@@ -85,6 +90,20 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		return reply, err // the grant stands; the state is pushed again on the next tick
 	}
 	return reply, nil
+}
+
+// grantable is how many seconds of a call avail and pool cover: while the included seconds in pool last a second
+// costs rate less included, then the whole rate.
+func grantable(avail, rate, included, pool float64) int {
+	if included <= 0 || pool <= 0 {
+		return int(math.Floor(avail / rate))
+	}
+	net := rate - included
+	if net > 0 && avail < net*pool {
+		return int(math.Floor(avail / net))
+	}
+	rest := max(0, avail-net*pool)
+	return int(math.Floor(pool + rest/rate))
 }
 
 // Report releases what is left of a call's grants when the call says it is done with them.

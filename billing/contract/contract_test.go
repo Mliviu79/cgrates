@@ -99,3 +99,33 @@ func TestDecodeRefusesMissingVersion(t *testing.T) {
 		t.Fatalf("Decode error = %v, want ErrInvalid", err)
 	}
 }
+
+// TestOutputFixturesEncodeUnchanged checks the fixtures of what the holder publishes, which readers of the
+// output subjects test against.
+func TestOutputFixturesEncodeUnchanged(t *testing.T) {
+	for path, msg := range map[string]any{"out/charge.json": new(Charge)} {
+		data, err := os.ReadFile(filepath.Join("testdata", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(msg); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		again, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want, got map[string]any
+		if err := json.Unmarshal(data, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(again, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(want, got) {
+			t.Fatalf("%s encoded again as\n%s", path, again)
+		}
+	}
+}

@@ -128,8 +128,10 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 	bal := make(map[string]*big.Rat, accounts)
 	for i := range accounts {
 		acc := fmt.Sprintf("acc-%04d", i)
+		// per usage: each usage line takes money, which the check counts
 		if err := send("billing.in.account", map[string]any{"v": 1, "tenant": tenant, "account": acc, "currency": "EUR",
-			"status": "active", "credit_limit": "0", "budgets": []any{}}); err != nil {
+			"status": "active", "credit_limit": "0", "budgets": []any{},
+			"billing_method": "usage"}); err != nil {
 			return err
 		}
 		if err := send("billing.in.topup", map[string]any{"v": 1, "topup_id": "tu-" + acc, "tenant": tenant, "account": acc,

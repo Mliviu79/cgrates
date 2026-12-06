@@ -63,6 +63,7 @@ type Call struct {
 // Settings is what an account message sets for the credit states.
 type Settings struct {
 	Status        string            `json:"status"`
+	CardVersion   string            `json:"card_version,omitempty"`
 	BillingMethod string            `json:"billing_method,omitempty"`
 	Concurrency   *int              `json:"concurrency,omitempty"`
 	Budgets       []contract.Budget `json:"budgets,omitempty"`
@@ -204,7 +205,7 @@ func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64,
 // OnAccount takes an account's new settings.
 func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-	s := Settings{Status: m.Status, BillingMethod: m.BillingMethod, Concurrency: m.Concurrency,
+	s := Settings{Status: m.Status, CardVersion: m.CardVersion, BillingMethod: m.BillingMethod, Concurrency: m.Concurrency,
 		Budgets: m.Budgets, TimeZone: m.TimeZone, Anchor: m.Anchor}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err

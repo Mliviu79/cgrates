@@ -52,6 +52,17 @@ has no provider cost. The cost goes as `provider_cost` on the charge to the acco
 charge, or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
 What was charged less the provider cost is the call's profit or loss.
 
+## Stamps: which card prices a call
+
+A call keeps the cards it started with. The first of its messages the holder sees (its answer, a grant request or a
+usage line) fixes its stamp (`<prefix>stamp:<call id>`, kept as long as the call's lines): the account's card and,
+for a reseller's customer, the parent's, with the per-second rates its credit states count. A sender may name them
+(`card_version`, `wholesale_card_version`, `rate`, `wholesale_rate`); what it leaves empty comes from the card each
+account is on (the account message's `card_version`) and, for a rate, from that card's per-minute rows (dimension
+`call_seconds`): the platform's row plus the row of each model in the answer's or grant's `models` (the models the
+call uses with our key). The runtime names none of them: prices stay in billing. A call of an account on no card is
+refused. A price card's per-minute rows are kept per card (`<prefix>rates:<tenant>:<card>`) when the card arrives.
+
 ## Credits and concurrency
 
 An account's credits arrive one by one on `billing.in.credit`, each `{credit_id, amount, expires_at, source}`.

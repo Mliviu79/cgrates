@@ -58,6 +58,8 @@ type state struct {
 	Settings SettingsReader
 	// Calls joins each call's duration with the models it used.
 	Calls CallLines
+	// Cards keeps calls' stamps and price cards' per-minute rates.
+	Cards Cards
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -70,6 +72,9 @@ type SettingsReader interface {
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
+		if err := stampUsage(ctx, st, m); err != nil {
+			return nil, err
+		}
 		return applyUsage(ctx, eng, st, m)
 	case *contract.Credit:
 		return nil, applyCredit(ctx, eng, m)
@@ -80,9 +85,22 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 			return nil, fmt.Errorf("%w: cost card %s on tenant %s: cost cards belong to %s", errRefused,
 				m.CardVersion, m.Tenant, costTenant)
 		}
-		return nil, applyPrices(ctx, eng, m)
-	case *contract.CallAnswered, *contract.CallEnded:
-		return nil, nil // they drive the credit state, which the usage lines settle
+		if err := applyPrices(ctx, eng, m); err != nil {
+			return nil, err
+		}
+		if m.Kind == contract.CardKindCost {
+			return nil, nil
+		}
+		rates, err := cardRates(m)
+		if err != nil {
+			return nil, fmt.Errorf("%w: card %s: %v", errRefused, m.CardVersion, err)
+		}
+		return nil, st.Cards.PutRates(ctx, m.Tenant, m.CardVersion, rates)
+	case *contract.CallAnswered:
+		// the answer drives the credit state, which the usage lines settle; its stamp prices them
+		return nil, stampAnswered(ctx, st, m)
+	case *contract.CallEnded:
+		return nil, nil
 	default:
 		return nil, fmt.Errorf("no engine call for %T", msg)
 	}

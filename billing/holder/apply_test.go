@@ -455,7 +455,7 @@ func TestProviderCostIsPricedAtTheCostCardInEffect(t *testing.T) {
 }
 
 func st(p Parents) state {
-	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines()}
+	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: newFakeCards()}
 }
 
 // A credit other than a top-up gets a balance of its own, ending at its expiry; a top-up goes to the main balance,

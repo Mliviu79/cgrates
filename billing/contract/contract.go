@@ -70,20 +70,25 @@ const (
 
 // CallAnswered starts a call's connected time; the key is CallID.
 type CallAnswered struct {
-	V           int    `json:"v"`
-	CallID      string `json:"call_id"`
-	Tenant      string `json:"tenant"`
-	Account     string `json:"account"`
-	OrgID       string `json:"org_id"`
-	CampaignID  string `json:"campaign_id,omitempty"`
-	IngressID   string `json:"ingress_id,omitempty"`
-	CardVersion string `json:"card_version"`
-	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
-	WholesaleCardVersion string  `json:"wholesale_card_version,omitempty"`
-	Rate                 Decimal `json:"rate"`
-	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
-	WholesaleRate Decimal   `json:"wholesale_rate,omitempty"`
-	AnsweredAt    time.Time `json:"answered_at"`
+	V          int    `json:"v"`
+	CallID     string `json:"call_id"`
+	Tenant     string `json:"tenant"`
+	Account    string `json:"account"`
+	OrgID      string `json:"org_id"`
+	CampaignID string `json:"campaign_id,omitempty"`
+	IngressID  string `json:"ingress_id,omitempty"`
+	// CardVersion and WholesaleCardVersion price the call's lines for the account and its parent. A sender that
+	// leaves them empty gets the cards the accounts are on when the holder first sees the call (Stamp).
+	CardVersion          string `json:"card_version,omitempty"`
+	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
+	// Rate is what the call costs the account per second, for the credit states. Empty: the holder estimates it
+	// from the card's per-minute rows of the platform and of Models.
+	Rate Decimal `json:"rate,omitempty"`
+	// WholesaleRate is what the call costs the account's parent per second; estimated like Rate when empty.
+	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
+	// Models are the models the call uses with the platform's key, whose per-minute rows the estimate adds.
+	Models     []string  `json:"models,omitempty"`
+	AnsweredAt time.Time `json:"answered_at"`
 }
 
 // CallEnded ends a call; the key is CallID.
@@ -96,22 +101,23 @@ type CallEnded struct {
 
 // Usage is one priced quantity of a call; the key is LineID.
 type Usage struct {
-	V           int       `json:"v"`
-	LineID      string    `json:"line_id"`
-	CallID      string    `json:"call_id"`
-	Tenant      string    `json:"tenant"`
-	Account     string    `json:"account"`
-	OrgID       string    `json:"org_id"`
-	CampaignID  string    `json:"campaign_id,omitempty"`
-	OccurredAt  time.Time `json:"occurred_at"`
-	Role        string    `json:"role"`
-	Provider    string    `json:"provider"`
-	Model       string    `json:"model"`
-	Dimension   string    `json:"dimension"`
-	Count       Decimal   `json:"count"`
-	KeyOwner    KeyOwner  `json:"key_owner"`
-	CardVersion string    `json:"card_version"`
-	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
+	V          int       `json:"v"`
+	LineID     string    `json:"line_id"`
+	CallID     string    `json:"call_id"`
+	Tenant     string    `json:"tenant"`
+	Account    string    `json:"account"`
+	OrgID      string    `json:"org_id"`
+	CampaignID string    `json:"campaign_id,omitempty"`
+	OccurredAt time.Time `json:"occurred_at"`
+	Role       string    `json:"role"`
+	Provider   string    `json:"provider"`
+	Model      string    `json:"model"`
+	Dimension  string    `json:"dimension"`
+	Count      Decimal   `json:"count"`
+	KeyOwner   KeyOwner  `json:"key_owner"`
+	// CardVersion and WholesaleCardVersion price the line for the account and its parent; empty takes the call's
+	// stamp (Stamp).
+	CardVersion          string `json:"card_version,omitempty"`
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
 }
 
@@ -172,6 +178,9 @@ type Account struct {
 	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
 	// sets no limit. The holder hands it to the runtime with the entitlement.
 	Concurrency *int `json:"concurrency,omitempty"`
+	// CardVersion is the price card the account's calls are priced at from now on; a call keeps the card it was
+	// stamped with.
+	CardVersion string `json:"card_version,omitempty"`
 	// TimeZone (IANA) and Anchor are the plan subscription's: budgets' days and weeks start at the Anchor's time of
 	// day in TimeZone, cycles at its anniversaries. Absent without a subscription.
 	TimeZone string     `json:"time_zone,omitempty"`
@@ -284,10 +293,10 @@ func (m *CallAnswered) check() error {
 		return err
 	}
 	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
-		"org_id": m.OrgID, "card_version": m.CardVersion}); err != nil {
+		"org_id": m.OrgID}); err != nil {
 		return err
 	}
-	if !m.Rate.valid() || m.Rate[0] == '-' {
+	if m.Rate != "" && (!m.Rate.valid() || m.Rate[0] == '-') {
 		return fmt.Errorf("rate %q is not a decimal of zero or more", m.Rate)
 	}
 	if m.WholesaleRate != "" && (!m.WholesaleRate.valid() || m.WholesaleRate[0] == '-') {
@@ -315,7 +324,7 @@ func (m *Usage) check() error {
 	}
 	if err := missing(map[string]string{"line_id": m.LineID, "call_id": m.CallID, "tenant": m.Tenant,
 		"account": m.Account, "org_id": m.OrgID, "role": m.Role, "provider": m.Provider, "model": m.Model,
-		"dimension": m.Dimension, "card_version": m.CardVersion}); err != nil {
+		"dimension": m.Dimension}); err != nil {
 		return err
 	}
 	if m.OccurredAt.IsZero() {
@@ -492,11 +501,13 @@ type GrantRequest struct {
 	Account     string  `json:"account"`
 	OrgID       string  `json:"org_id"`
 	CampaignID  string  `json:"campaign_id,omitempty"`
-	CardVersion string  `json:"card_version"`
-	Rate        Decimal `json:"rate"`
+	CardVersion string  `json:"card_version,omitempty"`
+	Rate        Decimal `json:"rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
 	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
-	WantSeconds   int     `json:"want_seconds"`
+	// Models and empty cards or rates work as on CallAnswered: the holder stamps the call.
+	Models      []string `json:"models,omitempty"`
+	WantSeconds int      `json:"want_seconds"`
 }
 
 // GrantReply grants call time, or refuses it.
@@ -526,7 +537,7 @@ func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
 		return nil, err
 	}
 	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
-		"org_id": m.OrgID, "card_version": m.CardVersion}); err != nil {
+		"org_id": m.OrgID}); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
@@ -535,7 +546,7 @@ func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
 	if m.WholesaleRate != "" && (!m.WholesaleRate.valid() || m.WholesaleRate[0] == '-') {
 		return nil, fmt.Errorf("%w: wholesale_rate %q", ErrInvalid, m.WholesaleRate)
 	}
-	if !m.Rate.positive() || m.WantSeconds <= 0 || m.Seq < 0 {
+	if (m.Rate != "" && !m.Rate.positive()) || m.WantSeconds <= 0 || m.Seq < 0 {
 		return nil, fmt.Errorf("%w: rate, want_seconds or seq out of range", ErrInvalid)
 	}
 	return &m, nil

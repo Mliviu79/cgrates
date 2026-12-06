@@ -122,6 +122,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents,
 			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
 			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
+		Conn:        nc,
 		TickEvery:   c.tickEvery,
 		Lease:       &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
 		Log:         log,

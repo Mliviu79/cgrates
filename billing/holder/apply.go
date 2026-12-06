@@ -3,12 +3,15 @@
 package holder
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -293,6 +296,7 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 		return contract.Charge{}, fmt.Errorf("%w: %s: no rated event", errRating, key)
 	}
 	var total float64
+	var debits []contract.Debit
 	for _, ev := range out {
 		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
 		if err != nil || cost < 0 {
@@ -302,12 +306,63 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 			return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRating, key, ev.Event[utils.ExtraInfo])
 		}
 		total += cost
+		if billed {
+			d, err := debitsOf(ev.Event[utils.CostDetails])
+			if err != nil {
+				return contract.Charge{}, fmt.Errorf("%w: %s: debits: %v", errRating, key, err)
+			}
+			debits = append(debits, d...)
+		}
 	}
 	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: tenant,
 		Account: account, OrgID: m.OrgID, CampaignID: m.CampaignID, OccurredAt: m.OccurredAt, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
-		CardVersion: cardVersion, Billed: billed,
+		CardVersion: cardVersion, Billed: billed, Debits: debits,
 		Cost: contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil
+}
+
+// debitsOf reads what a debit took from each monetary balance from the event's cost details: each balance's value
+// before the debit less its value after, spent first listed first (by weight, as the engine spends).
+func debitsOf(details any) ([]contract.Debit, error) {
+	if details == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(details)
+	if err != nil {
+		return nil, err
+	}
+	var ec engine.EventCost
+	if err := json.Unmarshal(raw, &ec); err != nil {
+		return nil, err
+	}
+	if ec.AccountSummary == nil {
+		return nil, nil
+	}
+	summaries := slices.Clone(ec.AccountSummary.BalanceSummaries)
+	slices.SortStableFunc(summaries, func(a, b *engine.BalanceSummary) int {
+		if c := cmp.Compare(b.Weight, a.Weight); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	var out []contract.Debit
+	for _, b := range summaries {
+		if b.Type != utils.MetaMonetary || b.Initial-b.Value <= 0 {
+			continue
+		}
+		d := contract.Debit{Amount: contract.Decimal(strconv.FormatFloat(b.Initial-b.Value, 'f',
+			MinRoundingDecimals, 64))}
+		switch {
+		case b.ID == mainBalance:
+			d.TopUps = true
+		case strings.HasPrefix(b.ID, creditPrefix):
+			d.Credit = strings.TrimPrefix(b.ID, creditPrefix)
+		default:
+			return nil, fmt.Errorf("balance %s is not a credit", b.ID)
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // costTenant holds the cards that price what usage costs us.

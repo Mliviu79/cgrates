@@ -606,4 +606,14 @@ type Charge struct {
 	// charge to the account that pays the platform, for lines paid with the platform's key that a cost card prices.
 	CostCardVersion string  `json:"cost_card_version,omitempty"`
 	ProviderCost    Decimal `json:"provider_cost,omitempty"`
+	// Debits say which credits a billed charge was taken from, in the order spent.
+	Debits []Debit `json:"debits,omitempty"`
+}
+
+// Debit is what one charge took from one credit: Credit names it, or TopUps is set for the top-ups, which share one
+// balance.
+type Debit struct {
+	Credit string  `json:"credit,omitempty"`
+	TopUps bool    `json:"topups,omitempty"`
+	Amount Decimal `json:"amount"`
 }

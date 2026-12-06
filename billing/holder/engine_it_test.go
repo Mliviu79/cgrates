@@ -7,6 +7,7 @@ package holder
 import (
 	"math"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -239,12 +240,21 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 // top-ups, whatever order the credits arrived in. Amounts are whole increments (0.0004 a second): the engine never
 // splits one increment across two credits, so a remainder below one increment stays on its credit.
 func TestEngineDebitsCreditsInSpendOrder(t *testing.T) {
-	eng, err := NewRPCEngine(envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON)
+	for name, at := range map[string]struct{ addr, codec string }{
+		"json": {envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON},
+		"gob":  {envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB},
+	} {
+		t.Run(name, func(t *testing.T) { debitsInSpendOrder(t, at.addr, at.codec) })
+	}
+}
+
+func debitsInSpendOrder(t *testing.T, addr, codec string) {
+	eng, err := NewRPCEngine(addr, codec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer eng.Close()
-	run := "order" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	run := "order" + codec + strconv.FormatInt(time.Now().UnixNano(), 36)
 	account := "acc-" + run
 	in := func(h time.Duration) *time.Time { x := time.Now().Add(h).Truncate(time.Second); return &x }
 	credit := func(id, source, amount string, expires *time.Time) *contract.Credit {
@@ -265,8 +275,18 @@ func TestEngineDebitsCreditsInSpendOrder(t *testing.T) {
 		credit("plan", contract.SourcePlan, "0.004", in(3*time.Hour)),
 		usage,
 	} {
-		if _, err := applyAsHolder(t, eng, state, m); err != nil {
+		charges, err := applyAsHolder(t, eng, state, m)
+		if err != nil {
 			t.Fatalf("step %d: %v", i, err)
+		}
+		if m != any(usage) {
+			continue
+		}
+		// the charge says what it took from which credit, in the order spent
+		want := []contract.Debit{{Credit: run + "plan", Amount: "0.004000000"},
+			{Credit: run + "promo", Amount: "0.012000000"}, {Credit: run + "later", Amount: "0.011200000"}}
+		if len(charges) != 1 || !reflect.DeepEqual(charges[0].Debits, want) {
+			t.Errorf("charges %+v, want debits %+v", charges, want)
 		}
 	}
 	var acc engine.Account

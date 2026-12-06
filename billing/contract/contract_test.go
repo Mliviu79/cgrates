@@ -103,7 +103,8 @@ func TestDecodeRefusesMissingVersion(t *testing.T) {
 // TestOutputFixturesEncodeUnchanged checks the fixtures of what the holder publishes, which readers of the
 // output subjects test against.
 func TestOutputFixturesEncodeUnchanged(t *testing.T) {
-	for path, msg := range map[string]any{"out/charge.json": new(Charge), "out/charge_rated.json": new(Charge)} {
+	for path, msg := range map[string]any{"out/charge.json": new(Charge), "out/charge_rated.json": new(Charge),
+		"out/charge_debits.json": new(Charge)} {
 		data, err := os.ReadFile(filepath.Join("testdata", path))
 		if err != nil {
 			t.Fatal(err)

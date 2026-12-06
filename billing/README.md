@@ -80,7 +80,8 @@ own and its parent's. Each change is written to the `entitle` bucket (key `tenan
 ## Charge feed
 
 Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,
-tenant, account, org, campaign, model, dimension, count, card version, cost, billed, provider cost). The key is the message id, so the
+tenant, account, org, campaign, model, dimension, count, card version, cost, billed, provider cost, and for a billed charge its debits: what it took from each credit, or from the top-ups,
+in the order spent). The key is the message id, so the
 stream drops a resend within its duplicate window; a reader keeps one charge per key for any later replay. This is
 the usage history: the holder stores no CDRs.
 

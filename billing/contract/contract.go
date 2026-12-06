@@ -430,7 +430,7 @@ const (
 const (
 	RefusedInsufficientCredit = "insufficient_credit"
 	RefusedSuspended          = "suspended"
-	RefusedUnpaid             = "unpaid" // the account has an issued bill not paid yet
+	RefusedUnpaid             = "unpaid"          // the account has an issued bill not paid yet
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
 )
 

@@ -39,7 +39,7 @@ type Cards interface {
 }
 
 // platformModel is the model of a card's row for the platform's own per-minute price, the call's base.
-const platformModel = "platform"
+const platformModel = contract.ModelPlatform
 
 // stampOf returns the call's stamp: the stored one, else one made from what the message names and the accounts'
 // cards, stored for the call's later messages.

@@ -132,7 +132,8 @@ type payer struct {
 // either method. Per minute, the duration is also charged at the per-minute row of each model the call used (key
 // <duration line>/<role>/<model>), and the usage is only priced; per usage, the usage is charged and the models'
 // per-minute items only priced. Either way both are priced, so the methods can be compared on real calls. Only
-// lines paid with our key take money.
+// lines paid with our key take money. The platform's other items (contract.ModelPlatform) are charged under either
+// method too.
 func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
 	payers, err := payersOf(ctx, st, m)
 	if err != nil {
@@ -165,6 +166,9 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		}
 		return out, nil
 	}
+	if m.Model == contract.ModelPlatform {
+		return platformItem(ctx, eng, payers, m)
+	}
 	out, err := chargeItem(ctx, eng, payers, m, m.LineID, contract.MethodUsage)
 	if errors.Is(err, errNoPrice) {
 		// a dimension the card does not price moves no money: providers report more of their usage than a card
@@ -196,6 +200,17 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		out = append(out, charges...)
 	}
 	return out, nil
+}
+
+// platformItem charges one of the platform's own items other than the call's duration, a transfer or a stored
+// recording's seconds, under either billing method. It is no model's usage, so it adds no per-minute item, and has no
+// provider cost. A card with no row for it moves no money.
+func platformItem(ctx context.Context, eng Engine, payers []payer, m *contract.Usage) ([]contract.Charge, error) {
+	out, err := chargeItem(ctx, eng, payers, m, m.LineID, anyMethod)
+	if errors.Is(err, errNoPrice) {
+		return nil, nil
+	}
+	return out, err
 }
 
 // burstOf charges a burst call's duration a second time as dimension burst_seconds (key <duration line>/burst), under
@@ -259,7 +274,7 @@ func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, e
 	return s.BillingMethod, nil
 }
 
-// anyMethod marks an item every billing method takes money for: the call's base.
+// anyMethod marks an item every billing method takes money for: the platform's own items.
 const anyMethod = ""
 
 // chargeItem prices one item for every payer, taking money from those whose method is the item's.

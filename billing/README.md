@@ -33,7 +33,9 @@ A call reports its duration once (dimension `call_seconds`, role `base`, model `
 (tokens, characters, audio seconds, in whatever unit each provider bills). A model's card rows hold its usage prices
 and its per-minute price (dimension `call_seconds`). The account's `billing_method`, kept by the holder from the
 account message (`minute`, the default, or `usage`), decides what takes money. The duration at the platform's
-per-minute price is the call's base and is taken under either method. On top of it:
+per-minute price is the call's base and is taken under either method, and so is every other line of model
+`platform`: a transfer that reached its destination (`transfer`, count 1) and the length of the call's stored
+recording (`recording_seconds`), each at the card's row for it (none: nothing taken). On top of the base:
 
 - minute: the duration at the per-minute price of each model the call's usage names (key
   `<duration line>/<role>/<model>`, once per call and model, whichever line arrives first: the holder joins them in

@@ -137,6 +137,18 @@ const (
 // DimensionCallSeconds is the dimension of a call's duration line, sent once per call.
 const DimensionCallSeconds = "call_seconds"
 
+// ModelPlatform is the model of the platform's own items: the call's duration (DimensionCallSeconds), its burst
+// seconds and every other line a call reports at role base and provider npathi, such as a transfer (DimensionTransfer)
+// or the seconds of its stored recording (DimensionRecordingSeconds). A platform item is charged under either billing
+// method at the card's row for it; a card with no row for its dimension moves no money for it.
+const ModelPlatform = "platform"
+
+// DimensionTransfer counts a call's transfers that reached their destination, one line per transfer.
+const DimensionTransfer = "transfer"
+
+// DimensionRecordingSeconds is the length of a call's stored recording, in seconds.
+const DimensionRecordingSeconds = "recording_seconds"
+
 // DimensionBurstSeconds is the dimension the holder charges a burst call's duration under a second time: a call that
 // came while its account had as many calls under way as its concurrency. Its price is the card's burst_seconds row.
 const DimensionBurstSeconds = "burst_seconds"

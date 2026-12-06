@@ -196,7 +196,7 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 		return m
 	}
 	soon, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
-	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage) // 68 s at 0.024 per 60 s
+	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage)  // 68 s at 0.024 per 60 s
 	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now() // credit is judged at the line's time
 	for i, m := range []any{
 		decodeFixture(t, contract.SubjectPrices, "prices.json"),

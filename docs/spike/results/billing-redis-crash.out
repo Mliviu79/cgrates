@@ -1,0 +1,78 @@
+# Billing holder under Redis crashes, 2026-12-05
+
+Fork 5c556d636: cgr-engine and cmd/cgr-billing built from it, run on one PC (8 threads, shared with a dev stack).
+Engine config docs/spike/harness/billing/engine.json: Redis DataDB (database 11), rounding_decimals 9, stor_db
+*internal. Redis 7 with appendonly yes, appendfsync everysec. Local NATS 2.12.2 with JetStream: stream BILLING
+(billing.in.>, file storage, one replica), key-value bucket billing_holder with TTL 15 s. cgr-billing with
+-engine 127.0.0.1:22013 -engine-codec gob, kept running by a restart loop (it never exited in either run).
+
+Load, published before the holder starts (docs/spike/harness/billing/load): one price card with three rows
+(text_in 0.30 per 1,000,000; characters 0.15 per 1,000; seconds 0.024 per 60), 1,000 accounts, a 1000.00 top-up
+each, then 50,000 usage lines with a unique line_id each, spread at random over the accounts, plus about 5% of them
+published a second time unchanged, a few to a few hundred messages later. Expected balance per account: 1000.00
+minus the sum of its unique lines priced at the card (exact rationals). Check: every balance read from the engine
+(APIerSv2.GetAccount) compared at 9 decimals, the refused list and the applied position read from Redis.
+
+## Run 1: docker kill of the Redis container (SIGKILL), 4 times
+
+54,502 messages (50,000 lines + 2,501 repeats). Each kill: Redis down 2 s, then started again from its AOF.
+
+| Kill | Position read just before | Position after restart | Lost by Redis |
+|---|---|---|---|
+| 1 | 11,492 | 11,500 | none |
+| 2 | 18,668 | 18,679 | none |
+| 3 | 32,266 | 32,273 | none |
+| 4 | 41,640 | 41,649 | none |
+
+Result: accounts exact 1,000 of 1,000, charged too much 0, too little 0; refused list empty; position = last stream
+seq 54,502; 51,000 money records (50,000 lines + 1,000 top-ups).
+Holder log: 12 "store position failed, retrying" and 2 "apply failed, retrying", all during the outages.
+
+A process kill loses nothing under appendfsync everysec: Redis writes the AOF before it replies, and what it wrote is
+in the OS page cache, which survives the process. The position after restart is the newest one (a little ahead of the
+read just before the kill). So this run does not exercise replay at all.
+
+## Run 2: emulated host crash, 4 times
+
+A host or power failure loses what was written but not yet fsynced, up to about 1 s under everysec. Emulated with
+docs/spike/harness/billing/crash-tail.sh: the AOF lives on the host (run/redis); after each kill the newest AOF part is cut
+back to the size it had 1 s before the kill, and Redis loads the shorter file (aof-load-truncated yes). The same load
+shape with seed 2: 54,426 messages (50,000 lines + 2,425 repeats).
+
+| Kill | Holder at seq | Position after restart | Messages whose writes were lost | Re-applied by the holder |
+|---|---|---|---|---|
+| 1 | 6,677 | 6,581 | 6,582-6,676 (95) | none |
+| 2 | 21,365 | 21,270 | 21,271-21,364 (94) | none |
+| 3 | 27,932 | 27,850 | 27,851-27,931 (81) | none |
+| 4 | 43,739 | 43,677 | 43,678-43,739 (62) | none |
+
+Result: **FAIL.** Accounts exact 745, wrong 255; charged too much 0, too little 23.661833800 EUR. Refused list empty;
+position = last stream seq 54,426. 50,702 money records instead of 51,000: 298 missing.
+Pricing the four ranges against the same stream (billload lost): 298 usage lines appear only inside them, costing
+23.661833800 EUR. The shortfall is exactly those lines; nothing else is missing and nothing was charged twice.
+Holder log: 3 "apply failed, retrying" (usage line not rated: ... EOF) and 5 "store position failed, retrying"
+(EOF, connection reset, connection refused, LOADING), the holder's whole reaction to the four crashes; it took the
+lease once and logged "applying stream from 1" once.
+
+Cause (billing/holder/holder.go): consume reads Positions.Applied once, when it opens the ordered consumer. When Redis
+comes back with an older position, handle keeps retrying the message it was on, then carries on from its own cursor;
+the next Positions.Advance writes a later sequence over the recovered one. The messages between the recovered
+position and the one in flight are never read again, so their lost money writes stay lost. For kill 4 the message in
+flight (43,739) was also lost: its apply had succeeded and only storing its position failed, so it was not applied
+again after Redis lost its write.
+
+A fix has to notice that the stored position went backwards and resume from it: for example Advance as a compare-and-
+set (set seq only if the stored value is seq-1, in one Lua script, or in the same script as the money write), and on a
+mismatch, or after any Redis error, read Applied again and reopen the consumer from Applied+1. Exiting so the
+supervisor restarts the holder would also do, since a start reads the position.
+
+## Throughput
+
+The holder applies one message at a time in stream order, one engine call per line over GOB on localhost.
+Usage phase, including the outages: run 1 292 s for 52,501 messages, 180 per second; run 2 274 s for 52,425, 191 per
+second. Accounts and top-ups ran at about 280 per second.
+
+## Files
+
+docs/spike/harness/billing: up.sh, down.sh, engine.json, engine.sh, holder.sh, crash.sh (process kills),
+crash-tail.sh (emulated host crash), load/ (billload: publish, pos, watch, check, lost). See README.md there.

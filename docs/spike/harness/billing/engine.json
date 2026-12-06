@@ -1,0 +1,10 @@
+{
+"general": {"node_id": "billing-crash", "log_level": 4, "rounding_decimals": 9},
+"listen": {"rpc_json": "127.0.0.1:22012", "rpc_gob": "127.0.0.1:22013", "http": "127.0.0.1:22080"},
+"data_db": {"db_type": "*redis", "db_host": "127.0.0.1", "db_port": 16379, "db_name": "11"},
+"stor_db": {"db_type": "*internal"},
+"rals": {"enabled": true, "max_increments": 100000000},
+"cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": false},
+"apiers": {"enabled": true},
+"schedulers": {"enabled": true}
+}

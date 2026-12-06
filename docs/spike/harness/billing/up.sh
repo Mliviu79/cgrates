@@ -1,0 +1,11 @@
+#!/bin/bash
+# Throwaway Redis 7 (appendonly, everysec) and NATS with JetStream for the billing holder; cgr-engine and cgr-billing
+# run on this host from bin/. Names cgrbill-*. Redis keeps its append-only file in run/redis on this host. Ports on 127.0.0.1: Redis 16379, NATS 14222, engine 22012/22013/22080.
+set -eu; cd "$(dirname "$0")"; mkdir -p run
+mkdir -p run/redis; docker run -d --name cgrbill-redis -p 127.0.0.1:16379:6379 -v "$PWD/run/redis:/data" redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
+docker run -d --name cgrbill-nats -p 127.0.0.1:14222:4222 nats:2.12.2-alpine3.22 -js -sd /data >/dev/null
+sleep 2
+nb(){ docker run --rm --network host natsio/nats-box:latest nats -s nats://127.0.0.1:14222 "$@"; }
+nb stream add BILLING --subjects 'billing.in.>' --storage file --defaults >/dev/null
+nb kv add billing_holder --ttl 15s >/dev/null
+echo "redis, nats, stream BILLING and bucket billing_holder ready"

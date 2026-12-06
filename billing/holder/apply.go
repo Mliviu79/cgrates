@@ -422,7 +422,9 @@ func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (string, c
 
 // costSubject names the engine rating subject of one model across the cost cards: each cost card adds its rating
 // plan to it, active from the card's effective time.
-func costSubject(provider, model string) string { return "cost/" + escape(provider) + "/" + escape(model) }
+func costSubject(provider, model string) string {
+	return "cost/" + escape(provider) + "/" + escape(model)
+}
 
 // costPlanPrefix starts the rating plan id of a cost card row; the version follows, so a priced line names its card.
 const costPlanPrefix = "RPC_"

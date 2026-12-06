@@ -618,3 +618,54 @@ type Debit struct {
 	TopUps bool    `json:"topups,omitempty"`
 	Amount Decimal `json:"amount"`
 }
+
+// SubjectNotice carries the holder's notices for accounts' owners: credit-state changes and budget warnings.
+const SubjectNotice = "billing.out.state"
+
+// Credit states of an account or a campaign, pushed to the admitting runtimes.
+const (
+	StateHealthy   = "healthy"   // admit locally
+	StateLow       = "low"       // admit only with a grant
+	StateExhausted = "exhausted" // refuse; running calls are stopped
+)
+
+// Entitlement is what a runtime admits a call against, written to the entitle key-value bucket under
+// tenant.account.
+type Entitlement struct {
+	V           int    `json:"v"`
+	Tenant      string `json:"tenant"`
+	Account     string `json:"account"`
+	Status      string `json:"status"`
+	CreditState string `json:"credit_state"`
+	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
+	Concurrency *int `json:"concurrency,omitempty"`
+	// Campaigns holds the credit state of each campaign with a budget: the worse of the account's state and its
+	// budgets'. A campaign not listed follows CreditState.
+	Campaigns map[string]string `json:"campaigns,omitempty"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// Notice kinds.
+const (
+	NoticeCreditState   = "credit_state"   // the account's, or one campaign's, credit state changed
+	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
+)
+
+// Notice tells an account's owner its credit changed.
+type Notice struct {
+	V       int    `json:"v"`
+	Tenant  string `json:"tenant"`
+	Account string `json:"account"`
+	Kind    string `json:"kind"`
+	// CampaignID names the campaign a campaign's state or a campaign budget's warning is about.
+	CampaignID string `json:"campaign_id,omitempty"`
+	State      string `json:"state,omitempty"`
+	Available  string `json:"available,omitempty"`
+	// Scope, Period, Percent, Budget and Spent describe a budget warning.
+	Scope   string    `json:"scope,omitempty"`
+	Period  string    `json:"period,omitempty"`
+	Percent int       `json:"percent,omitempty"`
+	Budget  Decimal   `json:"budget,omitempty"`
+	Spent   string    `json:"spent,omitempty"`
+	At      time.Time `json:"at"`
+}

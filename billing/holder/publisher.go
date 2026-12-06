@@ -13,8 +13,8 @@ import (
 
 // Subjects the holder publishes on.
 const (
-	// NoticeSubject carries credit-state changes and limit warnings, for the owners' notices.
-	NoticeSubject = "billing.out.state"
+	// NoticeSubject carries credit-state changes and budget warnings, for the owners' notices.
+	NoticeSubject = contract.SubjectNotice
 	// callCommandSubject is a running call's command subject, with the call id between the dots.
 	callCommandPrefix = "call."
 	callCommandSuffix = ".cmd"
@@ -36,7 +36,7 @@ type CallCommand struct {
 }
 
 // Entitle implements Publisher.
-func (p *NATSPublisher) Entitle(ctx context.Context, e Entitlement) error {
+func (p *NATSPublisher) Entitle(ctx context.Context, e contract.Entitlement) error {
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -46,7 +46,7 @@ func (p *NATSPublisher) Entitle(ctx context.Context, e Entitlement) error {
 }
 
 // Notify implements Publisher: notices go to a stream, so none is lost while their reader is down.
-func (p *NATSPublisher) Notify(ctx context.Context, n Notice) error {
+func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 	b, err := json.Marshal(n)
 	if err != nil {
 		return err

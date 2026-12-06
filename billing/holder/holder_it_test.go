@@ -182,7 +182,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no entitlement for the account: %v", err)
 	}
-	var e Entitlement
+	var e contract.Entitlement
 	if err := json.Unmarshal(entry.Value(), &e); err != nil || e.CreditState != StateHealthy {
 		t.Fatalf("entitlement %s (%v), want healthy", entry.Value(), err)
 	}

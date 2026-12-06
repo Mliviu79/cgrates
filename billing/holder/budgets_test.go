@@ -133,7 +133,7 @@ func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 	charge("k2", "", "3")
 	warnings := map[string]int{}
 	for _, n := range f.out.notices {
-		if n.Kind == NoticeBudgetWarning {
+		if n.Kind == contract.NoticeBudgetWarning {
 			warnings[n.Scope+"/"+n.CampaignID+"/"+n.Period+"/"+string(rune('0'+n.Percent/10))]++
 		}
 	}

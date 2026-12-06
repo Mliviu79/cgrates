@@ -19,9 +19,9 @@ import (
 
 // Credit states of an account, pushed to the admitting runtimes.
 const (
-	StateHealthy   = "healthy"   // admit locally
-	StateLow       = "low"       // admit only with a grant
-	StateExhausted = "exhausted" // refuse; running calls are stopped
+	StateHealthy   = contract.StateHealthy
+	StateLow       = contract.StateLow
+	StateExhausted = contract.StateExhausted
 )
 
 // Call commands sent on a running call's command subject.
@@ -88,47 +88,13 @@ type CreditStore interface {
 // Publisher carries the credit states out.
 type Publisher interface {
 	// Entitle writes an account's entitlement where runtimes watch it.
-	Entitle(ctx context.Context, e Entitlement) error
+	Entitle(ctx context.Context, e contract.Entitlement) error
 	// Notify publishes a state change or a warning for the account's owner.
-	Notify(ctx context.Context, n Notice) error
+	Notify(ctx context.Context, n contract.Notice) error
 	// Command sends a command to a running call.
 	Command(ctx context.Context, callID, cmd, reason string) error
 	// Charged publishes a charge the holder applied.
 	Charged(ctx context.Context, c contract.Charge) error
-}
-
-// Entitlement is what a runtime admits a call against.
-type Entitlement struct {
-	V           int    `json:"v"`
-	Tenant      string `json:"tenant"`
-	Account     string `json:"account"`
-	Status      string `json:"status"`
-	CreditState string `json:"credit_state"`
-	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
-	Concurrency *int `json:"concurrency,omitempty"`
-	// Campaigns holds the credit state of each campaign with a budget: the worse of the account's state and its
-	// budgets'. A campaign not listed follows CreditState.
-	Campaigns map[string]string `json:"campaigns,omitempty"`
-	UpdatedAt time.Time         `json:"updated_at"`
-}
-
-// Notice tells an account's owner its credit changed.
-type Notice struct {
-	V       int    `json:"v"`
-	Tenant  string `json:"tenant"`
-	Account string `json:"account"`
-	Kind    string `json:"kind"` // NoticeCreditState or NoticeBudgetWarning
-	// CampaignID names the campaign a campaign's state or a campaign budget's warning is about.
-	CampaignID string `json:"campaign_id,omitempty"`
-	State      string `json:"state,omitempty"`
-	Available  string `json:"available,omitempty"`
-	// Scope, Period, Percent, Budget and Spent describe a budget warning.
-	Scope   string           `json:"scope,omitempty"`
-	Period  string           `json:"period,omitempty"`
-	Percent int              `json:"percent,omitempty"`
-	Budget  contract.Decimal `json:"budget,omitempty"`
-	Spent   string           `json:"spent,omitempty"`
-	At      time.Time        `json:"at"`
 }
 
 type account struct {
@@ -577,7 +543,7 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	if len(camps) > 0 {
 		campaigns = camps
 	}
-	if err := c.Out.Entitle(ctx, Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
+	if err := c.Out.Entitle(ctx, contract.Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
 		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Campaigns: campaigns,
 		UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -585,8 +551,8 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	a.state, a.camps, a.published = state, camps, true
 	var errs []error
 	if prev != state {
-		errs = append(errs, c.Out.Notify(ctx, Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-			Kind: NoticeCreditState, State: state, Available: money(avail), At: now}))
+		errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
+			Kind: contract.NoticeCreditState, State: state, Available: money(avail), At: now}))
 	}
 	for id, st := range camps {
 		was, listed := prevCamps[id]
@@ -594,8 +560,8 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 			was = prev
 		}
 		if st != was && (st != state || was != prev) { // the campaign's budget moved it, not only the account
-			errs = append(errs, c.Out.Notify(ctx, Notice{V: contract.Version, Tenant: ref.Tenant,
-				Account: ref.Account, Kind: NoticeCreditState, CampaignID: id, State: st, At: now}))
+			errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant,
+				Account: ref.Account, Kind: contract.NoticeCreditState, CampaignID: id, State: st, At: now}))
 		}
 	}
 	effective := func(states map[string]string, account, campaign string) string {

@@ -72,8 +72,8 @@ type command struct{ callID, cmd string }
 
 type fakePublisher struct {
 	entitled map[string]string // credit state by tenant.account
-	last     map[string]Entitlement
-	notices  []Notice
+	last     map[string]contract.Entitlement
+	notices  []contract.Notice
 	commands []command
 	charges  []contract.Charge
 }
@@ -83,9 +83,9 @@ func (p *fakePublisher) Charged(_ context.Context, c contract.Charge) error {
 	return nil
 }
 
-func (p *fakePublisher) Entitle(_ context.Context, e Entitlement) error {
+func (p *fakePublisher) Entitle(_ context.Context, e contract.Entitlement) error {
 	if p.last == nil {
-		p.last = map[string]Entitlement{}
+		p.last = map[string]contract.Entitlement{}
 	}
 	p.last[e.Tenant+"."+e.Account] = e
 	if p.entitled == nil {
@@ -95,7 +95,7 @@ func (p *fakePublisher) Entitle(_ context.Context, e Entitlement) error {
 	return nil
 }
 
-func (p *fakePublisher) Notify(_ context.Context, n Notice) error {
+func (p *fakePublisher) Notify(_ context.Context, n contract.Notice) error {
 	p.notices = append(p.notices, n)
 	return nil
 }

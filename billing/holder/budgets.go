@@ -12,12 +12,6 @@ import (
 	"github.com/cgrates/cgrates/billing/contract"
 )
 
-// Notice kinds.
-const (
-	NoticeCreditState   = "credit_state"   // the account's, or one campaign's, credit state changed
-	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
-)
-
 // spentSeenFor is how long a charge is remembered as counted in its budgets, so a charge replayed after a Redis
 // crash is not counted twice; replays reach back seconds, never days.
 const spentSeenFor = 7 * 24 * time.Hour
@@ -210,8 +204,8 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		for _, pct := range u.WarnAt {
 			mark := u.amount * float64(pct) / 100
 			if total-cost < mark && total >= mark {
-				if err := c.Out.Notify(ctx, Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-					Kind: NoticeBudgetWarning, Scope: u.Scope, CampaignID: u.ID, Period: u.Period, Percent: pct,
+				if err := c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
+					Kind: contract.NoticeBudgetWarning, Scope: u.Scope, CampaignID: u.ID, Period: u.Period, Percent: pct,
 					Budget: u.Amount, Spent: money(total), At: now}); err != nil {
 					return err
 				}

@@ -104,7 +104,8 @@ func TestDecodeRefusesMissingVersion(t *testing.T) {
 // output subjects test against.
 func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 	for path, msg := range map[string]any{"out/charge.json": new(Charge), "out/charge_rated.json": new(Charge),
-		"out/charge_debits.json": new(Charge)} {
+		"out/charge_debits.json": new(Charge), "out/entitlement.json": new(Entitlement),
+		"out/notice_credit_state.json": new(Notice), "out/notice_budget_warning.json": new(Notice)} {
 		data, err := os.ReadFile(filepath.Join("testdata", path))
 		if err != nil {
 			t.Fatal(err)

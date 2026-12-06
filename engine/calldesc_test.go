@@ -377,7 +377,7 @@ func TestGetCostRounding(t *testing.T) {
 		Subject: "round", Destination: "49",
 		TimeStart: t1, TimeEnd: t2, LoopIndex: 0}
 	result, _ := cd.GetCost()
-	if result.Cost != 0.3001 || result.GetConnectFee() != 0 { // should be 0.3 :(
+	if result.Cost != 0.3 || result.GetConnectFee() != 0 {
 		t.Error("bad cost", utils.ToIJSON(result))
 	}
 }
@@ -389,7 +389,7 @@ func TestDebitRounding(t *testing.T) {
 		Subject: "round", Destination: "49",
 		TimeStart: t1, TimeEnd: t2, LoopIndex: 0}
 	result, _ := cd.Debit(nil)
-	if result.Cost != 0.30006 || result.GetConnectFee() != 0 { // should be 0.3 :(
+	if result.Cost != 0.3 || result.GetConnectFee() != 0 {
 		t.Error("bad cost", utils.ToJSON(result))
 	}
 }
@@ -402,7 +402,7 @@ func TestDebitPerformRounding(t *testing.T) {
 		TimeStart: t1, TimeEnd: t2, LoopIndex: 0, PerformRounding: true}
 	if result, err := cd.Debit(nil); err != nil {
 		t.Error(err)
-	} else if result.Cost != 0.3001 || result.GetConnectFee() != 0 { // should be 0.3 :(
+	} else if result.Cost != 0.3 || result.GetConnectFee() != 0 {
 		t.Error("bad cost", utils.ToIJSON(result))
 	}
 }

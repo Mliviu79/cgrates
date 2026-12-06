@@ -471,8 +471,13 @@ func (ts *TimeSpan) createIncrementsSlice() (err error) {
 		ts.Increments = make([]*Increment, 0)
 		return utils.ErrMaxIncrementsExceeded
 	}
-	incrementCost := ts.CalculateCost() / float64(nbIncrements)
-	incrementCost = utils.Round(incrementCost, globalRoundingDecimals, utils.MetaRoundingMiddle)
+	if nbIncrements == 0 {
+		ts.Increments = make([]*Increment, 0)
+		ts.Cost = 0
+		return
+	}
+	cost := utils.Round(ts.CalculateCost(), globalRoundingDecimals, utils.MetaRoundingMiddle)
+	incrementCost := utils.Round(cost/float64(nbIncrements), globalRoundingDecimals, utils.MetaRoundingMiddle)
 	ts.Increments = make([]*Increment, nbIncrements)
 	for i := range ts.Increments {
 		ts.Increments[i] = &Increment{
@@ -481,8 +486,9 @@ func (ts *TimeSpan) createIncrementsSlice() (err error) {
 			BalanceInfo: &DebitInfo{},
 		}
 	}
-	// put the rounded cost back in timespan
-	ts.Cost = incrementCost * float64(nbIncrements)
+	ts.Increments[nbIncrements-1].Cost = utils.Round(cost-incrementCost*float64(nbIncrements-1),
+		globalRoundingDecimals, utils.MetaRoundingMiddle)
+	ts.Cost = cost
 	return
 }
 

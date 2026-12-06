@@ -740,8 +740,9 @@ func TestTimespanCreateIncrements(t *testing.T) {
 	if len(ts.Increments) != 3 {
 		t.Error("Error creating increment slice: ", len(ts.Increments))
 	}
-	if len(ts.Increments) < 3 || ts.Increments[2].Cost != 20.066667 {
-		t.Error("Wrong second slice: ", ts.Increments[2].Cost)
+	if len(ts.Increments) < 3 || ts.Increments[0].Cost != 20.066667 || ts.Increments[2].Cost != 20.066666 ||
+		ts.Cost != 60.2 {
+		t.Error("Wrong increments: ", ts.Increments[0].Cost, ts.Increments[2].Cost, ts.Cost)
 	}
 }
 

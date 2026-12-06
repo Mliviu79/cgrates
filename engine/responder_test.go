@@ -1446,7 +1446,7 @@ func TestResponderGetCostOnRatingPlans(t *testing.T) {
 	})
 	var reply map[string]any
 	exp := map[string]any{
-		utils.Cost:         0.92,
+		utils.Cost:         0.91, // 0.3 connect + 0.01 for the first minute + 0.6 for the second
 		utils.RatingPlanID: "RP1",
 	}
 	SetDataStorage(dm)

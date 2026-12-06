@@ -159,14 +159,19 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		return out, nil
 	}
 	out, err := chargeItem(ctx, eng, payers, m, m.LineID, contract.MethodUsage)
+	if errors.Is(err, errNoPrice) {
+		// a dimension the card does not price moves no money: providers report more of their usage than a card
+		// needs to price, and one unpriced dimension must not hold up every line behind it
+		out, err = nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	if m.KeyOwner == contract.KeyOwnerPlatform {
+	if m.KeyOwner == contract.KeyOwnerPlatform && len(out) > 0 {
 		// the provider cost goes on the charge to the account that pays us: the platform's margin is read there, and
-		// a reseller's own tenant never carries what the line cost us
+		// a reseller's own tenant never carries what the line cost us; a line no cost card prices has no known cost
 		version, cost, err := providerCost(ctx, eng, m)
-		if err != nil {
+		if err != nil && !errors.Is(err, errRating) {
 			return nil, err
 		}
 		ours := &out[len(out)-1]

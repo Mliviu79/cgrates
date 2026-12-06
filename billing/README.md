@@ -93,7 +93,7 @@ Each budgeted campaign has a state too: the worse of the account's and what its 
 (the call's `campaign_id` from answer or grant). Each change is written to the `entitle` bucket (key
 `tenant.account`, with `campaigns` mapping each budgeted campaign to its state; a campaign not listed follows
 `credit_state`) and published on `billing.out.state`. Running calls whose state got worse get
-`{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`: a campaign's budget stops only that
+`{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `billing.call.<id>`: a campaign's budget stops only that
 campaign's calls (reason `budget_exhausted`), the account's credit or org budget all of them.
 
 ## Budgets

@@ -15,9 +15,9 @@ import (
 const (
 	// NoticeSubject carries credit-state changes and budget warnings, for the owners' notices.
 	NoticeSubject = contract.SubjectNotice
-	// callCommandSubject is a running call's command subject, with the call id between the dots.
-	callCommandPrefix = "call."
-	callCommandSuffix = ".cmd"
+	// callCommandPrefix and the call id make a running call's billing command subject. It is apart from the
+	// call's other commands, which carry their sender's signature.
+	callCommandPrefix = "billing.call."
 )
 
 // NATSPublisher writes entitlements to a key-value bucket keyed tenant.account and publishes notices and call
@@ -72,5 +72,5 @@ func (p *NATSPublisher) Command(_ context.Context, callID, cmd, reason string) e
 	if err != nil {
 		return err
 	}
-	return p.Conn.Publish(callCommandPrefix+callID+callCommandSuffix, b)
+	return p.Conn.Publish(callCommandPrefix+callID, b)
 }

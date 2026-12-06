@@ -146,6 +146,17 @@ func TestUnratedUsageFails(t *testing.T) {
 	}
 }
 
+func TestUsageTheCardDoesNotPriceMovesNoMoney(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375, unpriced: map[string]bool{"card-7/gpt-4o-mini|text_in": true}}
+	charges, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	if err != nil {
+		t.Fatalf("apply error = %v, want the line taken with no charge", err)
+	}
+	if len(charges) != 0 {
+		t.Fatalf("charges = %+v, want none", charges)
+	}
+}
+
 func TestCreditIsAppliedOncePerID(t *testing.T) {
 	eng := &fakeEngine{}
 	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectCredit, "credit_topup.json")); err != nil {

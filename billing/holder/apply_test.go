@@ -596,3 +596,22 @@ func TestProviderCostGoesOnTheWholesaleCharge(t *testing.T) {
 		t.Fatalf("wholesale charge %+v, want provider cost 0.000186000", charges[1])
 	}
 }
+
+// A line of an account the engine does not have is refused, not retried: retrying holds up every later message.
+func TestALineOfAnUnknownAccountIsRefused(t *testing.T) {
+	eng := &noAccountEngine{fakeEngine{cost: 0.1}}
+	_, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	if !errors.Is(err, errRefused) {
+		t.Fatalf("apply = %v, want refused", err)
+	}
+}
+
+// noAccountEngine has no account for any charge.
+type noAccountEngine struct{ fakeEngine }
+
+func (e *noAccountEngine) Call(ctx context.Context, method string, args, reply any) error {
+	if method == utils.CDRsV2ProcessEvent {
+		return utils.ErrAccountNotFound
+	}
+	return e.fakeEngine.Call(ctx, method, args, reply)
+}

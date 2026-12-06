@@ -46,6 +46,12 @@ var errRating = errors.New("usage line not rated")
 // errNoPrice is a line whose card has no row for its model and dimension.
 var errNoPrice = fmt.Errorf("%w: no price on the card", errRating)
 
+// noAccount tells whether the engine's answer says the line's account does not exist: no account message created it.
+// Retrying cannot help and would hold up every message behind the line, so the line is refused and kept.
+func noAccount(v any) bool {
+	return strings.Contains(fmt.Sprint(v), utils.ErrAccountNotFound.Error())
+}
+
 // noPrice tells whether the engine's answer says the card has no rating plan for the line.
 func noPrice(v any) bool {
 	return strings.Contains(fmt.Sprint(v), utils.ErrRatingPlanNotFound.Error())
@@ -391,6 +397,9 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, s
 	}
 	var out []*utils.EventWithFlags
 	if err := eng.Call(ctx, utils.CDRsV2ProcessEvent, args, &out); err != nil {
+		if noAccount(err) {
+			return contract.Charge{}, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
+		}
 		if noPrice(err) {
 			return contract.Charge{}, fmt.Errorf("%w: %s: %v", errNoPrice, key, err)
 		}
@@ -404,6 +413,10 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, s
 	for _, ev := range out {
 		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
 		if err != nil || cost < 0 {
+			if noAccount(ev.Event[utils.ExtraInfo]) {
+				return contract.Charge{}, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account,
+					ev.Event[utils.ExtraInfo])
+			}
 			if noPrice(ev.Event[utils.ExtraInfo]) {
 				return contract.Charge{}, fmt.Errorf("%w: %s: %v", errNoPrice, key, ev.Event[utils.ExtraInfo])
 			}
@@ -413,7 +426,9 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, s
 		if billed {
 			d, err := debitsOf(ev.Event[utils.CostDetails])
 			if err != nil {
-				return contract.Charge{}, fmt.Errorf("%w: %s: debits: %v", errRating, key, err)
+				// a balance that is no credit (the engine's *default, made when an account had none) cannot be
+				// told: asking again reads the same, so the line is refused and kept for an operator
+				return contract.Charge{}, fmt.Errorf("%w: %s: debits: %v", errRefused, key, err)
 			}
 			debits = append(debits, d...)
 		}

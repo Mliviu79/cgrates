@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"math"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,8 +110,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	want := 50 - 1250*0.30/1e6 - 0.0272
 
 	positions := &RedisPositions{Client: rc, Prefix: "billing_holder_" + run + ":"}
-	runHolder := func(name string) {
-		t.Helper()
+	newHolder := func(name string, log io.Writer) *Holder {
 		parents := &RedisParents{Client: rc, Prefix: positions.Prefix}
 		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: parents,
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
@@ -117,26 +118,40 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
 			TickEvery: 100 * time.Millisecond, Conn: nc,
 			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
-			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
+			Log:   slog.New(slog.NewTextHandler(log, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 100 * time.Millisecond}
-		runCtx, cancel := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- h.Run(runCtx) }()
+		return h
+	}
+	waitApplied := func(name string, upTo uint64, done <-chan error) {
+		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			applied, err := positions.Applied(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if applied == last {
-				break
+			if applied == upTo {
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("%s stopped at %d of %d: %v", name, applied, upTo, err)
+			default:
 			}
 			if time.Now().After(deadline) {
-				cancel()
-				t.Fatalf("%s applied up to %d of %d: %v", name, applied, last, <-done)
+				t.Fatalf("%s applied up to %d of %d", name, applied, upTo)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	}
+	runHolder := func(name string) {
+		t.Helper()
+		h := newHolder(name, io.Discard)
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- h.Run(runCtx) }()
+		defer cancel()
+		waitApplied(name, last, done)
 		// the active holder answers grants
 		req, err := json.Marshal(contract.GrantRequest{V: 1, CallID: "grant-" + name + run, Tenant: "r-acme",
 			Account: account, OrgID: "o", CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
@@ -195,4 +210,51 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	if got := balanceOf(t, eng, account); math.Abs(got-want) > 1e-9 {
 		t.Fatalf("balance after the replay %v, want %v", got, want)
 	}
+
+	// Redis lost its last writes while the holder runs: the holder must not carry on from where it was, it reads the
+	// stream again from the position Redis kept, so what Redis lost is applied again.
+	var logged syncBuffer
+	h := newHolder("third", &logged)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(runCtx) }()
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logged.String(), "applying stream"); {
+		if time.Now().After(deadline) {
+			t.Fatalf("the third holder did not start:\n%s", logged.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := rc.Do(ctx, rc.B().Set().Key(positions.Prefix+"position").Value(strconv.FormatUint(last-1, 10)).
+		Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	late := publish(contract.SubjectUsage, "usage_seconds.json", func(m map[string]any) {
+		m["line_id"] = run + "/late/" + m["line_id"].(string)
+	})
+	waitApplied("third", late, done)
+	if !strings.Contains(logged.String(), "applied position moved back") {
+		t.Fatalf("the holder did not read the stream again after the position moved back:\n%s", logged.String())
+	}
+	if got, want := balanceOf(t, eng, account), want-0.0272; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("balance after the late line %v, want %v", got, want)
+	}
+}
+
+// syncBuffer is a log the holder's goroutines write while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

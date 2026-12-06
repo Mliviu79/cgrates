@@ -22,12 +22,18 @@ type fakePositions struct {
 
 func (p *fakePositions) Applied(context.Context) (uint64, error) { return p.applied, nil }
 
-func (p *fakePositions) Advance(_ context.Context, seq uint64) error {
+func (p *fakePositions) Advance(_ context.Context, prev, seq uint64) error {
+	if p.applied != prev {
+		return ErrPositionMoved
+	}
 	p.applied = seq
 	return nil
 }
 
-func (p *fakePositions) Refuse(_ context.Context, r Refused) error {
+func (p *fakePositions) Refuse(_ context.Context, prev uint64, r Refused) error {
+	if p.applied != prev {
+		return ErrPositionMoved
+	}
 	p.refused = append(p.refused, r)
 	p.applied = r.Seq
 	return nil
@@ -68,7 +74,7 @@ func readFixture(t *testing.T, name string) []byte {
 func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
 	eng := &flakyEngine{fakeEngine: fakeEngine{cost: 0.1}, failures: 2}
 	pos := &fakePositions{applied: 6}
-	if err := newTestHolder(eng, pos).handle(t.Context(), 7, contract.SubjectUsage,
+	if err := newTestHolder(eng, pos).handle(t.Context(), 6, 7, contract.SubjectUsage,
 		readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +92,7 @@ func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
 func TestHandleRefusesAnInvalidMessageAndMovesOn(t *testing.T) {
 	eng := &fakeEngine{}
 	pos := &fakePositions{}
-	if err := newTestHolder(eng, pos).handle(t.Context(), 3, contract.SubjectUsage,
+	if err := newTestHolder(eng, pos).handle(t.Context(), 0, 3, contract.SubjectUsage,
 		readFixture(t, "refused/usage_unknown_key_owner.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +106,7 @@ func TestHandleWaitsOnANewerContractVersion(t *testing.T) {
 	pos := &fakePositions{applied: 2}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	err := newTestHolder(eng, pos).handle(ctx, 3, contract.SubjectTopUp,
+	err := newTestHolder(eng, pos).handle(ctx, 2, 3, contract.SubjectTopUp,
 		readFixture(t, "refused/topup_unknown_version.json"))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("handle error = %v, want the deadline", err)
@@ -117,10 +123,22 @@ func TestHandleRefusesWhatTheStateRefuses(t *testing.T) {
 	h := newTestHolder(eng, pos)
 	h.Parents.(fakeParents)[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
 		contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
-	if err := h.handle(t.Context(), 4, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
+	if err := h.handle(t.Context(), 0, 4, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
 	if len(pos.refused) != 1 || pos.applied != 4 {
 		t.Fatalf("refused %+v, applied %d; want one refused at 4", pos.refused, pos.applied)
+	}
+}
+
+func TestHandleStopsWhenThePositionMovedBack(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1}
+	pos := &fakePositions{applied: 3} // Redis lost the writes of 4 and 5
+	err := newTestHolder(eng, pos).handle(t.Context(), 5, 6, contract.SubjectUsage, readFixture(t, "usage.json"))
+	if !errors.Is(err, ErrPositionMoved) {
+		t.Fatalf("handle error = %v, want ErrPositionMoved", err)
+	}
+	if pos.applied != 3 {
+		t.Fatalf("applied %d, want the recovered 3 kept", pos.applied)
 	}
 }

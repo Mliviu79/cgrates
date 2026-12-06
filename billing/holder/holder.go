@@ -76,7 +76,18 @@ func (h *Holder) Run(ctx context.Context) error {
 		defer close(ticked)
 		h.tick(runCtx)
 	}()
-	err = h.consume(runCtx)
+	for {
+		err = h.consume(runCtx)
+		if !errors.Is(err, ErrPositionMoved) {
+			break
+		}
+		// Redis came back from a crash without its last writes: the money it lost is charged again from the stream,
+		// and the credit states are read again from what it kept.
+		h.Log.Warn("applied position moved back, reading the stream again", "error", err)
+		if err = h.Credit.Load(runCtx); err != nil {
+			break
+		}
+	}
 	cancel(nil)
 	<-kept
 	<-ticked
@@ -132,19 +143,22 @@ func (h *Holder) consume(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read message metadata: %w", err)
 		}
-		if err := h.handle(ctx, meta.Sequence.Stream, msg.Subject(), msg.Data()); err != nil {
+		seq := meta.Sequence.Stream
+		if err := h.handle(ctx, applied, seq, msg.Subject(), msg.Data()); err != nil {
 			return err
 		}
+		applied = seq
 	}
 }
 
-// handle applies one message, retrying until it is applied or refused; only ctx ending stops it.
-func (h *Holder) handle(ctx context.Context, seq uint64, subject string, data []byte) error {
+// handle applies one message, retrying until it is applied or refused, and records seq as applied if the stored
+// position is still prev. Only ctx ending or the stored position moving (ErrPositionMoved) stops it.
+func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
 	log := h.Log.With("seq", seq, "subject", subject)
 	refuse := func(reason error) error {
 		log.Error("message refused", "error", reason)
 		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
-			return h.Positions.Refuse(ctx, Refused{Seq: seq, Subject: subject, Data: string(data),
+			return h.Positions.Refuse(ctx, prev, Refused{Seq: seq, Subject: subject, Data: string(data),
 				Reason: reason.Error(), At: time.Now().UTC()})
 		})
 	}
@@ -178,7 +192,7 @@ func (h *Holder) handle(ctx context.Context, seq uint64, subject string, data []
 		return refuse(refused)
 	}
 	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
-		return h.Positions.Advance(ctx, seq)
+		return h.Positions.Advance(ctx, prev, seq)
 	})
 }
 
@@ -286,6 +300,9 @@ func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do fu
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, ErrPositionMoved) { // retrying cannot help: the stream is read again from the stored position
+			return err
 		}
 		log.Error(what+" failed, retrying", "error", err, "in", wait)
 		select {

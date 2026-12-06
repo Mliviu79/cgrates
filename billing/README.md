@@ -15,7 +15,10 @@ replay or a short overlap of two holders charges nothing twice.
 
 After each message the holder stores the stream sequence it applied in the engine's Redis (`<prefix>position`).
 Redis recovers its append-only file as a prefix of its writes, so with `appendfsync everysec` a crash loses the
-last money writes and the position together, and the holder applies those messages again. Messages that break the
+last money writes and the position together, and the holder applies those messages again. Redis can lose them
+while the holder keeps running (Redis restarts, the holder does not), so the holder moves the position only from the
+value it last wrote; when the stored position is older, it reloads the credit states and reads the stream again from
+the stored position. Messages that break the
 contract are kept in `<prefix>refused` and skipped; a message of a newer contract version waits for an upgraded
 holder.
 

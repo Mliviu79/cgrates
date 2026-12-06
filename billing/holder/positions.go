@@ -21,11 +21,16 @@ import (
 type Positions interface {
 	// Applied returns the last applied sequence, 0 when none.
 	Applied(ctx context.Context) (uint64, error)
-	// Advance records seq as applied.
-	Advance(ctx context.Context, seq uint64) error
-	// Refuse keeps a message that breaks the contract and records seq as applied, in one write.
-	Refuse(ctx context.Context, r Refused) error
+	// Advance records seq as applied if the stored position is still prev; otherwise it returns ErrPositionMoved.
+	Advance(ctx context.Context, prev, seq uint64) error
+	// Refuse keeps a message that breaks the contract and records its sequence as applied, in one write, under the
+	// same condition as Advance.
+	Refuse(ctx context.Context, prev uint64, r Refused) error
 }
+
+// ErrPositionMoved is a stored position that is not the one the holder last wrote: Redis lost writes in a crash and
+// came back with an older one. The holder reads the stream again from the stored position.
+var ErrPositionMoved = errors.New("applied position moved")
 
 // Refused is a message the holder could not apply because it breaks the contract.
 type Refused struct {
@@ -56,24 +61,39 @@ func (p *RedisPositions) Applied(ctx context.Context) (uint64, error) {
 	return strconv.ParseUint(s, 10, 64)
 }
 
+// advanceScript sets the position to ARGV[2] only if it is ARGV[1] (a missing position is "0"), and with a third
+// argument also appends it to the refused list, in one step.
+var advanceScript = rueidis.NewLuaScript(`
+local cur = redis.call('GET', KEYS[1]) or '0'
+if cur ~= ARGV[1] then return redis.error_reply('POSITION_MOVED ' .. cur) end
+if ARGV[3] then redis.call('RPUSH', KEYS[2], ARGV[3]) end
+redis.call('SET', KEYS[1], ARGV[2])
+return 'OK'`)
+
+func (p *RedisPositions) advance(ctx context.Context, prev, seq uint64, refused string) error {
+	args := []string{strconv.FormatUint(prev, 10), strconv.FormatUint(seq, 10)}
+	if refused != "" {
+		args = append(args, refused)
+	}
+	err := advanceScript.Exec(ctx, p.Client, []string{p.position(), p.Prefix + "refused"}, args).Error()
+	if err != nil && strings.HasPrefix(err.Error(), "POSITION_MOVED") {
+		return fmt.Errorf("%w: %v, want %d", ErrPositionMoved, err, prev)
+	}
+	return err
+}
+
 // Advance implements Positions.
-func (p *RedisPositions) Advance(ctx context.Context, seq uint64) error {
-	return p.Client.Do(ctx, p.Client.B().Set().Key(p.position()).Value(strconv.FormatUint(seq, 10)).Build()).Error()
+func (p *RedisPositions) Advance(ctx context.Context, prev, seq uint64) error {
+	return p.advance(ctx, prev, seq, "")
 }
 
 // Refuse implements Positions.
-func (p *RedisPositions) Refuse(ctx context.Context, r Refused) error {
+func (p *RedisPositions) Refuse(ctx context.Context, prev uint64, r Refused) error {
 	entry, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	b := p.Client.B()
-	return doAll(ctx, p.Client, rueidis.Commands{
-		b.Multi().Build(),
-		b.Rpush().Key(p.Prefix + "refused").Element(string(entry)).Build(),
-		b.Set().Key(p.position()).Value(strconv.FormatUint(r.Seq, 10)).Build(),
-		b.Exec().Build(),
-	})
+	return p.advance(ctx, prev, r.Seq, string(entry))
 }
 
 // Parents keeps which account is charged a second time for another's usage. It lives beside the positions, in the

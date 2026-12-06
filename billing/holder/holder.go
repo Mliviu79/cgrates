@@ -211,7 +211,7 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 			return err
 		}
 		return h.Credit.OnMoney(ctx, *parent)
-	case *contract.TopUp:
+	case *contract.Credit:
 		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
 	case *contract.Account:
 		return h.Credit.OnAccount(ctx, m)

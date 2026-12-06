@@ -134,8 +134,8 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 			"billing_method": "usage"}); err != nil {
 			return err
 		}
-		if err := send("billing.in.topup", map[string]any{"v": 1, "topup_id": "tu-" + acc, "tenant": tenant, "account": acc,
-			"amount": topUp, "currency": "EUR", "reason": "manual"}); err != nil {
+		if err := send("billing.in.credit", map[string]any{"v": 1, "credit_id": "tu-" + acc, "tenant": tenant, "account": acc,
+			"amount": topUp, "currency": "EUR", "source": "topup"}); err != nil {
 			return err
 		}
 		bal[acc] = rat(topUp)

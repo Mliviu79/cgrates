@@ -83,6 +83,19 @@ func TestBalanceSortWeight3(t *testing.T) {
 	}
 }
 
+// Equal precision and weight go by ID, whatever order they were stored in.
+func TestBalanceSortEqualWeightByID(t *testing.T) {
+	for _, bs := range []Balances{
+		{{ID: "credit_b", Weight: 5}, {ID: "credit_a", Weight: 5}, {ID: "main"}},
+		{{ID: "main"}, {ID: "credit_a", Weight: 5}, {ID: "credit_b", Weight: 5}},
+	} {
+		bs.Sort()
+		if bs[0].ID != "credit_a" || bs[1].ID != "credit_b" || bs[2].ID != "main" {
+			t.Errorf("order %s %s %s", bs[0].ID, bs[1].ID, bs[2].ID)
+		}
+	}
+}
+
 func TestBalanceSortWeightLess(t *testing.T) {
 	mb1 := &Balance{Weight: 1, precision: 1}
 	mb2 := &Balance{Weight: 2, precision: 1}

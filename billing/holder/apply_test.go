@@ -140,9 +140,9 @@ func TestUnratedUsageFails(t *testing.T) {
 	}
 }
 
-func TestTopUpIsAppliedOncePerID(t *testing.T) {
+func TestCreditIsAppliedOncePerID(t *testing.T) {
 	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectCredit, "credit_topup.json")); err != nil {
 		t.Fatal(err)
 	}
 	got := eng.calls[0]
@@ -452,23 +452,42 @@ func st(p Parents) state {
 	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines()}
 }
 
-// Free credit gets a balance of its own, weighted above the main balance and ending at its expiry; money goes to
-// the main balance.
-func TestCreditTopUpIsItsOwnBalanceSpentFirst(t *testing.T) {
+// A credit other than a top-up gets a balance of its own, ending at its expiry; a top-up goes to the main balance,
+// weight 0, spent last.
+func TestCreditIsItsOwnBalanceAndTopUpsGoToMain(t *testing.T) {
 	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectTopUp, "topup_credit.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"credit_plan.json", "credit_topup.json"} {
+		if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectCredit, f)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	credit, money := eng.calls[0].args.(*v1.AttrTopUpOnce), eng.calls[1].args.(*v1.AttrTopUpOnce)
 	if credit.BalanceID != "credit_plan-sub-9.3" || credit.Weight <= 0 || credit.Value != 5 ||
 		!credit.ExpiryTime.Equal(time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("credit top-up %+v", credit)
+		t.Fatalf("plan credit %+v", credit)
 	}
 	if money.BalanceID != mainBalance || money.Weight != 0 || !money.ExpiryTime.IsZero() {
-		t.Fatalf("money top-up %+v", money)
+		t.Fatalf("top-up %+v", money)
+	}
+}
+
+// Spend order: plan credit first (sooner expiry first), then other credit by soonest expiry, then credit without
+// expiry; top-ups (weight 0) last.
+func TestSpendWeightOrdersTheCredits(t *testing.T) {
+	at := func(d int) *time.Time { x := time.Date(2027, 1, d, 0, 0, 0, 0, time.UTC); return &x }
+	order := []float64{
+		spendWeight(contract.SourcePlan, at(5)),
+		spendWeight(contract.SourcePlan, at(6)),
+		spendWeight(contract.SourcePlan, nil),
+		spendWeight(contract.SourcePromotional, at(2)),
+		spendWeight(contract.SourceGoodwill, at(3)),
+		spendWeight(contract.SourceStaff, nil),
+		0,
+	}
+	for i := 1; i < len(order); i++ {
+		if !(order[i-1] > order[i]) {
+			t.Errorf("weight %d (%v) is not above weight %d (%v)", i-1, order[i-1], i, order[i])
+		}
 	}
 }
 

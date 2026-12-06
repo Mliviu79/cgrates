@@ -68,8 +68,8 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 	switch m := msg.(type) {
 	case *contract.Usage:
 		return applyUsage(ctx, eng, st, m)
-	case *contract.TopUp:
-		return nil, applyTopUp(ctx, eng, m)
+	case *contract.Credit:
+		return nil, applyCredit(ctx, eng, m)
 	case *contract.Account:
 		return nil, applyAccount(ctx, eng, st.Parents, m)
 	case *contract.Prices:
@@ -363,17 +363,18 @@ func costCardOf(planID string) (string, bool) {
 	return rest[:i], true
 }
 
-// applyTopUp adds money to the main balance, or free credit to a balance of its own (creditPrefix + top-up id)
-// weighted above the main balance, so the engine spends it first, until its expiry.
-func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {
+// applyCredit adds a credit once per id. Top-ups go to the main balance, which never expires and is spent last;
+// every other credit is a balance of its own (creditPrefix + credit id), ending at its expiry, weighted by
+// spendWeight so the engine debits in the set order.
+func applyCredit(ctx context.Context, eng Engine, m *contract.Credit) error {
 	value, err := strconv.ParseFloat(string(m.Amount), 64)
 	if err != nil {
 		return fmt.Errorf("amount: %w", err)
 	}
 	attr := &v1.AttrTopUpOnce{Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value,
-		Key: m.TopUpID}
-	if m.Kind == contract.TopUpCredit {
-		attr.BalanceID, attr.Weight = creditPrefix+m.TopUpID, creditWeight
+		Key: m.CreditID}
+	if m.Source != contract.SourceTopUp {
+		attr.BalanceID, attr.Weight = creditPrefix+m.CreditID, spendWeight(m.Source, m.ExpiresAt)
 		if m.ExpiresAt != nil {
 			attr.ExpiryTime = *m.ExpiresAt
 		}
@@ -382,11 +383,29 @@ func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {
 	return eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &reply)
 }
 
-// creditPrefix starts the id of a free-credit balance; creditWeight puts it before the main balance (weight 0).
+// creditPrefix starts the id of a balance holding one credit other than a top-up.
+const creditPrefix = "credit_"
+
+// Spend order, as engine weights (the higher is debited first; the main balance of top-ups has weight 0): plan
+// credit first, then credit by soonest expiry, then credit without expiry. Within a tier the sooner expiry weighs
+// more; a credit without expiry counts as expiring at noExpiry. Unix seconds stay far below the tier gap, and the
+// engine breaks equal weights by balance id, so the order is total.
 const (
-	creditPrefix = "credit_"
-	creditWeight = 10
+	planTier   = 4e12
+	creditTier = 2e12
+	noExpiry   = 1e11 // year 5138
 )
+
+func spendWeight(source string, expires *time.Time) float64 {
+	tier, at := float64(creditTier), float64(noExpiry)
+	if source == contract.SourcePlan {
+		tier = planTier
+	}
+	if expires != nil {
+		at = float64(expires.Unix())
+	}
+	return tier - at
+}
 
 // applyAccount creates the account and records its parent, refusing a second level: a parent has no parent and an
 // account with children takes none.

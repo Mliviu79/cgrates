@@ -6,7 +6,7 @@ replay or a short overlap of two holders charges nothing twice.
 
 ## Engine requirements
 
-- DataDB on Redis (or MongoDB) with money records: usage and top-ups are written with their key in one step.
+- DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.
 - `general.rounding_decimals` at least 9: the engine rounds each counted unit's cost. The holder checks it at start.
 - CDRs are not stored by the holder's calls; the money records answer repeats.
 - `billing/engine/cgrates.json` is a minimal engine config for tests.
@@ -52,14 +52,19 @@ has no provider cost. The cost goes as `provider_cost` on the charge to the acco
 charge, or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
 What was charged less the provider cost is the call's profit or loss.
 
-## Free credit and concurrency
+## Credits and concurrency
 
-A plan gives money, never minutes: a top-up of `kind` credit (for example 5 EUR each plan period, expiring at the
-period's end) goes to its own monetary balance `credit_<topup_id>`, weighted above the main balance, so the engine
-spends it before the account's money and stops spending it after `expires_at` (judged at each line's time; the
-engine drops an expired balance when it next writes the account). Money top-ups (kind money, the default) go to the
-main balance. Credit states count only balances that have not expired. An account's `concurrency` (its plan's lines
-plus extra lines) goes to the runtime with the entitlement.
+An account's credits arrive one by one on `billing.in.credit`, each `{credit_id, amount, expires_at, source}`.
+Source is plan, topup, promotional, staff, goodwill, refund or free; a top-up never expires, every other source may.
+Top-ups go to the main balance. Every other credit is a monetary balance of its own, `credit_<credit_id>`, that
+stops being spent after `expires_at` (judged at each line's time; the engine drops an expired balance when it next
+writes the account). No credit goes below zero.
+
+Usage is debited in a fixed order, set by the balances' weights: the plan's credit first, then credit by soonest
+expiry, then credit without expiry, and the top-ups last. Equal weights go by balance id, so the order never
+depends on how the balances were stored. The engine never splits one increment across two credits: a remainder
+smaller than one increment stays on its credit. Credit states count only balances that have not expired. An
+account's `concurrency` (its plan's lines plus extra lines) goes to the runtime with the entitlement.
 
 ## Credit states
 

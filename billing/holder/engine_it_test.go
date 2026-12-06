@@ -38,8 +38,8 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				switch v := m.(type) {
 				case *contract.Usage:
 					v.Account, v.LineID, v.CallID = account, run+"/"+v.LineID, run+"/"+v.CallID
-				case *contract.TopUp:
-					v.Account, v.TopUpID = account, run+"/"+v.TopUpID
+				case *contract.Credit:
+					v.Account, v.CreditID = account, run+"/"+v.CreditID
 				case *contract.Account:
 					v.Account = account
 				}
@@ -51,8 +51,8 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 			}{
 				{contract.SubjectPrices, "prices.json", 0},
 				{contract.SubjectAccount, "account.json", 0},
-				{contract.SubjectTopUp, "topup.json", 50},
-				{contract.SubjectTopUp, "topup.json", 50}, // repeated: applied once
+				{contract.SubjectCredit, "credit_topup.json", 50},
+				{contract.SubjectCredit, "credit_topup.json", 50}, // repeated: applied once
 				// the account bills per minute: usage lines are priced, not taken
 				{contract.SubjectUsage, "usage.json", 50},
 				{contract.SubjectUsage, "usage_tenant_key.json", 50},
@@ -139,9 +139,9 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 	state := st(parents)
 	usage := decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json").(*contract.Usage)
 	usage.Account, usage.LineID = customer, run+"/"+usage.LineID
-	topUp := func(tenant, acc string) *contract.TopUp {
-		return &contract.TopUp{V: 1, TopUpID: run + tenant, Tenant: tenant, Account: acc, Amount: "10",
-			Currency: "EUR", Reason: "manual"}
+	topUp := func(tenant, acc string) *contract.Credit {
+		return &contract.Credit{V: 1, CreditID: run + tenant, Tenant: tenant, Account: acc, Amount: "10",
+			Currency: "EUR", Source: contract.SourceTopUp}
 	}
 	for i, msg := range []any{
 		card("r-acme", "acme-card-3", "0.50"), card("platform", "wholesale-acme-2", "0.20"),
@@ -191,11 +191,11 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	defer eng.Close()
 	run := "credit" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	account := "acc-" + run
-	topUp := func(id, amount string, expires *time.Time) *contract.TopUp {
-		m := &contract.TopUp{V: 1, TopUpID: run + id, Tenant: "r-acme", Account: account, Amount: contract.Decimal(amount),
-			Currency: "EUR", Reason: "plan", ExpiresAt: expires}
+	topUp := func(id, amount string, expires *time.Time) *contract.Credit {
+		m := &contract.Credit{V: 1, CreditID: run + id, Tenant: "r-acme", Account: account, Amount: contract.Decimal(amount),
+			Currency: "EUR", Source: contract.SourceTopUp, ExpiresAt: expires}
 		if expires != nil {
-			m.Kind = contract.TopUpCredit
+			m.Source = contract.SourcePlan
 		}
 		return m
 	}
@@ -223,6 +223,60 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	}
 	// the engine drops the expired credit when it writes the account
 	want := map[string]float64{mainBalance: 10 - (0.0272 - 0.02), creditPrefix + run + "plan": 0}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		if w, ok := want[b.ID]; !ok || math.Abs(b.Value-w) > 1e-7 {
+			t.Errorf("balance %s = %v, want %v", b.ID, b.Value, w)
+		}
+		delete(want, b.ID)
+	}
+	if len(want) != 0 {
+		t.Errorf("balances missing: %v", want)
+	}
+}
+
+// TestEngineDebitsCreditsInSpendOrder needs the engine of TestEngineAppliesTheFixtures: a line costing 0.0272 is
+// debited from the plan credit, then the soonest expiring credit, then credit without expiry, and the rest from the
+// top-ups, whatever order the credits arrived in. Amounts are whole increments (0.0004 a second): the engine never
+// splits one increment across two credits, so a remainder below one increment stays on its credit.
+func TestEngineDebitsCreditsInSpendOrder(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := "order" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	account := "acc-" + run
+	in := func(h time.Duration) *time.Time { x := time.Now().Add(h).Truncate(time.Second); return &x }
+	credit := func(id, source, amount string, expires *time.Time) *contract.Credit {
+		return &contract.Credit{V: 1, CreditID: run + id, Tenant: "r-acme", Account: account,
+			Amount: contract.Decimal(amount), Currency: "EUR", Source: source, ExpiresAt: expires}
+	}
+	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage) // 68 s at 0.024 per 60 s
+	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now()
+	state := st(newFakeParents())
+	for i, m := range []any{
+		decodeFixture(t, contract.SubjectPrices, "prices.json"),
+		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		credit("topup", contract.SourceTopUp, "10", nil),
+		credit("goodwill", contract.SourceGoodwill, "0.01", nil),
+		credit("later", contract.SourceStaff, "1", in(5*time.Hour)),
+		credit("promo", contract.SourcePromotional, "0.012", in(2*time.Hour)),
+		credit("plan", contract.SourcePlan, "0.004", in(3*time.Hour)),
+		usage,
+	} {
+		if _, err := applyAsHolder(t, eng, state, m); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	var acc engine.Account
+	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
+		&utils.AttrGetAccount{Tenant: "r-acme", Account: account}, &acc); err != nil {
+		t.Fatal(err)
+	}
+	// plan 0.004, promo 0.012, then "later" (expiring) pays the remaining 0.0112; goodwill and top-ups are untouched
+	want := map[string]float64{creditPrefix + run + "plan": 0, creditPrefix + run + "promo": 0,
+		creditPrefix + run + "later": 1 - 0.0112, creditPrefix + run + "goodwill": 0.01, mainBalance: 10}
 	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
 		if w, ok := want[b.ID]; !ok || math.Abs(b.Value-w) > 1e-7 {
 			t.Errorf("balance %s = %v, want %v", b.ID, b.Value, w)

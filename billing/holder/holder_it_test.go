@@ -101,8 +101,8 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	}
 	publish(contract.SubjectPrices, "prices.json", nil)
 	publish(contract.SubjectAccount, "account_billing_method.json", nil) // per usage: the usage lines take money
-	publish(contract.SubjectTopUp, "topup.json", key("topup_id"))
-	publish(contract.SubjectTopUp, "topup.json", key("topup_id"))
+	publish(contract.SubjectCredit, "credit_topup.json", key("credit_id"))
+	publish(contract.SubjectCredit, "credit_topup.json", key("credit_id"))
 	publish(contract.SubjectUsage, "refused/usage_unknown_key_owner.json", nil)
 	publish(contract.SubjectUsage, "usage.json", key("line_id"))
 	publish(contract.SubjectUsage, "usage.json", key("line_id"))

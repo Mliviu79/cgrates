@@ -331,10 +331,15 @@ func (bc Balances) Swap(i, j int) {
 	bc[i], bc[j] = bc[j], bc[i]
 }
 
-// we need the better ones at the beginning
+// we need the better ones at the beginning; equal ones go by ID, so the order never depends on how they were stored
 func (bc Balances) Less(j, i int) bool {
-	return bc[i].precision < bc[j].precision ||
-		(bc[i].precision == bc[j].precision && bc[i].Weight < bc[j].Weight)
+	if bc[i].precision != bc[j].precision {
+		return bc[i].precision < bc[j].precision
+	}
+	if bc[i].Weight != bc[j].Weight {
+		return bc[i].Weight < bc[j].Weight
+	}
+	return bc[j].ID < bc[i].ID
 }
 
 func (bc Balances) Sort() {

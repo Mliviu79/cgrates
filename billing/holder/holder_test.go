@@ -106,8 +106,8 @@ func TestHandleWaitsOnANewerContractVersion(t *testing.T) {
 	pos := &fakePositions{applied: 2}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	err := newTestHolder(eng, pos).handle(ctx, 2, 3, contract.SubjectTopUp,
-		readFixture(t, "refused/topup_unknown_version.json"))
+	err := newTestHolder(eng, pos).handle(ctx, 2, 3, contract.SubjectCredit,
+		readFixture(t, "refused/credit_unknown_version.json"))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("handle error = %v, want the deadline", err)
 	}

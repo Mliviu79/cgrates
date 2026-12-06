@@ -20,7 +20,7 @@ const (
 	SubjectCallAnswered = "billing.in.call.answered"
 	SubjectCallEnded    = "billing.in.call.ended"
 	SubjectUsage        = "billing.in.usage"
-	SubjectTopUp        = "billing.in.topup"
+	SubjectCredit       = "billing.in.credit"
 	SubjectAccount      = "billing.in.account"
 	SubjectPrices       = "billing.in.prices"
 )
@@ -131,25 +131,29 @@ const (
 // DimensionCallSeconds is the dimension of a call's duration line, sent once per call.
 const DimensionCallSeconds = "call_seconds"
 
-// TopUp adds money to an account; the key is TopUpID. Kind money (the default) adds to the account's balance; kind
-// credit is free credit (a plan's, a promotion's): its own balance, spent before the account's money, and no longer
-// spent after ExpiresAt when set.
-type TopUp struct {
+// Credit adds an entry to an account's credits once per CreditID. Source says where it came from: a top-up never
+// expires; every other source may end at ExpiresAt. No credit ever goes below zero. Usage is debited from the credits
+// in order: plan credit first, then the soonest expiring, then credits without expiry, top-ups last.
+type Credit struct {
 	V         int        `json:"v"`
-	TopUpID   string     `json:"topup_id"`
+	CreditID  string     `json:"credit_id"`
 	Tenant    string     `json:"tenant"`
 	Account   string     `json:"account"`
 	Amount    Decimal    `json:"amount"`
 	Currency  string     `json:"currency"`
-	Reason    string     `json:"reason"`
-	Kind      string     `json:"kind,omitempty"`
+	Source    string     `json:"source"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
-// Top-up kinds.
+// Credit sources.
 const (
-	TopUpMoney  = "money"
-	TopUpCredit = "credit"
+	SourcePlan        = "plan"
+	SourceTopUp       = "topup"
+	SourcePromotional = "promotional"
+	SourceStaff       = "staff"
+	SourceGoodwill    = "goodwill"
+	SourceRefund      = "refund"
+	SourceFree        = "free"
 )
 
 // Account is the current state of a billing account.
@@ -229,8 +233,8 @@ func Decode(subject string, data []byte) (any, error) {
 		msg = new(CallEnded)
 	case SubjectUsage:
 		msg = new(Usage)
-	case SubjectTopUp:
-		msg = new(TopUp)
+	case SubjectCredit:
+		msg = new(Credit)
 	case SubjectAccount:
 		msg = new(Account)
 	case SubjectPrices:
@@ -307,25 +311,25 @@ func (m *Usage) check() error {
 	return nil
 }
 
-func (m *TopUp) check() error {
+func (m *Credit) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
 	}
-	if err := missing(map[string]string{"topup_id": m.TopUpID, "tenant": m.Tenant, "account": m.Account,
-		"currency": m.Currency, "reason": m.Reason}); err != nil {
+	if err := missing(map[string]string{"credit_id": m.CreditID, "tenant": m.Tenant, "account": m.Account,
+		"currency": m.Currency, "source": m.Source}); err != nil {
 		return err
 	}
 	if !m.Amount.positive() {
 		return fmt.Errorf("amount %q is not a positive decimal", m.Amount)
 	}
-	switch m.Kind {
-	case "", TopUpMoney:
+	switch m.Source {
+	case SourceTopUp:
 		if m.ExpiresAt != nil {
-			return errors.New("expires_at is only for credit")
+			return errors.New("a top-up never expires")
 		}
-	case TopUpCredit:
+	case SourcePlan, SourcePromotional, SourceStaff, SourceGoodwill, SourceRefund, SourceFree:
 	default:
-		return fmt.Errorf("kind %q is not money or credit", m.Kind)
+		return fmt.Errorf("source %q is not plan, topup, promotional, staff, goodwill, refund or free", m.Source)
 	}
 	return nil
 }

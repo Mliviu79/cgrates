@@ -19,7 +19,7 @@ func subjectOf(t *testing.T, name string) string {
 		"call_answered": SubjectCallAnswered,
 		"call_ended":    SubjectCallEnded,
 		"usage":         SubjectUsage,
-		"topup":         SubjectTopUp,
+		"credit":        SubjectCredit,
 		"account":       SubjectAccount,
 		"prices":        SubjectPrices,
 	} {

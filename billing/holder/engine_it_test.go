@@ -37,7 +37,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				m := decodeFixture(t, subject, name)
 				switch v := m.(type) {
 				case *contract.Usage:
-					v.Account, v.LineID = account, run+"/"+v.LineID
+					v.Account, v.LineID, v.CallID = account, run+"/"+v.LineID, run+"/"+v.CallID
 				case *contract.TopUp:
 					v.Account, v.TopUpID = account, run+"/"+v.TopUpID
 				case *contract.Account:
@@ -52,20 +52,23 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectPrices, "prices.json", 0},
 				{contract.SubjectAccount, "account.json", 0},
 				{contract.SubjectTopUp, "topup.json", 50},
-				{contract.SubjectTopUp, "topup.json", 50},                                  // repeated: applied once
-				{contract.SubjectUsage, "usage.json", 50 - 1250*0.30/1e6},                  // 1250 tokens at 0.30 per 1M
-				{contract.SubjectUsage, "usage.json", 50 - 1250*0.30/1e6},                  // repeated: charged once
-				{contract.SubjectUsage, "usage_tenant_key.json", 50 - 1250*0.30/1e6},       // tenant's key: rated only
-				{contract.SubjectUsage, "usage_seconds.json", 50 - 1250*0.30/1e6 - 0.0272}, // 67.42 s billed as 68 s at 0.024 per 60 s
+				{contract.SubjectTopUp, "topup.json", 50}, // repeated: applied once
+				// the account bills per minute: usage lines are priced, not taken
+				{contract.SubjectUsage, "usage.json", 50},
+				{contract.SubjectUsage, "usage_tenant_key.json", 50},
+				{contract.SubjectUsage, "usage_seconds.json", 50}, // a carrier's seconds: no per-minute price on the card
 				{contract.SubjectPrices, "prices_cost.json", 0},
-				{contract.SubjectUsage, "usage_rated.json", 50 - 1250*0.30/1e6 - 0.0272}, // bill rate: priced, not taken
-				// call seconds of the base: 68 s at 0.05 per 60 s
-				{contract.SubjectUsage, "usage_base_seconds.json", 50 - 1250*0.30/1e6 - 0.0272 - 68*0.05/60},
-				// the same call's seconds at the LLM model's per-minute price: 68 s at 0.08 per 60 s
-				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 1250*0.30/1e6 - 0.0272 - 68*0.05/60 - 68*0.08/60},
+				{contract.SubjectUsage, "usage_rated.json", 50},
+				// the call's duration, 68 s, at the platform's 0.05 and the LLM's 0.08 per 60 s
+				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 68*0.05/60 - 68*0.08/60},
+				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 68*0.05/60 - 68*0.08/60}, // repeated
+				// per usage from now on: a later line of the call is taken at its usage price
+				{contract.SubjectAccount, "account_billing_method.json", 0},
+				{contract.SubjectUsage, "usage_tts.json", 50 - 68*0.05/60 - 68*0.08/60 - 312*0.15/1000},
 			}
+			state := st(newFakeParents())
 			for i, s := range steps {
-				charges, err := apply(t.Context(), eng, st(newFakeParents()), msg(s.subject, s.fixture))
+				charges, err := applyAsHolder(t, eng, state, msg(s.subject, s.fixture))
 				if err != nil {
 					t.Fatalf("step %d %s: %v", i, s.fixture, err)
 				}
@@ -131,8 +134,9 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 	}
 	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
 		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
-			CreditLimit: "0", Parent: parent}
+			CreditLimit: "0", Parent: parent, BillingMethod: contract.MethodUsage}
 	}
+	state := st(parents)
 	usage := decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json").(*contract.Usage)
 	usage.Account, usage.LineID = customer, run+"/"+usage.LineID
 	topUp := func(tenant, acc string) *contract.TopUp {
@@ -145,7 +149,7 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 		topUp("platform", reseller), topUp("r-acme", customer),
 		usage, usage, // repeated: each layer charged once
 	} {
-		if _, err := apply(t.Context(), eng, st(parents), msg); err != nil {
+		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
 			t.Fatalf("message %d: %v", i, err)
 		}
 	}
@@ -198,16 +202,17 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	soon, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
 	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage)  // 68 s at 0.024 per 60 s
 	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now() // credit is judged at the line's time
+	state := st(newFakeParents())
 	for i, m := range []any{
 		decodeFixture(t, contract.SubjectPrices, "prices.json"),
 		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
-			CreditLimit: "0"},
+			CreditLimit: "0", BillingMethod: contract.MethodUsage},
 		topUp("money", "10", nil),
 		topUp("old", "1", &past),
 		topUp("plan", "0.02", &soon),
 		usage,
 	} {
-		if _, err := apply(t.Context(), eng, st(newFakeParents()), m); err != nil {
+		if _, err := applyAsHolder(t, eng, state, m); err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
 	}
@@ -227,4 +232,14 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("balances missing: %v", want)
 	}
+}
+
+// applyAsHolder applies a message as the holder does: an account's settings reach the credit states too.
+func applyAsHolder(t *testing.T, eng Engine, s state, msg any) ([]contract.Charge, error) {
+	t.Helper()
+	if a, ok := msg.(*contract.Account); ok {
+		s.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: a.Tenant, Account: a.Account}] =
+			Settings{Status: a.Status, BillingMethod: a.BillingMethod}
+	}
+	return apply(t.Context(), eng, s, msg)
 }

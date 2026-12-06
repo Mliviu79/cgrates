@@ -326,7 +326,7 @@ func TestSuspendedAccountGetsNoGrant(t *testing.T) {
 	}
 }
 
-func TestEntitlementCarriesBillingMethodAndConcurrency(t *testing.T) {
+func TestEntitlementCarriesConcurrency(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
 	lines := 12
@@ -336,7 +336,7 @@ func TestEntitlementCarriesBillingMethodAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := f.out.last["platform.a"]
-	if e.Concurrency == nil || *e.Concurrency != 12 || e.BillingMethod != contract.MethodUsage {
+	if e.Concurrency == nil || *e.Concurrency != 12 {
 		t.Fatalf("entitlement %+v", e)
 	}
 }

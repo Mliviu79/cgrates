@@ -29,14 +29,19 @@ its card and to the parent at `wholesale_card_version`, each with its own key. P
 
 ## Billing methods and provider cost
 
-A call reports its duration once per priced item: a `call_seconds` line for the platform (role `base`) and one for
-each model it used (LLM, STT, TTS, realtime), each with the call's conversation seconds and priced at that model's
-per-minute price on the card (card rows are per model). It also reports each provider's own usage (tokens,
-characters, audio seconds, in whatever unit the provider bills). The account's `billing_method` (`minute`, the
-default, or `usage`) says which of the two is charged; the entitlement carries it to the runtime, which stamps it on
-the call at admission, and each usage line arrives with `bill` = `charge` or `rate`. A charged line paid with our key
-(`key_owner` platform) takes money; every other line is only rated, so switching methods needs no new data and both
-methods can be compared on real calls.
+A call reports its duration once (dimension `call_seconds`, role `base`, model `platform`) and its usage per model
+(tokens, characters, audio seconds, in whatever unit each provider bills). A model's card rows hold its usage prices
+and its per-minute price (dimension `call_seconds`). The account's `billing_method`, kept by the holder from the
+account message (`minute`, the default, or `usage`), decides what takes money:
+
+- minute: the duration at the platform's per-minute price, and the duration at the per-minute price of each model
+  the call's usage names (key `<duration line>/<role>/<model>`, once per call and model, whichever line arrives
+  first: the holder joins them in `<prefix>call:<call id>`, kept 90 days). The usage lines are only priced.
+- usage: each usage line at its usage price; the per-minute items are only priced.
+
+Both are priced either way, so switching methods needs no new data and both can be compared on real calls. A model
+the card has no per-minute row for (a carrier's seconds, say) adds nothing per minute. Only lines paid with our key
+(`key_owner` platform) take money; a reseller's customer's lines are charged to the parent at its own method.
 
 Provider cost: a provider usage line paid with our key is also priced at the `platform` tenant's cost cards (Prices
 with `kind` cost, engine `GetCost`, nothing debited). The sender names no cost card: each cost card version is an

@@ -26,7 +26,9 @@ type Holder struct {
 	Engine    Engine
 	Positions Positions
 	Parents   Parents
-	Credit    *Credit
+	// Calls joins each call's duration with the models it used.
+	Calls  CallLines
+	Credit *Credit
 	// Conn answers grant requests while this holder holds the lease.
 	Conn *nats.Conn
 	// TickEvery is how often running calls are checked against their accounts' credit.
@@ -171,7 +173,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		if err != nil { // a newer contract version: wait for a holder that reads it
 			return err
 		}
-		charges, applyErr := apply(ctx, h.Engine, state{Parents: h.Parents}, msg)
+		charges, applyErr := apply(ctx, h.Engine, state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls}, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
 			return nil

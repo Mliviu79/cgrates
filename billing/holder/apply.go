@@ -40,22 +40,38 @@ const wholesaleSuffix = "/wholesale"
 // errRating is a usage line the engine could not price, such as one naming a card or a model the engine lacks.
 var errRating = errors.New("usage line not rated")
 
+// errNoPrice is a line whose card has no row for its model and dimension.
+var errNoPrice = fmt.Errorf("%w: no price on the card", errRating)
+
+// noPrice tells whether the engine's answer says the card has no rating plan for the line.
+func noPrice(v any) bool {
+	return strings.Contains(fmt.Sprint(v), utils.ErrRatingPlanNotFound.Error())
+}
+
 // state is what the holder keeps beside the engine's money.
 type state struct {
 	Parents Parents
+	// Settings holds each account's billing method, from its account messages.
+	Settings SettingsReader
+	// Calls joins each call's duration with the models it used.
+	Calls CallLines
+}
+
+// SettingsReader reads an account's settings; nil when the holder has none.
+type SettingsReader interface {
+	Settings(ctx context.Context, a contract.AccountRef) (*Settings, error)
 }
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.
 // It returns the charges a usage line made, to be published once the message is applied.
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
-	parents := st.Parents
 	switch m := msg.(type) {
 	case *contract.Usage:
 		return applyUsage(ctx, eng, st, m)
 	case *contract.TopUp:
 		return nil, applyTopUp(ctx, eng, m)
 	case *contract.Account:
-		return nil, applyAccount(ctx, eng, parents, m)
+		return nil, applyAccount(ctx, eng, st.Parents, m)
 	case *contract.Prices:
 		if m.Kind == contract.CardKindCost && m.Tenant != costTenant {
 			return nil, fmt.Errorf("%w: cost card %s on tenant %s: cost cards belong to %s", errRefused,
@@ -81,64 +97,159 @@ var usageFlags = []string{
 	utils.MetaStats + utils.InInFieldSep + utils.FalseStr,
 }
 
-// applyUsage charges the account at its card and, when the account has a parent, the parent at the wholesale card.
-// Each charge has its own key, so a replay redoes only the one that is missing.
+// payer is an account a line is charged to, with its card and billing method.
+type payer struct {
+	layer, tenant, account, card, method string
+	keySuffix                            string
+}
+
+// applyUsage prices a call's line for the account and, when it has one, its parent, and takes money as each one's
+// billing method says. A call reports its duration once (dimension call_seconds, priced at the platform's
+// per-minute row) and its usage per model. Per minute, the duration is charged at the platform's row and at the
+// per-minute row of each model the call used (key <duration line>/<role>/<model>), and the usage is only priced;
+// per usage, the usage is charged and the per-minute items only priced. Either way both are priced, so the methods
+// can be compared on real calls. Only lines paid with our key take money.
 func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
-	parent, err := st.Parents.Parent(ctx, m.Tenant, m.Account)
-	if err != nil {
-		return nil, fmt.Errorf("read parent: %w", err)
-	}
-	if parent != nil && m.WholesaleCardVersion == "" {
-		return nil, fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version",
-			errRefused, m.LineID, m.Tenant, m.Account)
-	}
-	owns, err := chargeOwn(ctx, eng, m)
+	payers, err := payersOf(ctx, st, m)
 	if err != nil {
 		return nil, err
 	}
-	// the provider cost goes on the charge to the account that pays us: the platform's margin is read there, and a
-	// reseller's own tenant never carries what the line cost us
-	ours := &owns[0]
-	if parent != nil {
-		bill := m.WholesaleBill
-		if bill == "" {
-			bill = m.Bill
+	if m.Dimension == contract.DimensionCallSeconds {
+		duration, err := st.Calls.Duration(ctx, *m)
+		if err != nil {
+			return nil, fmt.Errorf("record the call's duration: %w", err)
 		}
-		wholesale, err := charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion,
-			m.LineID+wholesaleSuffix, bill)
+		out, err := chargeItem(ctx, eng, payers, m, m.LineID, contract.MethodMinute)
 		if err != nil {
 			return nil, err
 		}
-		wholesale.Layer = contract.LayerWholesale
-		owns = append(owns, wholesale)
-		ours = &owns[len(owns)-1]
+		models, err := st.Calls.Models(ctx, m.CallID)
+		if err != nil {
+			return nil, fmt.Errorf("read the call's models: %w", err)
+		}
+		for _, model := range models {
+			charges, err := chargeMinutes(ctx, eng, payers, &duration, &model)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, charges...)
+		}
+		return out, nil
 	}
-	if m.KeyOwner == contract.KeyOwnerPlatform && m.Dimension != contract.DimensionCallSeconds {
+	out, err := chargeItem(ctx, eng, payers, m, m.LineID, contract.MethodUsage)
+	if err != nil {
+		return nil, err
+	}
+	if m.KeyOwner == contract.KeyOwnerPlatform {
+		// the provider cost goes on the charge to the account that pays us: the platform's margin is read there, and
+		// a reseller's own tenant never carries what the line cost us
 		version, cost, err := providerCost(ctx, eng, m)
 		if err != nil {
 			return nil, err
 		}
+		ours := &out[len(out)-1]
 		ours.CostCardVersion, ours.ProviderCost = version, cost
 	}
-	return owns, nil
+	duration, err := st.Calls.Model(ctx, *m)
+	if err != nil {
+		return nil, fmt.Errorf("record the call's model: %w", err)
+	}
+	if duration != nil {
+		charges, err := chargeMinutes(ctx, eng, payers, duration, m)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, charges...)
+	}
+	return out, nil
 }
 
-// chargeOwn charges the account's own layer.
-func chargeOwn(ctx context.Context, eng Engine, m *contract.Usage) ([]contract.Charge, error) {
-	own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
-	own.Layer = contract.LayerOwn
-	return []contract.Charge{own}, err
+// payersOf returns the account and, when it has one, its parent at the wholesale card.
+func payersOf(ctx context.Context, st state, m *contract.Usage) ([]payer, error) {
+	own, err := methodOf(ctx, st, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+	if err != nil {
+		return nil, err
+	}
+	out := []payer{{contract.LayerOwn, m.Tenant, m.Account, m.CardVersion, own, ""}}
+	parent, err := st.Parents.Parent(ctx, m.Tenant, m.Account)
+	if err != nil {
+		return nil, fmt.Errorf("read parent: %w", err)
+	}
+	if parent == nil {
+		return out, nil
+	}
+	if m.WholesaleCardVersion == "" {
+		return nil, fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version",
+			errRefused, m.LineID, m.Tenant, m.Account)
+	}
+	method, err := methodOf(ctx, st, *parent)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, payer{contract.LayerWholesale, parent.Tenant, parent.Account, m.WholesaleCardVersion, method,
+		wholesaleSuffix}), nil
 }
 
-// charge prices a line for an account at a card and, when bill is charge and the line is paid with our key, takes
+// methodOf is the account's billing method; minute when the holder has none.
+func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, error) {
+	s, err := st.Settings.Settings(ctx, ref)
+	if err != nil {
+		return "", fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
+	}
+	if s == nil || s.BillingMethod == "" {
+		return contract.MethodMinute, nil
+	}
+	return s.BillingMethod, nil
+}
+
+// chargeItem prices one item for every payer, taking money from those whose method is the item's.
+func chargeItem(ctx context.Context, eng Engine, payers []payer, m *contract.Usage, key,
+	itemMethod string) ([]contract.Charge, error) {
+	out := make([]contract.Charge, 0, len(payers))
+	for _, p := range payers {
+		c, err := charge(ctx, eng, m, p.tenant, p.account, p.card, key+p.keySuffix, p.method == itemMethod)
+		if err != nil {
+			return nil, err
+		}
+		c.Layer = p.layer
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// chargeMinutes prices the call's duration at a model's per-minute row, once per call and model (the key). The
+// model's line says who paid for it: a model on the tenant's own key adds nothing to take. The card decides what a
+// minute of each model costs: a model it has no per-minute row for (a carrier's seconds, say) adds nothing.
+func chargeMinutes(ctx context.Context, eng Engine, payers []payer, duration,
+	model *contract.Usage) ([]contract.Charge, error) {
+	item := *duration
+	item.Role, item.Provider, item.Model, item.KeyOwner = model.Role, model.Provider, model.Model, model.KeyOwner
+	out := make([]contract.Charge, 0, len(payers))
+	for _, p := range payers {
+		bill := p.method == contract.MethodMinute
+		c, err := charge(ctx, eng, &item, p.tenant, p.account, p.card,
+			duration.LineID+"/"+model.Role+"/"+model.Model+p.keySuffix, bill)
+		if errors.Is(err, errNoPrice) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c.Layer = p.layer
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// charge prices a line for an account at a card and, when bill is set and the line is paid with our key, takes
 // the price from the account; otherwise the line is only rated.
 func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string,
-	bill contract.Bill) (contract.Charge, error) {
+	bill bool) (contract.Charge, error) {
 	usage, err := scaled(m.Count)
 	if err != nil {
 		return contract.Charge{}, fmt.Errorf("count: %w", err)
 	}
-	billed := bill == contract.BillCharge && m.KeyOwner == contract.KeyOwnerPlatform
+	billed := bill && m.KeyOwner == contract.KeyOwnerPlatform
 	reqType := utils.MetaRated
 	if billed {
 		reqType = utils.MetaPostpaid
@@ -168,6 +279,9 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 	}
 	var out []*utils.EventWithFlags
 	if err := eng.Call(ctx, utils.CDRsV2ProcessEvent, args, &out); err != nil {
+		if noPrice(err) {
+			return contract.Charge{}, fmt.Errorf("%w: %s: %v", errNoPrice, key, err)
+		}
 		return contract.Charge{}, err
 	}
 	if len(out) == 0 {
@@ -177,6 +291,9 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 	for _, ev := range out {
 		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
 		if err != nil || cost < 0 {
+			if noPrice(ev.Event[utils.ExtraInfo]) {
+				return contract.Charge{}, fmt.Errorf("%w: %s: %v", errNoPrice, key, ev.Event[utils.ExtraInfo])
+			}
 			return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRating, key, ev.Event[utils.ExtraInfo])
 		}
 		total += cost

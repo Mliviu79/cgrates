@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -29,6 +30,8 @@ type fakeEngine struct {
 	balances map[string]float64 // by tenant/account
 	// providerCost answers GetCost
 	providerCost float64
+	// unpriced "subject|category" pairs answer ProcessEvent as a card without the row
+	unpriced map[string]bool
 }
 
 // charges are the ProcessEvent calls: what the holder debited or rated, apart from provider-cost lookups.
@@ -59,6 +62,9 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 		*r = engine.Account{BalanceMap: map[string]engine.Balances{utils.MetaMonetary: {{ID: mainBalance, Value: v}}}}
 	case *[]*utils.EventWithFlags:
 		ev := args.(*engine.ArgV1ProcessEvent).Event
+		if f.unpriced[fmt.Sprint(ev[utils.Subject], "|", ev[utils.Category])] {
+			return utils.ErrRatingPlanNotFound
+		}
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: f.cost}}}
 	case *engine.EventCost:
 		cost := f.providerCost
@@ -85,7 +91,7 @@ func decodeFixture(t *testing.T, subject, name string) any {
 
 func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
+	if _, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
 	if got := eng.charges(); len(got) != 1 {
@@ -290,28 +296,114 @@ func TestTwoLevelsOfParentsAreRefused(t *testing.T) {
 	}
 }
 
-func TestBillDecidesWhetherALineTakesMoney(t *testing.T) {
+// stMethod is a state whose account r-acme/acc-1 bills by method.
+func stMethod(method string) state {
+	s := st(newFakeParents())
+	s.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
+		Settings{Status: contract.AccountActive, BillingMethod: method}
+	return s
+}
+
+func TestBillingMethodDecidesWhatTakesMoney(t *testing.T) {
 	for _, tc := range []struct {
-		fixture    string
-		wantType   string
-		wantBilled bool
+		method, fixture string
+		wantBilled      bool
 	}{
-		{"usage.json", utils.MetaPostpaid, true},
-		{"usage_rated.json", utils.MetaRated, false},
-		{"usage_tenant_key.json", utils.MetaRated, false}, // bill charge, but paid with the tenant's own key
+		{contract.MethodUsage, "usage.json", true},
+		{contract.MethodUsage, "usage_call_seconds.json", false},
+		{contract.MethodUsage, "usage_tenant_key.json", false}, // paid with the tenant's own key
+		{contract.MethodMinute, "usage.json", false},
+		{contract.MethodMinute, "usage_call_seconds.json", true},
+		{"", "usage_call_seconds.json", true}, // an account the holder has no settings for bills per minute
 	} {
-		t.Run(tc.fixture, func(t *testing.T) {
+		t.Run(tc.method+"/"+tc.fixture, func(t *testing.T) {
 			eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
-			charges, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, tc.fixture))
+			s := stMethod(tc.method)
+			if tc.method == "" {
+				s = st(newFakeParents())
+			}
+			charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, tc.fixture))
 			if err != nil {
 				t.Fatal(err)
 			}
-			ev := eng.calls[0].args.(*engine.ArgV1ProcessEvent).Event
-			if ev[utils.RequestType] != tc.wantType || charges[0].Billed != tc.wantBilled {
+			wantType := utils.MetaRated
+			if tc.wantBilled {
+				wantType = utils.MetaPostpaid
+			}
+			ev := eng.charges()[0].args.(*engine.ArgV1ProcessEvent).Event
+			if ev[utils.RequestType] != wantType || charges[0].Billed != tc.wantBilled {
 				t.Fatalf("request type %v, billed %v; want %s, %v", ev[utils.RequestType], charges[0].Billed,
-					tc.wantType, tc.wantBilled)
+					wantType, tc.wantBilled)
 			}
 		})
+	}
+}
+
+// Per minute, the call's duration is charged at each model's per-minute price once per model, whichever of the
+// duration and the usage lines comes first.
+func TestMinutesAreChargedOncePerModelInAnyOrder(t *testing.T) {
+	usage := func(name, model, keyOwner string) *contract.Usage {
+		u := decodeFixture(t, contract.SubjectUsage, name).(*contract.Usage)
+		if model != "" {
+			u.LineID, u.Model = u.LineID+"/"+model, model
+		}
+		if keyOwner != "" {
+			u.KeyOwner = contract.KeyOwner(keyOwner)
+		}
+		return u
+	}
+	eng := &fakeEngine{cost: 0.01, unpriced: map[string]bool{"card-7/eleven_flash_v2_5|call_seconds": true}}
+	s := stMethod(contract.MethodMinute)
+	minutes := func(charges []contract.Charge) map[string]bool {
+		out := map[string]bool{}
+		for _, c := range charges {
+			if c.Dimension == contract.DimensionCallSeconds {
+				out[c.Key] = c.Billed
+			}
+		}
+		return out
+	}
+	// a usage line before the duration: nothing per minute yet
+	before, err := apply(t.Context(), eng, s, usage("usage.json", "", ""))
+	if err != nil || len(minutes(before)) != 0 {
+		t.Fatalf("before the duration: %+v (%v)", before, err)
+	}
+	// the duration charges the platform and the model seen so far
+	dur, err := apply(t.Context(), eng, s, usage("usage_call_seconds.json", "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := minutes(dur); len(got) != 2 || !got["01JF8Z5Q3T/call_seconds"] ||
+		!got["01JF8Z5Q3T/call_seconds/llm/gpt-4o-mini"] {
+		t.Fatalf("duration charges %v", got)
+	}
+	// another line of the same model: its key again, so the engine's money records charge it once
+	again, err := apply(t.Context(), eng, s, usage("usage_rated.json", "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := minutes(again); len(got) != 1 || !got["01JF8Z5Q3T/call_seconds/llm/gpt-4o-mini"] {
+		t.Fatalf("same model again %v", got)
+	}
+	// a model on the tenant's own key is priced per minute, never billed
+	byok, err := apply(t.Context(), eng, s, usage("usage.json", "gpt-4.1", "tenant"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := minutes(byok); len(got) != 1 || got["01JF8Z5Q3T/call_seconds/llm/gpt-4.1"] {
+		t.Fatalf("own-key model %v", got)
+	}
+	// a model the card has no per-minute row for adds nothing per minute
+	none, err := apply(t.Context(), eng, s, usage("usage_seconds.json", "eleven_flash_v2_5", ""))
+	if err != nil || len(minutes(none)) != 0 {
+		t.Fatalf("model without a per-minute price: %+v (%v)", none, err)
+	}
+	// per usage too
+	u := stMethod(contract.MethodUsage)
+	u.Calls = s.Calls
+	charges, err := apply(t.Context(), eng, u, usage("usage_seconds.json", "eleven_flash_v2_5", ""))
+	if err != nil || len(charges) != 1 || !charges[0].Billed || charges[0].Dimension != "seconds" {
+		t.Fatalf("usage-billed line of a model without a per-minute price: %+v (%v)", charges, err)
 	}
 }
 
@@ -334,7 +426,9 @@ func TestProviderCostIsPricedAtTheCostCardInEffect(t *testing.T) {
 	}
 }
 
-func st(p Parents) state { return state{Parents: p} }
+func st(p Parents) state {
+	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines()}
+}
 
 // Free credit gets a balance of its own, weighted above the main balance and ending at its expiry; money goes to
 // the main balance.

@@ -93,8 +93,6 @@ type Entitlement struct {
 	Account     string `json:"account"`
 	Status      string `json:"status"`
 	CreditState string `json:"credit_state"`
-	// BillingMethod is the account's (see contract.Account): the runtime stamps it on each call at admission.
-	BillingMethod string `json:"billing_method,omitempty"`
 	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
 	Concurrency *int      `json:"concurrency,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -443,7 +441,7 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 	now time.Time) error {
 	prev := a.state
 	if err := c.Out.Entitle(ctx, Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-		Status: a.settings.Status, CreditState: state, BillingMethod: a.settings.BillingMethod,
+		Status: a.settings.Status, CreditState: state,
 		Concurrency: a.settings.Concurrency, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}

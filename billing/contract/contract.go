@@ -113,35 +113,22 @@ type Usage struct {
 	CardVersion string    `json:"card_version"`
 	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
-	// Bill says whether the line takes money from the account (charge) or is only priced (rate), as decided at
-	// admission from the account's billing method (see Account.BillingMethod); a line paid with the tenant's own key
-	// never takes money whatever Bill says.
-	Bill Bill `json:"bill"`
-	// WholesaleBill is Bill for the parent's charge, decided from the parent's billing method; empty means Bill.
-	WholesaleBill Bill `json:"wholesale_bill,omitempty"`
 }
 
-// Bill is whether a usage line takes money from its account.
-type Bill string
-
-// Bills.
+// Billing methods: how an account pays for its calls, kept by billing (Account.BillingMethod), never by the line.
+// A call reports its duration once (dimension DimensionCallSeconds, role base, model platform: the platform's
+// per-minute item) and its usage per model (tokens, characters, audio seconds, in whatever unit each provider
+// bills); each model's card row has a usage price and a per-minute price. Per minute, the call's duration is charged
+// at the platform's per-minute price and at the per-minute price of each model the call's usage names; per usage,
+// each usage line is charged at its usage price. The other method is still priced, so either can be switched on with
+// the data already recorded. The usage priced at the cost card in effect (Charge.ProviderCost) against what was
+// charged is the call's profit or loss.
 const (
-	BillCharge Bill = "charge"
-	BillRate   Bill = "rate"
+	MethodMinute = "minute" // the call's duration is charged per model; the default
+	MethodUsage  = "usage"  // the models' usage is charged
 )
 
-// Billing methods: how an account pays for its calls. A call reports its conversation seconds once per priced item
-// (dimension DimensionCallSeconds: role base for the platform and one line per model it used, each priced at that
-// model's per-minute price on the card) and its providers' own usage (tokens, characters, audio seconds, in whatever
-// unit each provider bills). The method says which of the two is charged; the other is only rated, so either can be
-// switched on with the data already recorded. The providers' usage priced at the cost card in effect (see
-// Charge.ProviderCost) against what was charged is the call's profit or loss.
-const (
-	MethodMinute = "minute" // the call seconds are charged; the default
-	MethodUsage  = "usage"  // the providers' usage is charged
-)
-
-// DimensionCallSeconds is the dimension of a call's conversation-seconds lines (one per priced item).
+// DimensionCallSeconds is the dimension of a call's duration line, sent once per call.
 const DimensionCallSeconds = "call_seconds"
 
 // TopUp adds money to an account; the key is TopUpID. Kind money (the default) adds to the account's balance; kind
@@ -177,8 +164,7 @@ type Account struct {
 	// Parent is the account charged a second time for this account's usage, at its own card: a reseller's account
 	// for its customers. A parent has no parent.
 	Parent *AccountRef `json:"parent,omitempty"`
-	// BillingMethod is MethodMinute or MethodUsage; empty means minute. The holder hands it to the runtime with the
-	// account's entitlement, which stamps it on each call at admission.
+	// BillingMethod is MethodMinute or MethodUsage; empty means minute. The holder applies it to the account's lines.
 	BillingMethod string `json:"billing_method,omitempty"`
 	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
 	// sets no limit. The holder hands it to the runtime with the entitlement.
@@ -318,12 +304,6 @@ func (m *Usage) check() error {
 	}
 	if m.KeyOwner != KeyOwnerPlatform && m.KeyOwner != KeyOwnerTenant {
 		return fmt.Errorf("key_owner %q is neither platform nor tenant", m.KeyOwner)
-	}
-	if m.Bill != BillCharge && m.Bill != BillRate {
-		return fmt.Errorf("bill %q is neither charge nor rate", m.Bill)
-	}
-	if m.WholesaleBill != "" && m.WholesaleBill != BillCharge && m.WholesaleBill != BillRate {
-		return fmt.Errorf("wholesale_bill %q is neither charge nor rate", m.WholesaleBill)
 	}
 	return nil
 }

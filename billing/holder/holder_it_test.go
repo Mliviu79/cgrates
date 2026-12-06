@@ -100,7 +100,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 		return func(m map[string]any) { m[field] = run + "/" + m[field].(string) }
 	}
 	publish(contract.SubjectPrices, "prices.json", nil)
-	publish(contract.SubjectAccount, "account.json", nil)
+	publish(contract.SubjectAccount, "account_billing_method.json", nil) // per usage: the usage lines take money
 	publish(contract.SubjectTopUp, "topup.json", key("topup_id"))
 	publish(contract.SubjectTopUp, "topup.json", key("topup_id"))
 	publish(contract.SubjectUsage, "refused/usage_unknown_key_owner.json", nil)
@@ -113,6 +113,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	newHolder := func(name string, log io.Writer) *Holder {
 		parents := &RedisParents{Client: rc, Prefix: positions.Prefix}
 		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: parents,
+			Calls: &RedisCallLines{Client: rc, Prefix: positions.Prefix},
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
 				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},

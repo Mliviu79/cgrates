@@ -119,6 +119,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Engine:    eng,
 		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix},
 		Parents:   parents,
+		Calls:     &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents,
 			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
 			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},

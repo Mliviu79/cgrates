@@ -185,6 +185,9 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			if err := h.Credit.Out.Charged(ctx, c); err != nil {
 				return fmt.Errorf("publish charge %s: %w", c.Key, err)
 			}
+			if err := h.Credit.OnCharge(ctx, c); err != nil {
+				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
+			}
 		}
 		return h.credit(ctx, msg)
 	}); err != nil {

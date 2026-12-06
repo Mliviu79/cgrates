@@ -68,14 +68,33 @@ account's `concurrency` (its plan's lines plus extra lines) goes to the runtime 
 
 ## Credit states
 
-Each account is healthy, low or exhausted, from its balance less its calls' estimated cost (rate
-stamped at answer times seconds, kept for `-settle-grace` after the end until the usage lines are charged). Low:
-what is left would not cover one more `-grant-window` for each running call and one new call; healthy again at
-`-recovery` times that. Exhausted: nothing left, or the account is not active. No balance goes below zero: an account spends only
-the credit it has. A child's state is the worse of its
-own and its parent's. Each change is written to the `entitle` bucket (key `tenant.account`) and published on
-`billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A child's calls also drain its parent at the
-`wholesale_rate` stamped at admission.
+Each account is healthy, low or exhausted, from what it can still spend: its credits less its calls' estimated cost
+(rate stamped at answer times seconds, kept for `-settle-grace` after the end until the usage lines are charged) and
+the call time its grants hold, capped by what is left of its org budgets after the same calls. Low: what is left
+would not cover one more `-grant-window` for each running call and one new call, at the highest running rate (with
+no call running, the highest rate the account has seen, else `-idle-rate`); credit expiring within one grant window
+does not count towards staying healthy; healthy again at `-recovery` times the threshold. Exhausted: nothing left, or
+the account is not active. No balance goes below zero: an account spends only the credit it has. A child's state is
+the worse of its own and its parent's, and a child's calls also drain its parent at the `wholesale_rate` stamped at
+admission.
+
+Each budgeted campaign has a state too: the worse of the account's and what its own budgets leave after its own calls
+(the call's `campaign_id` from answer or grant). Each change is written to the `entitle` bucket (key
+`tenant.account`, with `campaigns` mapping each budgeted campaign to its state; a campaign not listed follows
+`credit_state`) and published on `billing.out.state`. Running calls whose state got worse get
+`{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`: a campaign's budget stops only that
+campaign's calls (reason `budget_exhausted`), the account's credit or org budget all of them.
+
+## Budgets
+
+An account message's `budgets` cap what the org, or one campaign, spends from the credits per day, week, billing
+cycle or overall; days and weeks start at the subscription anchor's time of day in its `time_zone` (weeks on its
+weekday), cycles at its monthly anniversaries (day clamped to the month's end); without a subscription, UTC midnight
+and calendar months. Every billed charge counts at its `occurred_at`: an own charge against the org's budgets and its
+campaign's, a wholesale charge against the parent's org budgets. Spend lives in the holder's Redis per budget and
+period, and a charge is counted once even when applied again (`-prefix` + `spent:`). Crossing a budget's `warn_at`
+percentage publishes a `budget_warning` notice (scope, campaign, period, percent, budget, spent). At 0 left the scope
+is exhausted, its calls stop and grants for it are refused with `budget_exhausted`.
 
 ## Charge feed
 
@@ -89,7 +108,8 @@ the usage history: the holder stores no CDRs.
 
 The active holder answers `billing.grant` (request/reply): call time up to what the account and its parent can
 still pay for, held from both until spent or released by a final `billing.grant.report`. A repeated request (same
-call id and sequence) gets the same reply. Refusals: `insufficient_credit`, `suspended`, `invalid_request`. Grants
+call id and sequence) gets the same reply; a grant is also capped by what the org's and the call's campaign's budgets
+leave. Refusals: `insufficient_credit`, `budget_exhausted`, `suspended`, `invalid_request`. Grants
 are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
 
 ## Stream and bucket

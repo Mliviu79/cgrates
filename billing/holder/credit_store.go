@@ -5,6 +5,8 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/redis/rueidis"
@@ -76,4 +78,49 @@ func (r *RedisCredit) PutSettings(ctx context.Context, a contract.AccountRef, s 
 		return err
 	}
 	return r.Client.Do(ctx, r.Client.B().Set().Key(r.settingsKey(a)).Value(string(b)).Build()).Error()
+}
+
+func (r *RedisCredit) spentKey(key string) string { return r.Prefix + "spent:" + key }
+
+// Spent implements CreditStore.
+func (r *RedisCredit) Spent(ctx context.Context, key string) (float64, error) {
+	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.spentKey(key)).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseFloat(s, 64)
+}
+
+// addSpentScript adds ARGV[1] to the spend KEYS[1] once per charge (KEYS[2] marks it counted for ARGV[3] seconds)
+// and keeps the spend ARGV[2] seconds (0: for good). It returns whether it added and the total.
+var addSpentScript = rueidis.NewLuaScript(`
+if redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[3]) then
+  local total = redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
+  if tonumber(ARGV[2]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+  return {1, total}
+end
+return {0, redis.call('GET', KEYS[1]) or '0'}`)
+
+// AddSpent implements CreditStore.
+func (r *RedisCredit) AddSpent(ctx context.Context, key, chargeKey string, amount float64, keep,
+	seen time.Duration) (float64, bool, error) {
+	res, err := addSpentScript.Exec(ctx, r.Client, []string{r.spentKey(key), r.spentKey(key) + ":by:" + chargeKey},
+		[]string{strconv.FormatFloat(amount, 'f', -1, 64), strconv.Itoa(int(keep.Seconds())),
+			strconv.Itoa(int(seen.Seconds()))}).ToArray()
+	if err != nil {
+		return 0, false, err
+	}
+	added, err := res[0].AsInt64()
+	if err != nil {
+		return 0, false, err
+	}
+	s, err := res[1].ToString()
+	if err != nil {
+		return 0, false, err
+	}
+	total, err := strconv.ParseFloat(s, 64)
+	return total, added == 1, err
 }

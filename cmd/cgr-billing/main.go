@@ -54,6 +54,7 @@ func main() {
 	flag.DurationVar(&c.credit.GrantWindow, "grant-window", time.Minute, "call time one grant covers")
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", 2*time.Minute, "how long an ended call's estimated cost counts")
+	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")
 	flag.DurationVar(&c.tickEvery, "tick", time.Second, "how often running calls are checked against their credit")
 	flag.Parse()
 	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")

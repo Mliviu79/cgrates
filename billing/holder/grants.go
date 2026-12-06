@@ -33,13 +33,14 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 			return reply, nil
 		}
 	} else {
-		call = &Call{CallID: req.CallID, Account: ref, Rate: rate}
+		call = &Call{CallID: req.CallID, Account: ref, CampaignID: req.CampaignID, Rate: rate}
 		if req.WholesaleRate != "" {
 			if call.WholesaleRate, err = strconv.ParseFloat(string(req.WholesaleRate), 64); err != nil {
 				return contract.GrantReply{}, fmt.Errorf("wholesale_rate: %w", err)
 			}
 		}
 	}
+	a.lastRate = max(a.lastRate, rate)
 	reply := contract.GrantReply{V: contract.Version}
 	parentOwn := StateHealthy
 	if a.parent != nil {
@@ -47,17 +48,32 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 			return contract.GrantReply{}, err
 		}
 	}
-	avail, _, _ := c.available(ref, a, now)
-	seconds := int(math.Floor(avail / rate))
-	if a.parent != nil && call.WholesaleRate > 0 {
-		parentAvail, _, _ := c.available(*a.parent, c.accounts[*a.parent], now)
-		seconds = min(seconds, int(math.Floor(parentAvail/call.WholesaleRate)))
+	org, camps, credit, err := c.evaluate(ctx, ref, a, now)
+	if err != nil {
+		return contract.GrantReply{}, err
 	}
+	avail := org.avail
+	if s, ok := camps[call.CampaignID]; ok && call.CampaignID != "" {
+		avail = s.avail
+	}
+	seconds := int(math.Floor(avail / rate))
+	creditSeconds := int(math.Floor(credit / rate))
+	if a.parent != nil && call.WholesaleRate > 0 {
+		parentOrg, _, parentCredit, err := c.evaluate(ctx, *a.parent, c.accounts[*a.parent], now)
+		if err != nil {
+			return contract.GrantReply{}, err
+		}
+		seconds = min(seconds, int(math.Floor(parentOrg.avail/call.WholesaleRate)))
+		creditSeconds = min(creditSeconds, int(math.Floor(parentCredit/call.WholesaleRate)))
+	}
+	next := *call
 	switch {
 	case a.settings.Status != contract.AccountActive:
 		reply.Refused = contract.RefusedSuspended
-	case parentOwn == StateExhausted || seconds <= 0:
+	case parentOwn == StateExhausted || creditSeconds <= 0:
 		reply.Refused = contract.RefusedInsufficientCredit
+	case seconds <= 0:
+		reply.Refused = contract.RefusedBudget
 	default:
 		granted := min(seconds, req.WantSeconds)
 		from := now
@@ -68,9 +84,8 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		reply.GrantedSeconds = granted
 		reply.ValidUntil = from.Add(time.Duration(granted) * time.Second)
 		reply.Final = granted < req.WantSeconds
-		call.GrantedUntil = reply.ValidUntil
+		next.GrantedUntil = reply.ValidUntil
 	}
-	next := *call
 	next.Grants = make(map[int]contract.GrantReply, len(call.Grants)+1)
 	for k, v := range call.Grants {
 		next.Grants[k] = v

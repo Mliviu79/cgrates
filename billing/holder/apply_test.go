@@ -29,6 +29,8 @@ type fakeEngine struct {
 	cost     any
 	err      error
 	balances map[string]float64 // by tenant/account
+	// soon adds, by tenant/account, a credit expiring 30 seconds from the read
+	soon map[string]float64
 	// providerCost answers GetCost
 	providerCost float64
 	// unpriced "subject|category" pairs answer ProcessEvent as a card without the row
@@ -61,6 +63,10 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 			return utils.ErrNotFound
 		}
 		*r = engine.Account{BalanceMap: map[string]engine.Balances{utils.MetaMonetary: {{ID: mainBalance, Value: v}}}}
+		if soon, ok := f.soon[a.Tenant+"/"+a.Account]; ok {
+			r.BalanceMap[utils.MetaMonetary] = append(r.BalanceMap[utils.MetaMonetary], &engine.Balance{
+				ID: "credit_soon", Value: soon, ExpirationDate: time.Now().Add(30 * time.Second)})
+		}
 	case *[]*utils.EventWithFlags:
 		ev := args.(*engine.ArgV1ProcessEvent).Event
 		if f.unpriced[fmt.Sprint(ev[utils.Subject], "|", ev[utils.Category])] {

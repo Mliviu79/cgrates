@@ -15,10 +15,25 @@ var testCreditConfig = CreditConfig{GrantWindow: time.Minute, Recovery: 1.5, Set
 type fakeCreditStore struct {
 	calls    map[string]Call
 	settings map[contract.AccountRef]Settings
+	spent    map[string]float64
+	seen     map[string]bool
 }
 
 func newFakeCreditStore() *fakeCreditStore {
-	return &fakeCreditStore{calls: map[string]Call{}, settings: map[contract.AccountRef]Settings{}}
+	return &fakeCreditStore{calls: map[string]Call{}, settings: map[contract.AccountRef]Settings{},
+		spent: map[string]float64{}, seen: map[string]bool{}}
+}
+
+func (s *fakeCreditStore) Spent(_ context.Context, key string) (float64, error) { return s.spent[key], nil }
+
+func (s *fakeCreditStore) AddSpent(_ context.Context, key, chargeKey string, amount float64, _,
+	_ time.Duration) (float64, bool, error) {
+	if s.seen[key+"|"+chargeKey] {
+		return s.spent[key], false, nil
+	}
+	s.seen[key+"|"+chargeKey] = true
+	s.spent[key] += amount
+	return s.spent[key], true, nil
 }
 
 func (s *fakeCreditStore) Calls(context.Context) ([]Call, error) {

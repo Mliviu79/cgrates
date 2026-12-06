@@ -478,6 +478,7 @@ const (
 // Refusal reasons of a grant.
 const (
 	RefusedInsufficientCredit = "insufficient_credit"
+	RefusedBudget             = "budget_exhausted" // a budget of the account or the call's campaign is spent
 	RefusedSuspended          = "suspended"
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
 )

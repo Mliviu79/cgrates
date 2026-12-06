@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strconv"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+)
+
+// Notice kinds.
+const (
+	NoticeCreditState   = "credit_state"   // the account's, or one campaign's, credit state changed
+	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
+)
+
+// spentSeenFor is how long a charge is remembered as counted in its budgets, so a charge replayed after a Redis
+// crash is not counted twice; replays reach back seconds, never days.
+const spentSeenFor = 7 * 24 * time.Hour
+
+// budgetWindow is the period of a budget holding t: a day or a week starting at the anchor's time of day in the
+// zone (weeks on the anchor's weekday), the billing cycle between two of the anchor's monthly anniversaries, or
+// overall (zero start and end). Without a subscription the zone is UTC and the anchor midnight, so cycles are
+// calendar months.
+func budgetWindow(period, zone string, anchor *time.Time, t time.Time) (time.Time, time.Time, error) {
+	if period == contract.PeriodOverall {
+		return time.Time{}, time.Time{}, nil
+	}
+	loc := time.UTC
+	if zone != "" {
+		var err error
+		if loc, err = time.LoadLocation(zone); err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+	}
+	anc := time.Date(2000, 1, 1, 0, 0, 0, 0, loc)
+	if anchor != nil {
+		anc = anchor.In(loc)
+	}
+	local := t.In(loc)
+	at := func(y int, m time.Month, d int) time.Time {
+		return time.Date(y, m, d, anc.Hour(), anc.Minute(), anc.Second(), anc.Nanosecond(), loc)
+	}
+	switch period {
+	case contract.PeriodDay:
+		y, m, d := local.Date()
+		start := at(y, m, d)
+		if start.After(t) {
+			start = at(y, m, d-1)
+		}
+		sy, sm, sd := start.Date()
+		return start, at(sy, sm, sd+1), nil
+	case contract.PeriodWeek:
+		ay, am, ad := anc.Date()
+		y, m, d := local.Date()
+		days := int(math.Round(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Sub(
+			time.Date(ay, am, ad, 0, 0, 0, 0, time.UTC)).Hours() / 24))
+		k := days / 7
+		if days < 0 && days%7 != 0 {
+			k--
+		}
+		start := at(ay, am, ad+7*k)
+		if start.After(t) {
+			start = at(ay, am, ad+7*(k-1))
+		}
+		sy, sm, sd := start.Date()
+		return start, at(sy, sm, sd+7), nil
+	case contract.PeriodCycle:
+		n := (local.Year()-anc.Year())*12 + int(local.Month()-anc.Month())
+		for monthsAfter(anc, n).After(t) {
+			n--
+		}
+		for !monthsAfter(anc, n+1).After(t) {
+			n++
+		}
+		return monthsAfter(anc, n), monthsAfter(anc, n+1), nil
+	}
+	return time.Time{}, time.Time{}, fmt.Errorf("budget period %q", period)
+}
+
+// monthsAfter is the anchor's local wall-clock time n months later, its day clamped to the month's length.
+func monthsAfter(anchor time.Time, n int) time.Time {
+	y, m, d := anchor.Date()
+	first := time.Date(y, m+time.Month(n), 1, 0, 0, 0, 0, anchor.Location())
+	if last := first.AddDate(0, 1, -1).Day(); d > last {
+		d = last
+	}
+	fy, fm, _ := first.Date()
+	return time.Date(fy, fm, d, anchor.Hour(), anchor.Minute(), anchor.Second(), anchor.Nanosecond(),
+		anchor.Location())
+}
+
+// budgetUse is a budget in its period holding a time, with what was spent against it.
+type budgetUse struct {
+	contract.Budget
+	key        string
+	start, end time.Time
+	amount     float64
+	spent      float64
+}
+
+// spentKey names a budget's spend in one period.
+func spentKey(ref contract.AccountRef, b contract.Budget, start time.Time) string {
+	k := ref.Tenant + ":" + ref.Account + ":" + b.Scope + ":" + b.ID + ":" + b.Period
+	if !start.IsZero() {
+		k += ":" + strconv.FormatInt(start.Unix(), 10)
+	}
+	return k
+}
+
+// spentEntry is a cached budget spend; end is its period's end, zero overall.
+type spentEntry struct {
+	total float64
+	end   time.Time
+}
+
+// budgets returns the account's budgets of a scope (and campaign) in their periods holding t, with their spend.
+func (c *Credit) budgets(ctx context.Context, ref contract.AccountRef, a *account, scope, id string,
+	t time.Time) ([]budgetUse, error) {
+	var out []budgetUse
+	for _, b := range a.settings.Budgets {
+		if b.Scope != scope || b.ID != id {
+			continue
+		}
+		start, end, err := budgetWindow(b.Period, a.settings.TimeZone, a.settings.Anchor, t)
+		if err != nil {
+			return nil, err
+		}
+		amount, err := strconv.ParseFloat(string(b.Amount), 64)
+		if err != nil {
+			return nil, fmt.Errorf("budget amount %q: %w", b.Amount, err)
+		}
+		u := budgetUse{Budget: b, key: spentKey(ref, b, start), start: start, end: end, amount: amount}
+		e, ok := c.spent[u.key]
+		if !ok {
+			total, err := c.Store.Spent(ctx, u.key)
+			if err != nil {
+				return nil, fmt.Errorf("read spend of %s: %w", u.key, err)
+			}
+			e = spentEntry{total: total, end: end}
+			c.spent[u.key] = e
+		}
+		u.spent = e.total
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// campaignsOf lists the campaigns the account holds budgets for.
+func campaignsOf(a *account) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, b := range a.settings.Budgets {
+		if b.Scope == contract.ScopeCampaign && !seen[b.ID] {
+			seen[b.ID] = true
+			out = append(out, b.ID)
+		}
+	}
+	return out
+}
+
+// OnCharge counts a charge taken from the account's credits against its budgets: an own charge against the org's
+// budgets and its campaign's, a wholesale charge (the parent paying for a child) against the parent's org budgets.
+// A charge is counted once per budget period, also when it is applied again. Crossing a warning percentage tells the
+// account's owner.
+func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
+	if !ch.Billed {
+		return nil
+	}
+	cost, err := strconv.ParseFloat(string(ch.Cost), 64)
+	if err != nil || cost <= 0 {
+		return err
+	}
+	ref := contract.AccountRef{Tenant: ch.Tenant, Account: ch.Account}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, err := c.account(ctx, ref)
+	if err != nil {
+		return err
+	}
+	uses, err := c.budgets(ctx, ref, a, contract.ScopeOrg, "", ch.OccurredAt)
+	if err != nil {
+		return err
+	}
+	if ch.Layer != contract.LayerWholesale && ch.CampaignID != "" {
+		camp, err := c.budgets(ctx, ref, a, contract.ScopeCampaign, ch.CampaignID, ch.OccurredAt)
+		if err != nil {
+			return err
+		}
+		uses = append(uses, camp...)
+	}
+	now := time.Now()
+	for _, u := range uses {
+		ttl := time.Duration(0)
+		if !u.end.IsZero() {
+			ttl = max(u.end.Sub(now), 0) + 2*24*time.Hour
+		}
+		total, added, err := c.Store.AddSpent(ctx, u.key, ch.Key, cost, ttl, spentSeenFor)
+		if err != nil {
+			return fmt.Errorf("count %s against %s: %w", ch.Key, u.key, err)
+		}
+		c.spent[u.key] = spentEntry{total: total, end: u.end}
+		if !added || u.amount <= 0 {
+			continue
+		}
+		for _, pct := range u.WarnAt {
+			mark := u.amount * float64(pct) / 100
+			if total-cost < mark && total >= mark {
+				if err := c.Out.Notify(ctx, Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
+					Kind: NoticeBudgetWarning, Scope: u.Scope, CampaignID: u.ID, Period: u.Period, Percent: pct,
+					Budget: u.Amount, Spent: money(total), At: now}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// pruneSpent forgets cached spend of periods that ended a day ago.
+func (c *Credit) pruneSpent(now time.Time) {
+	for k, e := range c.spent {
+		if !e.end.IsZero() && now.Sub(e.end) > 24*time.Hour {
+			delete(c.spent, k)
+		}
+	}
+}
+
+// within is what is left of a set of budgets once held is counted as spent; +Inf when there are none.
+func within(uses []budgetUse, held float64) float64 {
+	left := math.Inf(1)
+	for _, u := range uses {
+		left = min(left, u.amount-u.spent-held)
+	}
+	return left
+}

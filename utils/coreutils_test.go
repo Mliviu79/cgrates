@@ -538,6 +538,25 @@ func TestParseTimeDetectLayout(t *testing.T) {
 
 }
 
+// A negative balance going down by 0.000833333 a step stays on 9 decimals: floating error just below or above the
+// exact value rounds to it, not a billionth further from zero.
+func TestRoundMiddleNegative(t *testing.T) {
+	for _, c := range []struct{ x, want float64 }{
+		{-2.4999990000001, -2.499999}, {-2.4999989999999, -2.499999}, {-0.0016665, -0.001667}, {-0.00166649, -0.001666},
+	} {
+		if got := Round(c.x, 6, MetaRoundingMiddle); got != c.want {
+			t.Errorf("Round(%v) = %v, want %v", c.x, got, c.want)
+		}
+	}
+	bal := 0.0
+	for range 59 {
+		bal = Round(bal-0.000833333, 9, MetaRoundingMiddle)
+	}
+	if bal != -0.049166647 {
+		t.Errorf("balance %v after 59 steps, want -0.049166647", bal)
+	}
+}
+
 func TestRoundDuration(t *testing.T) {
 	minute := time.Minute
 	result := RoundDuration(minute, 0)

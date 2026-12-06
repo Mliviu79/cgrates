@@ -167,11 +167,9 @@ func Round(x float64, prec int, method string) float64 {
 	case MetaRoundingDown:
 		rounder = math.Floor(intermed)
 	case MetaRoundingMiddle:
-		if frac >= 0.5 {
-			rounder = math.Ceil(intermed)
-		} else {
-			rounder = math.Floor(intermed)
-		}
+		// to the nearest, halves away from zero: a negative value's fraction is negative, so comparing it with
+		// 0.5 floored -2499999.0000001 to -2500000
+		rounder = math.Round(intermed)
 	default:
 		rounder = intermed
 	}

@@ -95,27 +95,31 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	if err != nil {
 		return nil, err
 	}
+	// the provider cost goes on the charge to the account that pays us: the platform's margin is read there, and a
+	// reseller's own tenant never carries what the line cost us
+	ours := &owns[0]
+	if parent != nil {
+		bill := m.WholesaleBill
+		if bill == "" {
+			bill = m.Bill
+		}
+		wholesale, err := charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion,
+			m.LineID+wholesaleSuffix, bill)
+		if err != nil {
+			return nil, err
+		}
+		wholesale.Layer = contract.LayerWholesale
+		owns = append(owns, wholesale)
+		ours = &owns[len(owns)-1]
+	}
 	if m.CostCardVersion != "" && m.KeyOwner == contract.KeyOwnerPlatform {
 		cost, err := providerCost(ctx, eng, m)
 		if err != nil {
 			return nil, err
 		}
-		owns[0].CostCardVersion, owns[0].ProviderCost = m.CostCardVersion, cost
+		ours.CostCardVersion, ours.ProviderCost = m.CostCardVersion, cost
 	}
-	if parent == nil {
-		return owns, nil
-	}
-	bill := m.WholesaleBill
-	if bill == "" {
-		bill = m.Bill
-	}
-	wholesale, err := charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion,
-		m.LineID+wholesaleSuffix, bill)
-	if err != nil {
-		return nil, err
-	}
-	wholesale.Layer = contract.LayerWholesale
-	return append(owns, wholesale), nil
+	return owns, nil
 }
 
 // chargeOwn charges the account's own layer. A charged call-second line paid with our key first uses the

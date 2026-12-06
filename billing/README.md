@@ -36,7 +36,8 @@ to the runtime, which stamps them on the call at admission, and each usage line 
 `rate`. A charged line paid with our key (`key_owner` platform) takes money; every other line is only rated, so
 switching methods needs no new data and both methods can be compared on real calls. A line naming
 `cost_card_version` is also priced at that card of the `platform` tenant (engine `GetCost`, nothing debited): what
-it costs us, published as `provider_cost` beside the customer price.
+it costs us, published as `provider_cost` on the charge to the account that pays us: the account's own charge,
+or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
 
 ## Included seconds and concurrency
 

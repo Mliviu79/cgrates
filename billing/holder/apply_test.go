@@ -347,3 +347,26 @@ func TestIncludedSecondsCoverCallSecondsBeforeMoney(t *testing.T) {
 		t.Fatalf("covered %d of an llm line, want 0", got)
 	}
 }
+
+// A reseller's customer line: what it cost us goes on the reseller's wholesale charge, never on the charge in the
+// reseller's tenant.
+func TestProviderCostGoesOnTheWholesaleCharge(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
+	parents := newFakeParents()
+	parents[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] = contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+	line := decodeFixture(t, contract.SubjectUsage, "usage_rated.json").(*contract.Usage)
+	line.WholesaleCardVersion = "2026-12"
+	charges, err := apply(t.Context(), eng, st(parents), line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(charges) != 2 || charges[0].Tenant != "r-acme" || charges[1].Tenant != "platform" {
+		t.Fatalf("charges %+v, want the customer's then the reseller's", charges)
+	}
+	if charges[0].ProviderCost != "" || charges[0].CostCardVersion != "" {
+		t.Fatalf("customer charge %+v carries our provider cost", charges[0])
+	}
+	if charges[1].ProviderCost != "0.000187500" || charges[1].CostCardVersion != "cost-2" {
+		t.Fatalf("wholesale charge %+v, want provider cost 0.000187500 at cost-2", charges[1])
+	}
+}

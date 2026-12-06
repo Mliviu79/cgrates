@@ -59,7 +59,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage_seconds.json", 50 - 1250*0.30/1e6 - 0.0272}, // 67.42 s billed as 68 s at 0.024 per 60 s
 				{contract.SubjectPrices, "prices_cost.json", 0},
 				{contract.SubjectUsage, "usage_rated.json", 50 - 1250*0.30/1e6 - 0.0272}, // bill rate: priced, not taken
-				// call seconds of the base, no included seconds left: 68 s at 0.05 per 60 s
+				// call seconds of the base: 68 s at 0.05 per 60 s
 				{contract.SubjectUsage, "usage_base_seconds.json", 50 - 1250*0.30/1e6 - 0.0272 - 68*0.05/60},
 				// the same call's seconds at the LLM model's per-minute price: 68 s at 0.08 per 60 s
 				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 1250*0.30/1e6 - 0.0272 - 68*0.05/60 - 68*0.08/60},
@@ -175,4 +175,56 @@ func balanceIn(t *testing.T, eng Engine, tenant, account string) float64 {
 		}
 	}
 	return 0
+}
+
+// TestEngineSpendsFreeCreditBeforeMoney: a line is paid from the free credit running at its time first and then
+// from the main balance; credit expired by then is not spent.
+func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := "credit" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	account := "acc-" + run
+	topUp := func(id, amount string, expires *time.Time) *contract.TopUp {
+		m := &contract.TopUp{V: 1, TopUpID: run + id, Tenant: "r-acme", Account: account, Amount: contract.Decimal(amount),
+			Currency: "EUR", Reason: "plan", ExpiresAt: expires}
+		if expires != nil {
+			m.Kind = contract.TopUpCredit
+		}
+		return m
+	}
+	soon, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
+	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage) // 68 s at 0.024 per 60 s
+	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now() // credit is judged at the line's time
+	for i, m := range []any{
+		decodeFixture(t, contract.SubjectPrices, "prices.json"),
+		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
+			CreditLimit: "0"},
+		topUp("money", "10", nil),
+		topUp("old", "1", &past),
+		topUp("plan", "0.02", &soon),
+		usage,
+	} {
+		if _, err := apply(t.Context(), eng, st(newFakeParents()), m); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	var acc engine.Account
+	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
+		&utils.AttrGetAccount{Tenant: "r-acme", Account: account}, &acc); err != nil {
+		t.Fatal(err)
+	}
+	// the engine drops the expired credit when it writes the account
+	want := map[string]float64{mainBalance: 10 - (0.0272 - 0.02), creditPrefix + run + "plan": 0}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		if w, ok := want[b.ID]; !ok || math.Abs(b.Value-w) > 1e-7 {
+			t.Errorf("balance %s = %v, want %v", b.ID, b.Value, w)
+		}
+		delete(want, b.ID)
+	}
+	if len(want) != 0 {
+		t.Errorf("balances missing: %v", want)
+	}
 }

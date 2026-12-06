@@ -42,8 +42,7 @@ var errRating = errors.New("usage line not rated")
 
 // state is what the holder keeps beside the engine's money.
 type state struct {
-	Parents    Parents
-	Allowances Allowances
+	Parents Parents
 }
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.
@@ -53,8 +52,6 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 	switch m := msg.(type) {
 	case *contract.Usage:
 		return applyUsage(ctx, eng, st, m)
-	case *contract.Allowance:
-		return nil, st.Allowances.Add(ctx, *m)
 	case *contract.TopUp:
 		return nil, applyTopUp(ctx, eng, m)
 	case *contract.Account:
@@ -95,7 +92,7 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		return nil, fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version",
 			errRefused, m.LineID, m.Tenant, m.Account)
 	}
-	owns, err := chargeOwn(ctx, eng, st, m)
+	owns, err := chargeOwn(ctx, eng, m)
 	if err != nil {
 		return nil, err
 	}
@@ -126,61 +123,11 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	return owns, nil
 }
 
-// chargeOwn charges the account's own layer. A charged call-second line paid with our key first uses the
-// account's included seconds for its role: that part is only priced (key line/included), the rest is charged.
-func chargeOwn(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
-	if m.Dimension != contract.DimensionCallSeconds || m.Bill != contract.BillCharge ||
-		m.KeyOwner != contract.KeyOwnerPlatform {
-		own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
-		own.Layer = contract.LayerOwn
-		return []contract.Charge{own}, err
-	}
-	units, err := scaled(m.Count)
-	if err != nil {
-		return nil, fmt.Errorf("count: %w", err)
-	}
-	covered, err := st.Allowances.Cover(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.Role,
-		m.OccurredAt, m.LineID, int64(units))
-	if err != nil {
-		return nil, fmt.Errorf("use included seconds: %w", err)
-	}
-	var out []contract.Charge
-	if covered > 0 {
-		part := *m
-		part.Count = unscaled(covered)
-		inc, err := charge(ctx, eng, &part, m.Tenant, m.Account, m.CardVersion, m.LineID+includedSuffix,
-			contract.BillRate)
-		if err != nil {
-			return nil, err
-		}
-		inc.Layer, inc.Included = contract.LayerOwn, true
-		out = append(out, inc)
-	}
-	if rest := int64(units) - covered; rest > 0 || covered == 0 {
-		part := *m
-		part.Count = unscaled(rest)
-		own, err := charge(ctx, eng, &part, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
-		if err != nil {
-			return nil, err
-		}
-		own.Layer = contract.LayerOwn
-		out = append(out, own)
-	}
-	return out, nil
-}
-
-// includedSuffix tells the part of a line that included seconds covered.
-const includedSuffix = "/included"
-
-// unscaled writes scaled units back as a decimal count.
-func unscaled(units int64) contract.Decimal {
-	r := new(big.Rat).SetFrac64(units, unitScale)
-	s := r.FloatString(6)
-	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-	if s == "" || s == "-" {
-		s = "0"
-	}
-	return contract.Decimal(s)
+// chargeOwn charges the account's own layer.
+func chargeOwn(ctx context.Context, eng Engine, m *contract.Usage) ([]contract.Charge, error) {
+	own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
+	own.Layer = contract.LayerOwn
+	return []contract.Charge{own}, err
 }
 
 // charge prices a line for an account at a card and, when bill is charge and the line is paid with our key, takes
@@ -294,16 +241,30 @@ func costCardOf(planID string) (string, bool) {
 	return rest[:i], true
 }
 
+// applyTopUp adds money to the main balance, or free credit to a balance of its own (creditPrefix + top-up id)
+// weighted above the main balance, so the engine spends it first, until its expiry.
 func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {
 	value, err := strconv.ParseFloat(string(m.Amount), 64)
 	if err != nil {
 		return fmt.Errorf("amount: %w", err)
 	}
+	attr := &v1.AttrTopUpOnce{Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value,
+		Key: m.TopUpID}
+	if m.Kind == contract.TopUpCredit {
+		attr.BalanceID, attr.Weight = creditPrefix+m.TopUpID, creditWeight
+		if m.ExpiresAt != nil {
+			attr.ExpiryTime = *m.ExpiresAt
+		}
+	}
 	var reply string
-	return eng.Call(ctx, utils.APIerSv1TopUpOnce, &v1.AttrTopUpOnce{
-		Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value, Key: m.TopUpID,
-	}, &reply)
+	return eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &reply)
 }
+
+// creditPrefix starts the id of a free-credit balance; creditWeight puts it before the main balance (weight 0).
+const (
+	creditPrefix = "credit_"
+	creditWeight = 10
+)
 
 // applyAccount creates the account and records its parent, refusing a second level: a parent has no parent and an
 // account with children takes none.

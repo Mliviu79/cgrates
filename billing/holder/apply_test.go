@@ -334,32 +334,25 @@ func TestProviderCostIsPricedAtTheCostCardInEffect(t *testing.T) {
 	}
 }
 
-func TestIncludedSecondsCoverCallSecondsBeforeMoney(t *testing.T) {
-	eng := &fakeEngine{cost: 0.01}
-	s := st(newFakeParents())
-	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectAllowance, "allowance.json")); err != nil {
+func st(p Parents) state { return state{Parents: p} }
+
+// Free credit gets a balance of its own, weighted above the main balance and ending at its expiry; money goes to
+// the main balance.
+func TestCreditTopUpIsItsOwnBalanceSpentFirst(t *testing.T) {
+	eng := &fakeEngine{}
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectTopUp, "topup_credit.json")); err != nil {
 		t.Fatal(err)
 	}
-	line := decodeFixture(t, contract.SubjectUsage, "usage_base_seconds.json").(*contract.Usage)
-	s.Allowances.(*fakeAllowances).list[0].left = 50 * unitScale // 50 s left of the plan's minutes
-	charges, err := apply(t.Context(), eng, s, line)
-	if err != nil {
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
 		t.Fatal(err)
 	}
-	if len(charges) != 2 || !charges[0].Included || charges[0].Billed || charges[0].Count != "50" ||
-		charges[0].Key != line.LineID+"/included" || charges[1].Included || !charges[1].Billed ||
-		charges[1].Count != "17.42" || charges[1].Key != line.LineID {
-		t.Fatalf("charges %+v, want 50 s included and 17.42 s charged", charges)
+	credit, money := eng.calls[0].args.(*v1.AttrTopUpOnce), eng.calls[1].args.(*v1.AttrTopUpOnce)
+	if credit.BalanceID != "credit_plan-sub-9.3" || credit.Weight <= 0 || credit.Value != 5 ||
+		!credit.ExpiryTime.Equal(time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("credit top-up %+v", credit)
 	}
-	// applied again, the line uses what it used the first time
-	again, err := apply(t.Context(), eng, s, line)
-	if err != nil || len(again) != 2 || again[0].Count != "50" || again[1].Count != "17.42" {
-		t.Fatalf("replay %+v (%v)", again, err)
-	}
-	// other roles, and lines only rated, keep their allowance
-	if got, _ := s.Allowances.Cover(t.Context(), contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}, "llm",
-		line.OccurredAt, "other", 10*unitScale); got != 0 {
-		t.Fatalf("covered %d of an llm line, want 0", got)
+	if money.BalanceID != mainBalance || money.Weight != 0 || !money.ExpiryTime.IsZero() {
+		t.Fatalf("money top-up %+v", money)
 	}
 }
 

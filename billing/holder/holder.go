@@ -26,9 +26,7 @@ type Holder struct {
 	Engine    Engine
 	Positions Positions
 	Parents   Parents
-	// Allowances keeps accounts' included seconds.
-	Allowances Allowances
-	Credit     *Credit
+	Credit    *Credit
 	// Conn answers grant requests while this holder holds the lease.
 	Conn *nats.Conn
 	// TickEvery is how often running calls are checked against their accounts' credit.
@@ -173,7 +171,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		if err != nil { // a newer contract version: wait for a holder that reads it
 			return err
 		}
-		charges, applyErr := apply(ctx, h.Engine, state{Parents: h.Parents, Allowances: h.Allowances}, msg)
+		charges, applyErr := apply(ctx, h.Engine, state{Parents: h.Parents}, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
 			return nil
@@ -212,8 +210,6 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 		}
 		return h.Credit.OnMoney(ctx, *parent)
 	case *contract.TopUp:
-		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
-	case *contract.Allowance:
 		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
 	case *contract.Account:
 		return h.Credit.OnAccount(ctx, m)

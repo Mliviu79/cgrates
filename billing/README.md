@@ -46,15 +46,14 @@ has no provider cost. The cost goes as `provider_cost` on the charge to the acco
 charge, or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
 What was charged less the provider cost is the call's profit or loss.
 
-## Included seconds and concurrency
+## Free credit and concurrency
 
-`billing.in.allowance` grants an account included call seconds for some roles (a plan's included minutes) from
-`starts_at` until `expires_at`, once per `allowance_id`. A charged `call_seconds` line paid with our key uses them
-first, soonest to expire first: the covered part becomes a priced, unbilled charge (key `<line>/included`,
-`included: true`) and the rest is charged as usual. Allowances and each line's covered amount live in
-`<prefix>allowance:*`, `<prefix>allowances:*` and `<prefix>covered:*` (kept 90 days), so a replayed line uses what it
-used the first time. An account's `concurrency` (its plan's lines plus extra lines) goes to the runtime with the
-entitlement.
+A plan gives money, never minutes: a top-up of `kind` credit (for example 5 EUR each plan period, expiring at the
+period's end) goes to its own monetary balance `credit_<topup_id>`, weighted above the main balance, so the engine
+spends it before the account's money and stops spending it after `expires_at` (judged at each line's time; the
+engine drops an expired balance when it next writes the account). Money top-ups (kind money, the default) go to the
+main balance. Credit states count only balances that have not expired. An account's `concurrency` (its plan's lines
+plus extra lines) goes to the runtime with the entitlement.
 
 ## Credit states
 
@@ -66,11 +65,6 @@ own and its parent's. Each change is written to the `entitle` bucket (key `tenan
 `billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A
 postpaid account is warned once at `-warn-at` of its credit limit. A child's calls also drain its parent at the
 `wholesale_rate` stamped at admission.
-
-Included seconds: a call answered (or granted) with `included_rate`, the part of its rate the account's included
-seconds pay (the price of its covered call seconds), drains only the rest while the account's running allowances
-last. An account with no money left but included seconds is low, not exhausted, so each call asks for a grant at
-its own rates: a call the seconds pay in full is granted, one that also needs money is refused.
 
 ## Charge feed
 

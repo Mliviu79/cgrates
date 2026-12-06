@@ -418,6 +418,7 @@ type AttrAddBalance struct {
 func (apierSv1 *APIerSv1) AddBalance(ctx *context.Context, attr *AttrAddBalance, reply *string) error {
 	return apierSv1.modifyBalance(utils.MetaTopUp, attr, reply)
 }
+
 // AttrTopUpOnce names a top-up that is applied once per Key, however often it is sent.
 type AttrTopUpOnce struct {
 	Tenant    string
@@ -425,6 +426,10 @@ type AttrTopUpOnce struct {
 	BalanceID string // the monetary balance to add to, created when missing
 	Value     float64
 	Key       string // the top-up's own id, e.g. the payment's
+	// Weight and ExpiryTime are set on the balance when the top-up creates it: a higher weight is spent first, and
+	// a balance past its expiry (zero: none) is not spent.
+	Weight     float64
+	ExpiryTime time.Time
 }
 
 // TopUpOnce adds Value to the account's monetary balance BalanceID once per Key; it needs a DataDB that stores
@@ -440,7 +445,8 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 	if tnt == utils.EmptyString {
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
-	if _, err := engine.TopUpOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key); err != nil {
+	if _, err := engine.TopUpOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key,
+		engine.NewBalance{Weight: attr.Weight, ExpiryTime: attr.ExpiryTime}); err != nil {
 		return utils.APIErrorHandler(err)
 	}
 	*reply = utils.OK

@@ -89,20 +89,19 @@ func (p *fakePublisher) Command(_ context.Context, callID, cmd, _ string) error 
 }
 
 type creditFixture struct {
-	t          *testing.T
-	eng        *fakeEngine
-	parents    fakeParents
-	allowances *fakeAllowances
-	out        *fakePublisher
-	credit     *Credit
-	start      time.Time
+	t       *testing.T
+	eng     *fakeEngine
+	parents fakeParents
+	out     *fakePublisher
+	credit  *Credit
+	start   time.Time
 }
 
 func newCreditFixture(t *testing.T) *creditFixture {
 	f := &creditFixture{t: t, eng: &fakeEngine{balances: map[string]float64{}}, parents: newFakeParents(),
-		allowances: newFakeAllowances(), out: &fakePublisher{}, start: time.Now()}
-	f.credit = &Credit{Config: testCreditConfig, Engine: f.eng, Parents: f.parents, Allowances: f.allowances,
-		Store: newFakeCreditStore(), Out: f.out}
+		out: &fakePublisher{}, start: time.Now()}
+	f.credit = &Credit{Config: testCreditConfig, Engine: f.eng, Parents: f.parents, Store: newFakeCreditStore(),
+		Out: f.out}
 	if err := f.credit.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -339,84 +338,5 @@ func TestEntitlementCarriesBillingMethodAndConcurrency(t *testing.T) {
 	e := f.out.last["platform.a"]
 	if e.Concurrency == nil || *e.Concurrency != 12 || e.BillingMethod != contract.MethodUsage {
 		t.Fatalf("entitlement %+v", e)
-	}
-}
-
-func (f *creditFixture) include(tenant, acc, seconds string) {
-	f.t.Helper()
-	if err := f.allowances.Add(f.t.Context(), contract.Allowance{V: 1, AllowanceID: tenant + acc + seconds,
-		Tenant: tenant, Account: acc, Seconds: contract.Decimal(seconds), Roles: []string{"base"},
-		StartsAt: f.start.Add(-time.Hour), ExpiresAt: f.start.Add(30 * 24 * time.Hour)}); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := f.credit.OnMoney(f.t.Context(), contract.AccountRef{Tenant: tenant, Account: acc}); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-// Included seconds pay the included part of a call while they last, so they slow the drain.
-func TestIncludedSecondsSlowTheDrain(t *testing.T) {
-	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 1, nil)
-	f.include("platform", "a", "1000")
-	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "c1", Tenant: "platform",
-		Account: "a", OrgID: "o", CardVersion: "c", Rate: "0.002", IncludedRate: "0.001",
-		AnsweredAt: f.start}); err != nil {
-		t.Fatal(err)
-	}
-	f.at(800) // 0.8 spent at 0.001/s net; at the full rate it would be 0.6 past zero
-	if got := f.state("platform.a"); got == StateExhausted {
-		t.Fatalf("at 800 s: %s, want money left", got)
-	}
-	f.at(1001) // 1.0 spent net
-	if got := f.state("platform.a"); got != StateExhausted {
-		t.Fatalf("at 1001 s: %s, want exhausted", got)
-	}
-}
-
-// An account with no money but included seconds is low, not exhausted: a call whose whole rate the seconds pay is
-// granted; a call that would also need money is refused.
-func TestIncludedSecondsWithoutMoneyGrantOnlyWhatTheyPay(t *testing.T) {
-	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 0, nil)
-	if got := f.state("platform.a"); got != StateExhausted {
-		t.Fatalf("no money, no seconds: %s, want exhausted", got)
-	}
-	f.include("platform", "a", "600")
-	if got := f.state("platform.a"); got != StateLow {
-		t.Fatalf("seconds left: %s, want low", got)
-	}
-	grant := func(callID, rate, included string) contract.GrantReply {
-		t.Helper()
-		reply, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: callID, Tenant: "platform",
-			Account: "a", OrgID: "o", CardVersion: "c", Rate: contract.Decimal(rate),
-			IncludedRate: contract.Decimal(included), WantSeconds: 60}, f.start)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return reply
-	}
-	if r := grant("byok", "0.001", "0.001"); r.Refused != "" || r.GrantedSeconds != 60 {
-		t.Fatalf("own key call: %+v, want 60 s granted", r)
-	}
-	if r := grant("model", "0.003", "0.001"); r.Refused != contract.RefusedInsufficientCredit {
-		t.Fatalf("call needing money: %+v, want refused", r)
-	}
-}
-
-func TestGrantable(t *testing.T) {
-	for _, tc := range []struct {
-		avail, rate, included, pool float64
-		want                        int
-	}{
-		{avail: 1, rate: 0.01, want: 100},
-		{avail: 0, rate: 0.001, included: 0.001, pool: 600, want: 600},
-		{avail: 0.6, rate: 0.002, included: 0.001, pool: 1000, want: 600},
-		{avail: 1.2, rate: 0.002, included: 0.001, pool: 1000, want: 1100}, // 1000 at 0.001, then 100 at 0.002
-		{avail: 0, rate: 0.003, included: 0.001, pool: 600, want: 0},
-	} {
-		if got := grantable(tc.avail, tc.rate, tc.included, tc.pool); got != tc.want {
-			t.Errorf("grantable(%v) = %d, want %d", tc, got, tc.want)
-		}
 	}
 }

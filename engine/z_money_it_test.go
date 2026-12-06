@@ -292,17 +292,17 @@ func testMoneyTopUpAppliesOncePerKey(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	for i := 0; i < 3; i++ {
-		if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1"); err != nil {
+		if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}); err != nil {
 			t.Fatalf("top-up %d: %v", i, err)
 		}
 	}
-	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-2"); err != nil {
+	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-2", NewBalance{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := moneyBalance(t, dmMoney); got != 20 {
 		t.Errorf("balance: want 20 (two payments of 5), got %v", got)
 	}
-	if _, err := TopUpOnce("cgrates.org", "2002", "money", 7, "payment-3"); err != nil { // a new account
+	if _, err := TopUpOnce("cgrates.org", "2002", "money", 7, "payment-3", NewBalance{}); err != nil { // a new account
 		t.Fatal(err)
 	}
 	if got := moneyBalanceID(t, dmMoney, "2002"); got != 7 {

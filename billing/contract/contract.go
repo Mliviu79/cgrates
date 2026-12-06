@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
-	"strconv"
 	"time"
 )
 
@@ -24,7 +22,6 @@ const (
 	SubjectUsage        = "billing.in.usage"
 	SubjectTopUp        = "billing.in.topup"
 	SubjectAccount      = "billing.in.account"
-	SubjectAllowance    = "billing.in.allowance"
 	SubjectPrices       = "billing.in.prices"
 )
 
@@ -84,9 +81,6 @@ type CallAnswered struct {
 	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
 	WholesaleCardVersion string  `json:"wholesale_card_version,omitempty"`
 	Rate                 Decimal `json:"rate"`
-	// IncludedRate is the part of Rate the account's included seconds pay while they last (the price of the call's
-	// covered call seconds); empty when the account's plan covers none of the call.
-	IncludedRate Decimal `json:"included_rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
 	WholesaleRate Decimal   `json:"wholesale_rate,omitempty"`
 	AnsweredAt    time.Time `json:"answered_at"`
@@ -150,16 +144,26 @@ const (
 // DimensionCallSeconds is the dimension of a call's conversation-seconds lines (one per priced item).
 const DimensionCallSeconds = "call_seconds"
 
-// TopUp adds money to an account's balance; the key is TopUpID.
+// TopUp adds money to an account; the key is TopUpID. Kind money (the default) adds to the account's balance; kind
+// credit is free credit (a plan's, a promotion's): its own balance, spent before the account's money, and no longer
+// spent after ExpiresAt when set.
 type TopUp struct {
-	V        int     `json:"v"`
-	TopUpID  string  `json:"topup_id"`
-	Tenant   string  `json:"tenant"`
-	Account  string  `json:"account"`
-	Amount   Decimal `json:"amount"`
-	Currency string  `json:"currency"`
-	Reason   string  `json:"reason"`
+	V         int        `json:"v"`
+	TopUpID   string     `json:"topup_id"`
+	Tenant    string     `json:"tenant"`
+	Account   string     `json:"account"`
+	Amount    Decimal    `json:"amount"`
+	Currency  string     `json:"currency"`
+	Reason    string     `json:"reason"`
+	Kind      string     `json:"kind,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
+
+// Top-up kinds.
+const (
+	TopUpMoney  = "money"
+	TopUpCredit = "credit"
+)
 
 // Account is the current state of a billing account.
 type Account struct {
@@ -179,40 +183,6 @@ type Account struct {
 	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
 	// sets no limit. The holder hands it to the runtime with the entitlement.
 	Concurrency *int `json:"concurrency,omitempty"`
-}
-
-// Allowance grants an account included call seconds of the given roles, used before money by the call-second lines
-// of those roles that are charged, from StartsAt until ExpiresAt; what is left then expires. AllowanceID makes it
-// apply once.
-type Allowance struct {
-	V           int       `json:"v"`
-	AllowanceID string    `json:"allowance_id"`
-	Tenant      string    `json:"tenant"`
-	Account     string    `json:"account"`
-	Roles       []string  `json:"roles"`
-	Seconds     Decimal   `json:"seconds"`
-	StartsAt    time.Time `json:"starts_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
-}
-
-func (m *Allowance) check() error {
-	if err := checkIDs(m.Tenant, m.Account); err != nil {
-		return err
-	}
-	if err := missing(map[string]string{"allowance_id": m.AllowanceID, "tenant": m.Tenant,
-		"account": m.Account}); err != nil {
-		return err
-	}
-	if len(m.Roles) == 0 || slices.Contains(m.Roles, "") {
-		return errors.New("roles is empty or names an empty role")
-	}
-	if !m.Seconds.positive() {
-		return fmt.Errorf("seconds %q is not a positive decimal", m.Seconds)
-	}
-	if m.StartsAt.IsZero() || !m.ExpiresAt.After(m.StartsAt) {
-		return errors.New("expires_at is not after starts_at")
-	}
-	return nil
 }
 
 // AccountRef names an account in a tenant.
@@ -276,8 +246,6 @@ func Decode(subject string, data []byte) (any, error) {
 		msg = new(Usage)
 	case SubjectTopUp:
 		msg = new(TopUp)
-	case SubjectAllowance:
-		msg = new(Allowance)
 	case SubjectAccount:
 		msg = new(Account)
 	case SubjectPrices:
@@ -316,9 +284,6 @@ func (m *CallAnswered) check() error {
 	}
 	if m.WholesaleRate != "" && (!m.WholesaleRate.valid() || m.WholesaleRate[0] == '-') {
 		return fmt.Errorf("wholesale_rate %q is not a decimal of zero or more", m.WholesaleRate)
-	}
-	if err := checkIncludedRate(m.Rate, m.IncludedRate); err != nil {
-		return err
 	}
 	if m.AnsweredAt.IsZero() {
 		return errors.New("answered_at is empty")
@@ -373,6 +338,15 @@ func (m *TopUp) check() error {
 	}
 	if !m.Amount.positive() {
 		return fmt.Errorf("amount %q is not a positive decimal", m.Amount)
+	}
+	switch m.Kind {
+	case "", TopUpMoney:
+		if m.ExpiresAt != nil {
+			return errors.New("expires_at is only for credit")
+		}
+	case TopUpCredit:
+	default:
+		return fmt.Errorf("kind %q is not money or credit", m.Kind)
 	}
 	return nil
 }
@@ -487,8 +461,6 @@ type GrantRequest struct {
 	CampaignID  string  `json:"campaign_id,omitempty"`
 	CardVersion string  `json:"card_version"`
 	Rate        Decimal `json:"rate"`
-	// IncludedRate is the part of Rate the account's included seconds pay while they last (see CallAnswered).
-	IncludedRate Decimal `json:"included_rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
 	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
 	WantSeconds   int     `json:"want_seconds"`
@@ -533,26 +505,7 @@ func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
 	if !m.Rate.positive() || m.WantSeconds <= 0 || m.Seq < 0 {
 		return nil, fmt.Errorf("%w: rate, want_seconds or seq out of range", ErrInvalid)
 	}
-	if err := checkIncludedRate(m.Rate, m.IncludedRate); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
 	return &m, nil
-}
-
-// checkIncludedRate checks that an included rate, when set, is a part of the rate.
-func checkIncludedRate(rate, included Decimal) error {
-	if included == "" {
-		return nil
-	}
-	if !included.valid() || included[0] == '-' {
-		return fmt.Errorf("included_rate %q is not a decimal of zero or more", included)
-	}
-	r, errR := strconv.ParseFloat(string(rate), 64)
-	i, errI := strconv.ParseFloat(string(included), 64)
-	if errR != nil || errI != nil || i > r {
-		return fmt.Errorf("included_rate %s is more than rate %s", included, rate)
-	}
-	return nil
 }
 
 // DecodeGrantReport reads a grant report.
@@ -621,6 +574,4 @@ type Charge struct {
 	// charge to the account that pays the platform, for lines paid with the platform's key that a cost card prices.
 	CostCardVersion string  `json:"cost_card_version,omitempty"`
 	ProviderCost    Decimal `json:"provider_cost,omitempty"`
-	// Included marks the part of a line that included seconds covered: priced, not taken from the account.
-	Included bool `json:"included,omitempty"`
 }

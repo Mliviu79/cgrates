@@ -47,8 +47,6 @@ type Call struct {
 	CallID  string              `json:"call_id"`
 	Account contract.AccountRef `json:"account"`
 	Rate    float64             `json:"rate"` // per second, stamped at admission
-	// IncludedRate is the part of Rate the account's included seconds pay while they last.
-	IncludedRate float64 `json:"included_rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second, stamped at admission.
 	WholesaleRate float64   `json:"wholesale_rate,omitempty"`
 	AnsweredAt    time.Time `json:"answered_at,omitzero"` // zero while a granted call is not answered yet
@@ -114,10 +112,8 @@ type Notice struct {
 }
 
 type account struct {
-	settings Settings
-	balance  float64
-	// included is the seconds the account's running allowances still hold.
-	included  float64
+	settings  Settings
+	balance   float64
 	own       string // the state from this account's own credit
 	state     string // the state pushed: the worse of its own and its parent's
 	warned    bool
@@ -133,9 +129,7 @@ type Credit struct {
 	Engine  Engine
 	Store   CreditStore
 	Parents Parents
-	// Allowances are the accounts' included seconds, which pay part of their calls while they last.
-	Allowances Allowances
-	Out        Publisher
+	Out     Publisher
 
 	mu       sync.Mutex
 	accounts map[contract.AccountRef]*account
@@ -181,9 +175,6 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a.balance, err = c.balance(ctx, ref); err != nil {
 		return nil, err
 	}
-	if a.included, err = c.includedLeft(ctx, ref); err != nil {
-		return nil, err
-	}
 	a.loaded = true
 	c.accounts[ref] = a
 	return a, nil
@@ -200,18 +191,13 @@ func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64,
 		return 0, fmt.Errorf("read balance of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	var sum float64
+	now := time.Now()
 	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
-		sum += b.GetValue()
+		if !b.IsExpiredAt(now) { // expired free credit is no longer spent
+			sum += b.GetValue()
+		}
 	}
 	return sum, nil
-}
-
-func (c *Credit) includedLeft(ctx context.Context, ref contract.AccountRef) (float64, error) {
-	units, err := c.Allowances.Left(ctx, ref, time.Now())
-	if err != nil {
-		return 0, fmt.Errorf("read included seconds of %s/%s: %w", ref.Tenant, ref.Account, err)
-	}
-	return float64(units) / unitScale, nil
 }
 
 // OnAccount takes an account's new settings.
@@ -232,8 +218,7 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	return c.refresh(ctx, ref, time.Now())
 }
 
-// OnMoney reads an account's balance and included seconds again after the engine charged or credited it or a plan
-// gave it seconds.
+// OnMoney reads an account's balance again after the engine charged or credited it.
 func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -242,9 +227,6 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef) error {
 		return err
 	}
 	if a.balance, err = c.balance(ctx, ref); err != nil {
-		return err
-	}
-	if a.included, err = c.includedLeft(ctx, ref); err != nil {
 		return err
 	}
 	return c.refresh(ctx, ref, time.Now())
@@ -258,11 +240,6 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	call := Call{CallID: m.CallID, Account: ref, Rate: rate, AnsweredAt: m.AnsweredAt}
-	if m.IncludedRate != "" {
-		if call.IncludedRate, err = strconv.ParseFloat(string(m.IncludedRate), 64); err != nil {
-			return fmt.Errorf("included_rate: %w", err)
-		}
-	}
 	if m.WholesaleRate != "" {
 		if call.WholesaleRate, err = strconv.ParseFloat(string(m.WholesaleRate), 64); err != nil {
 			return fmt.Errorf("wholesale_rate: %w", err)
@@ -335,22 +312,14 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 }
 
 // available is what the account can still spend: its balance and credit limit, less its calls' estimated cost and
-// the call time its grants hold, and, for a parent, less its children's calls at their wholesale rate. The included
-// seconds the account still has pay each call's included rate while they last; pool is what is left of them.
-func (c *Credit) available(ref contract.AccountRef, a *account, now time.Time) (avail, running, maxRate, pool float64) {
+// the call time its grants hold, and, for a parent, less its children's calls at their wholesale rate.
+func (c *Credit) available(ref contract.AccountRef, a *account, now time.Time) (avail, running, maxRate float64) {
 	avail = a.balance + a.settings.CreditLimit
-	pool = a.included
 	for _, call := range a.calls {
 		if call.EndedAt.IsZero() {
 			running++
 		}
-		held := call.heldSeconds(now)
-		covered := 0.0
-		if call.IncludedRate > 0 {
-			covered = min(pool, held)
-			pool -= covered
-		}
-		avail -= call.Rate*held - call.IncludedRate*covered
+		avail -= call.Rate * call.heldSeconds(now)
 		maxRate = max(maxRate, call.Rate)
 	}
 	for _, child := range c.accounts {
@@ -365,7 +334,7 @@ func (c *Credit) available(ref contract.AccountRef, a *account, now time.Time) (
 			maxRate = max(maxRate, call.WholesaleRate)
 		}
 	}
-	return avail, running, maxRate, pool
+	return avail, running, maxRate
 }
 
 // heldSeconds is the call time counted against its account: spent since answer, and granted but not yet spent.
@@ -390,13 +359,8 @@ func (c *Credit) ownState(ref contract.AccountRef, a *account, now time.Time) (s
 	if a.settings.Status != contract.AccountActive {
 		return StateExhausted, 0
 	}
-	avail, running, maxRate, pool := c.available(ref, a, now)
+	avail, running, maxRate := c.available(ref, a, now)
 	if avail <= 0 {
-		if pool > 0 {
-			// included seconds left: a call whose included rate is its whole rate costs nothing yet, so each call
-			// asks for a grant at its own rates instead of being refused
-			return StateLow, avail
-		}
 		return StateExhausted, avail
 	}
 	threshold := (running + 1) * maxRate * c.Config.GrantWindow.Seconds()
@@ -468,7 +432,7 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 		}
 		child := c.accounts[childRef]
 		if state := worse(childOwn, parentOwn); state != child.state || !child.published {
-			avail, _, _, _ := c.available(childRef, child, now)
+			avail, _, _ := c.available(childRef, child, now)
 			errs = append(errs, c.publish(ctx, childRef, child, state, avail, now))
 		}
 	}

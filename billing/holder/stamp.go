@@ -21,6 +21,9 @@ type Stamp struct {
 	WholesaleCard string           `json:"wholesale_card,omitempty"`
 	Rate          contract.Decimal `json:"rate"`
 	WholesaleRate contract.Decimal `json:"wholesale_rate,omitempty"`
+	// Burst marks a call that came while the account already had as many calls under way as its concurrency: the
+	// runtime took it past the plan's lines, and its duration is also charged as burst_seconds.
+	Burst bool `json:"burst,omitempty"`
 }
 
 // Cards keeps calls' stamps and the per-minute rows of price cards.
@@ -50,6 +53,9 @@ func stampOf(ctx context.Context, st state, tenant, account, callID, card, whole
 	}
 	s := Stamp{Card: card, WholesaleCard: wholesaleCard, Rate: rate, WholesaleRate: wholesaleRate}
 	var err error
+	if s.Burst, err = pastLines(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}, callID); err != nil {
+		return Stamp{}, err
+	}
 	if s.Card == "" {
 		if s.Card, err = cardOf(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}); err != nil {
 			return Stamp{}, err
@@ -77,6 +83,29 @@ func stampOf(ctx context.Context, st state, tenant, account, callID, card, whole
 		}
 	}
 	return st.Cards.Stamp(ctx, callID, s)
+}
+
+// pastLines reports whether the account already has as many other calls under way as its concurrency allows, so the
+// call is one the runtime took past the plan's lines. An account billing sets no concurrency for has no burst.
+func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID string) (bool, error) {
+	s, err := st.Settings.Settings(ctx, ref)
+	if err != nil {
+		return false, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
+	}
+	if s == nil || s.Concurrency == nil {
+		return false, nil
+	}
+	calls, err := st.Settings.Calls(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read the calls under way: %w", err)
+	}
+	others := 0
+	for _, c := range calls {
+		if c.Account == ref && c.CallID != callID && c.EndedAt.IsZero() {
+			others++
+		}
+	}
+	return others >= *s.Concurrency, nil
 }
 
 // cardOf is the card the account is on; an account without one cannot be priced.

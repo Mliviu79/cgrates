@@ -65,6 +65,8 @@ type state struct {
 // SettingsReader reads an account's settings; nil when the holder has none.
 type SettingsReader interface {
 	Settings(ctx context.Context, a contract.AccountRef) (*Settings, error)
+	// Calls are the calls under way, which tell whether a new call comes past its account's lines.
+	Calls(ctx context.Context) ([]Call, error)
 }
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.
@@ -145,6 +147,11 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		if err != nil {
 			return nil, err
 		}
+		burst, err := burstOf(ctx, eng, st, m)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, burst...)
 		models, err := st.Calls.Models(ctx, m.CallID)
 		if err != nil {
 			return nil, fmt.Errorf("read the call's models: %w", err)
@@ -189,6 +196,29 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		out = append(out, charges...)
 	}
 	return out, nil
+}
+
+// burstOf charges a burst call's duration a second time as dimension burst_seconds (key <duration line>/burst), under
+// either billing method: the premium for a call past the plan's lines. A card with no burst_seconds row adds nothing.
+func burstOf(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
+	stamp, err := st.Cards.Stamped(ctx, m.CallID)
+	if err != nil {
+		return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+	}
+	if stamp == nil || !stamp.Burst {
+		return nil, nil
+	}
+	item := *m
+	item.Dimension, item.LineID = contract.DimensionBurstSeconds, m.LineID+"/burst"
+	payers, err := payersOf(ctx, st, &item)
+	if err != nil {
+		return nil, err
+	}
+	out, err := chargeItem(ctx, eng, payers, &item, item.LineID, anyMethod)
+	if errors.Is(err, errNoPrice) {
+		return nil, nil
+	}
+	return out, err
 }
 
 // payersOf returns the account and, when it has one, its parent at the wholesale card.

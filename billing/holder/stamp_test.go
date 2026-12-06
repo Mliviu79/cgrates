@@ -5,7 +5,9 @@ package holder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 )
@@ -107,5 +109,66 @@ func TestAResellersCustomersCallIsStampedWithBothCards(t *testing.T) {
 	}
 	if answered.WholesaleCardVersion != "wholesale" || answered.Rate != "0.002" || answered.WholesaleRate != "0.001" {
 		t.Fatalf("answer %+v, want both cards and rates", answered)
+	}
+}
+
+// A call answered while its account already has as many calls under way as its concurrency came past the plan's
+// lines: its duration is charged again as burst_seconds. One within the lines, or with no burst row on its card, adds
+// nothing.
+func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		running  int
+		unpriced bool
+		want     bool
+	}{
+		{"within the lines", 1, false, false},
+		{"past the lines", 2, false, true},
+		{"past the lines, no burst row", 2, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := st(newFakeParents())
+			eng := &fakeEngine{cost: 0.01}
+			if tc.unpriced {
+				eng.unpriced = map[string]bool{"card-9/platform|burst_seconds": true}
+			}
+			store := s.Settings.(*fakeCreditStore)
+			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+			lines := 2
+			store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9", Concurrency: &lines}
+			for i := range tc.running {
+				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme}
+			}
+			// an ended call no longer holds a line
+			store.calls["ended"] = Call{CallID: "ended", Account: acme, EndedAt: time.Now()}
+			answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered_unstamped.json")
+			if _, err := apply(t.Context(), eng, s, answered); err != nil {
+				t.Fatal(err)
+			}
+			duration := decodeFixture(t, contract.SubjectUsage, "usage_call_seconds.json").(*contract.Usage)
+			duration.CallID, duration.LineID, duration.Tenant, duration.Account = "01JF8Z5Q3U",
+				"01JF8Z5Q3U/call_seconds", "platform", "acc-acme"
+			duration.CardVersion = ""
+			charges, err := apply(t.Context(), eng, s, duration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var burst []contract.Charge
+			for _, c := range charges {
+				if c.Dimension == contract.DimensionBurstSeconds {
+					burst = append(burst, c)
+				}
+			}
+			if !tc.want {
+				if len(burst) != 0 {
+					t.Fatalf("burst charges %+v, want none", burst)
+				}
+				return
+			}
+			if len(burst) != 1 || burst[0].Key != "01JF8Z5Q3U/call_seconds/burst" || !burst[0].Billed ||
+				burst[0].Count != duration.Count {
+				t.Fatalf("burst charges %+v, want the duration once more, billed", burst)
+			}
+		})
 	}
 }

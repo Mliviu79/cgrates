@@ -137,6 +137,10 @@ const (
 // DimensionCallSeconds is the dimension of a call's duration line, sent once per call.
 const DimensionCallSeconds = "call_seconds"
 
+// DimensionBurstSeconds is the dimension the holder charges a burst call's duration under a second time: a call that
+// came while its account had as many calls under way as its concurrency. Its price is the card's burst_seconds row.
+const DimensionBurstSeconds = "burst_seconds"
+
 // Credit adds an entry to an account's credits once per CreditID. Source says where it came from: a top-up never
 // expires; every other source may end at ExpiresAt. No credit ever goes below zero. Usage is debited from the credits
 // in order: plan credit first, then the soonest expiring, then credits without expiry, top-ups last.

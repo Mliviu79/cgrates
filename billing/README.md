@@ -75,7 +75,7 @@ Usage is debited in a fixed order, set by the balances' weights: the plan's cred
 expiry, then credit without expiry, and the top-ups last. Equal weights go by balance id, so the order never
 depends on how the balances were stored. The engine never splits one increment across two credits: a remainder
 smaller than one increment stays on its credit. Credit states count only balances that have not expired. An
-account's `concurrency` (its plan's lines plus extra lines) goes to the runtime with the entitlement, and so do its plan `options` (recording, burst lines, events, add-ons), which the holder carries without reading; an account message always writes the entitlement again.
+account's `concurrency` (its plan's lines plus extra lines) goes to the runtime with the entitlement, and so do its plan `options` (recording, burst lines, events, add-ons), which the holder carries without reading; an account message always writes the entitlement again. A call answered while its account already has `concurrency` calls under way came past the plan's lines (the runtime admits up to lines plus the plan's burst lines): it is stamped burst, and its duration is charged a second time as `burst_seconds` at the card's row (none: nothing added).
 
 ## Credit states
 

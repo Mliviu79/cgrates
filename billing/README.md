@@ -29,15 +29,16 @@ its card and to the parent at `wholesale_card_version`, each with its own key. P
 
 ## Billing methods and provider cost
 
-A call reports each role (base, STT, LLM, TTS, realtime, evals...) twice: as call seconds (dimension
-`call_seconds`) and as the role's own usage (tokens, characters, audio seconds). The account's `billing_methods`
-(role or `*` to `minute` or `usage`, default minute) say which of the two is charged; the entitlement carries them
-to the runtime, which stamps them on the call at admission, and each usage line arrives with `bill` = `charge` or
-`rate`. A charged line paid with our key (`key_owner` platform) takes money; every other line is only rated, so
+A call reports its conversation seconds once (dimension `call_seconds`, priced at the call's per-minute rate) and
+its providers' own usage (tokens, characters, audio seconds, in whatever unit each provider bills). The account's
+`billing_method` (`minute`, the default, or `usage`) says which of the two is charged; the entitlement carries it to
+the runtime, which stamps it on the call at admission, and each usage line arrives with `bill` = `charge` or `rate`.
+A charged line paid with our key (`key_owner` platform) takes money; every other line is only rated, so
 switching methods needs no new data and both methods can be compared on real calls. A line naming
 `cost_card_version` is also priced at that card of the `platform` tenant (engine `GetCost`, nothing debited): what
 it costs us, published as `provider_cost` on the charge to the account that pays us: the account's own charge,
 or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
+What was charged less the provider cost is the call's profit or loss.
 
 ## Included seconds and concurrency
 

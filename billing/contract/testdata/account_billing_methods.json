@@ -1,1 +1,0 @@
-{"v":1,"tenant":"r-acme","account":"acc-1","currency":"EUR","status":"active","credit_limit":"0","budgets":[{"scope":"campaign","id":"camp-1","amount":"20.00","period":"month"}],"billing_methods":{"*":"minute","llm":"usage","tts":"usage"}}

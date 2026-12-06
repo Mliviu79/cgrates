@@ -120,10 +120,10 @@ type Usage struct {
 	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
 	// Bill says whether the line takes money from the account (charge) or is only priced (rate), as decided at
-	// admission from the account's billing methods (see BillingMethods); a line paid with the tenant's own key never
-	// takes money whatever Bill says.
+	// admission from the account's billing method (see Account.BillingMethod); a line paid with the tenant's own key
+	// never takes money whatever Bill says.
 	Bill Bill `json:"bill"`
-	// WholesaleBill is Bill for the parent's charge, decided from the parent's billing methods; empty means Bill.
+	// WholesaleBill is Bill for the parent's charge, decided from the parent's billing method; empty means Bill.
 	WholesaleBill Bill `json:"wholesale_bill,omitempty"`
 	// CostCardVersion, when set, prices the line at what it costs us, from a card of the platform tenant; a line
 	// paid with the tenant's own key costs us nothing and is not priced there.
@@ -139,20 +139,18 @@ const (
 	BillRate   Bill = "rate"
 )
 
-// Billing methods: how an account pays for one role of a call. A call reports each role twice, as call seconds
-// (dimension DimensionCallSeconds) and as the role's own usage (tokens, characters, audio seconds); the method
-// says which of the two is charged, and the other is only rated, so either can be switched on with the data
-// already recorded.
+// Billing methods: how an account pays for its calls. A call reports its conversation seconds once (one line of
+// dimension DimensionCallSeconds, priced at the call's per-minute rate) and its providers' own usage (tokens,
+// characters, audio seconds, in whatever unit each provider bills). The method says which of the two is charged;
+// the other is only rated, so either can be switched on with the data already recorded. What the providers' usage
+// cost us (Usage.CostCardVersion) against what was charged is the call's profit or loss.
 const (
-	MethodMinute = "minute" // the role's call seconds are charged
-	MethodUsage  = "usage"  // the role's own usage is charged
+	MethodMinute = "minute" // the call seconds are charged; the default
+	MethodUsage  = "usage"  // the providers' usage is charged
 )
 
-// DimensionCallSeconds is the dimension of a role's call-second line.
+// DimensionCallSeconds is the dimension of a call's conversation-seconds line.
 const DimensionCallSeconds = "call_seconds"
-
-// MethodAny is the key of BillingMethods that applies to every role not named.
-const MethodAny = "*"
 
 // TopUp adds money to an account's balance; the key is TopUpID.
 type TopUp struct {
@@ -177,9 +175,9 @@ type Account struct {
 	// Parent is the account charged a second time for this account's usage, at its own card: a reseller's account
 	// for its customers. A parent has no parent.
 	Parent *AccountRef `json:"parent,omitempty"`
-	// BillingMethods maps a role (or MethodAny) to MethodMinute or MethodUsage; empty means minute for every role.
-	// The holder hands it to the runtime with the account's entitlement, which stamps it on each call at admission.
-	BillingMethods map[string]string `json:"billing_methods,omitempty"`
+	// BillingMethod is MethodMinute or MethodUsage; empty means minute. The holder hands it to the runtime with the
+	// account's entitlement, which stamps it on each call at admission.
+	BillingMethod string `json:"billing_method,omitempty"`
 	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
 	// sets no limit. The holder hands it to the runtime with the entitlement.
 	Concurrency *int `json:"concurrency,omitempty"`
@@ -390,10 +388,10 @@ func (m *Account) check() error {
 			return errors.New("parent is the account itself")
 		}
 	}
-	for role, method := range m.BillingMethods {
-		if role == "" || method != MethodMinute && method != MethodUsage {
-			return fmt.Errorf("billing_methods[%q] = %q: a role takes minute or usage", role, method)
-		}
+	switch m.BillingMethod {
+	case "", MethodMinute, MethodUsage:
+	default:
+		return fmt.Errorf("billing_method %q is not minute or usage", m.BillingMethod)
 	}
 	switch m.Status {
 	case AccountActive, AccountSuspended, AccountClosed:

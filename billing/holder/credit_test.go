@@ -327,17 +327,17 @@ func TestSuspendedAccountGetsNoGrant(t *testing.T) {
 	}
 }
 
-func TestEntitlementCarriesBillingMethodsAndConcurrency(t *testing.T) {
+func TestEntitlementCarriesBillingMethodAndConcurrency(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
 	lines := 12
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
 		Currency: "EUR", Status: contract.AccountActive, CreditLimit: "0", Concurrency: &lines,
-		BillingMethods: map[string]string{"llm": contract.MethodUsage}}); err != nil {
+		BillingMethod: contract.MethodUsage}); err != nil {
 		t.Fatal(err)
 	}
 	e := f.out.last["platform.a"]
-	if e.Concurrency == nil || *e.Concurrency != 12 || e.BillingMethods["llm"] != contract.MethodUsage {
+	if e.Concurrency == nil || *e.Concurrency != 12 || e.BillingMethod != contract.MethodUsage {
 		t.Fatalf("entitlement %+v", e)
 	}
 }

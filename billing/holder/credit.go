@@ -61,10 +61,10 @@ type Call struct {
 
 // Settings is what an account message sets for the credit states.
 type Settings struct {
-	Status         string            `json:"status"`
-	CreditLimit    float64           `json:"credit_limit"`
-	BillingMethods map[string]string `json:"billing_methods,omitempty"`
-	Concurrency    *int              `json:"concurrency,omitempty"`
+	Status        string  `json:"status"`
+	CreditLimit   float64 `json:"credit_limit"`
+	BillingMethod string  `json:"billing_method,omitempty"`
+	Concurrency   *int    `json:"concurrency,omitempty"`
 }
 
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
@@ -95,8 +95,8 @@ type Entitlement struct {
 	Account     string `json:"account"`
 	Status      string `json:"status"`
 	CreditState string `json:"credit_state"`
-	// BillingMethods are the account's (see contract.Account): the runtime stamps them on each call at admission.
-	BillingMethods map[string]string `json:"billing_methods,omitempty"`
+	// BillingMethod is the account's (see contract.Account): the runtime stamps it on each call at admission.
+	BillingMethod string `json:"billing_method,omitempty"`
 	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
 	Concurrency *int      `json:"concurrency,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -221,7 +221,7 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 		return fmt.Errorf("credit_limit: %w", err)
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-	s := Settings{Status: m.Status, CreditLimit: limit, BillingMethods: m.BillingMethods,
+	s := Settings{Status: m.Status, CreditLimit: limit, BillingMethod: m.BillingMethod,
 		Concurrency: m.Concurrency}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
@@ -479,7 +479,7 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 	now time.Time) error {
 	prev := a.state
 	if err := c.Out.Entitle(ctx, Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-		Status: a.settings.Status, CreditState: state, BillingMethods: a.settings.BillingMethods,
+		Status: a.settings.Status, CreditState: state, BillingMethod: a.settings.BillingMethod,
 		Concurrency: a.settings.Concurrency, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}

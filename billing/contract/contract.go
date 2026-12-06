@@ -172,6 +172,10 @@ type Account struct {
 	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
 	// sets no limit. The holder hands it to the runtime with the entitlement.
 	Concurrency *int `json:"concurrency,omitempty"`
+	// TimeZone (IANA) and Anchor are the plan subscription's: budgets' days and weeks start at the Anchor's time of
+	// day in TimeZone, cycles at its anniversaries. Absent without a subscription.
+	TimeZone string     `json:"time_zone,omitempty"`
+	Anchor   *time.Time `json:"anchor,omitempty"`
 }
 
 // AccountRef names an account in a tenant.
@@ -187,13 +191,28 @@ const (
 	AccountClosed    = "closed"
 )
 
-// Budget caps the spend of an organization or a campaign inside an account.
+// Budget caps what the account (ScopeOrg, no ID) or one of its campaigns (ScopeCampaign, its ID) spends from its
+// credits in a period: a day or a week (in the account's TimeZone, starting at its Anchor's time of day), the
+// billing cycle (from the Anchor's anniversaries) or overall. A campaign holds at most one budget per period. At 0
+// the work it covers stops. WarnAt lists the percentages of the budget at which the user is warned; empty is none.
 type Budget struct {
 	Scope  string  `json:"scope"`
-	ID     string  `json:"id"`
+	ID     string  `json:"id,omitempty"`
 	Amount Decimal `json:"amount"`
 	Period string  `json:"period"`
+	WarnAt []int   `json:"warn_at"`
 }
+
+// Budget scopes and periods.
+const (
+	ScopeOrg      = "org"
+	ScopeCampaign = "campaign"
+
+	PeriodDay     = "day"
+	PeriodWeek    = "week"
+	PeriodCycle   = "cycle"
+	PeriodOverall = "overall"
+)
 
 // Prices is one version of a tenant's price card. A version never changes once sent.
 type Prices struct {
@@ -334,6 +353,39 @@ func (m *Credit) check() error {
 	return nil
 }
 
+func checkBudgets(budgets []Budget) error {
+	seen := map[[3]string]bool{}
+	for i, b := range budgets {
+		switch {
+		case b.Scope == ScopeOrg && b.ID != "":
+			return fmt.Errorf("budgets[%d]: an org budget covers the account and takes no id", i)
+		case b.Scope == ScopeCampaign && b.ID == "":
+			return fmt.Errorf("budgets[%d]: a campaign budget names its campaign", i)
+		case b.Scope != ScopeOrg && b.Scope != ScopeCampaign:
+			return fmt.Errorf("budgets[%d].scope %q is neither org nor campaign", i, b.Scope)
+		}
+		switch b.Period {
+		case PeriodDay, PeriodWeek, PeriodCycle, PeriodOverall:
+		default:
+			return fmt.Errorf("budgets[%d].period %q is not day, week, cycle or overall", i, b.Period)
+		}
+		if !b.Amount.valid() || b.Amount[0] == '-' {
+			return fmt.Errorf("budgets[%d].amount %q is not a decimal of zero or more", i, b.Amount)
+		}
+		for _, w := range b.WarnAt {
+			if w < 1 || w > 99 {
+				return fmt.Errorf("budgets[%d].warn_at %d is not 1 to 99", i, w)
+			}
+		}
+		k := [3]string{b.Scope, b.ID, b.Period}
+		if seen[k] {
+			return fmt.Errorf("budgets[%d]: a second %s budget for %s %s", i, b.Period, b.Scope, b.ID)
+		}
+		seen[k] = true
+	}
+	return nil
+}
+
 func (m *Account) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
@@ -363,16 +415,16 @@ func (m *Account) check() error {
 	default:
 		return fmt.Errorf("status %q is not active, suspended or closed", m.Status)
 	}
-	for i, b := range m.Budgets {
-		if b.Scope != "org" && b.Scope != "campaign" {
-			return fmt.Errorf("budgets[%d].scope %q is neither org nor campaign", i, b.Scope)
+	if err := checkBudgets(m.Budgets); err != nil {
+		return err
+	}
+	if m.TimeZone != "" {
+		if _, err := time.LoadLocation(m.TimeZone); err != nil {
+			return fmt.Errorf("time_zone: %w", err)
 		}
-		if b.ID == "" || b.Period == "" {
-			return fmt.Errorf("budgets[%d] has no id or period", i)
-		}
-		if !b.Amount.valid() || b.Amount[0] == '-' {
-			return fmt.Errorf("budgets[%d].amount %q is not a decimal of zero or more", i, b.Amount)
-		}
+	}
+	if (m.TimeZone == "") != (m.Anchor == nil) {
+		return errors.New("time_zone and anchor come together")
 	}
 	if m.Concurrency != nil && *m.Concurrency < 0 {
 		return fmt.Errorf("concurrency %d is negative", *m.Concurrency)

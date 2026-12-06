@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"acc-1","currency":"EUR","status":"active","budgets":[{"scope":"org","amount":"5","period":"day","warn_at":[100]}]}

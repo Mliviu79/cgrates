@@ -21,4 +21,4 @@ data/docker/scratch/cgr-engine
 data/docker/scratch/cgr-console
 data/docker/scratch/cgr-loader
 data/docker/scratch/cgr-migrator
-data/docker/scratch/cgr-tester
+data/docker/scratch/cgr-tester/cgr-billing

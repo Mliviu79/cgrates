@@ -29,8 +29,8 @@ const unitScale = 1_000_000
 // mainBalance is the monetary balance top-ups go to and usage is debited from.
 const mainBalance = "main"
 
-// ratingActivation activates every card's rating plans from the start: a card is chosen by its version, stamped at
-// admission, never by time.
+// ratingActivation activates every sheet's rating plans from the start: a call's sheets are chosen when it is
+// answered, never by the engine's clock.
 const ratingActivation = "2000-01-01T00:00:00Z"
 
 // errRefused is a message that the contract allows on its own but the holder's state does not, such as an account
@@ -58,8 +58,10 @@ type state struct {
 	Settings SettingsReader
 	// Calls joins each call's duration with the models it used.
 	Calls CallLines
-	// Cards keeps calls' stamps and price cards' per-minute rates.
+	// Cards keeps calls' stamps and the sheets their models are priced at.
 	Cards Cards
+	// Sheets asks what a card charges for a model.
+	Sheets Sheets
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -74,7 +76,7 @@ type SettingsReader interface {
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
-		if err := stampUsage(ctx, st, m); err != nil {
+		if err := stampUsage(ctx, eng, st, m); err != nil {
 			return nil, err
 		}
 		return applyUsage(ctx, eng, st, m)
@@ -82,25 +84,9 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 		return nil, applyCredit(ctx, eng, m)
 	case *contract.Account:
 		return nil, applyAccount(ctx, eng, st.Parents, m)
-	case *contract.Prices:
-		if m.Kind == contract.CardKindCost && m.Tenant != costTenant {
-			return nil, fmt.Errorf("%w: cost card %s on tenant %s: cost cards belong to %s", errRefused,
-				m.CardVersion, m.Tenant, costTenant)
-		}
-		if err := applyPrices(ctx, eng, m); err != nil {
-			return nil, err
-		}
-		if m.Kind == contract.CardKindCost {
-			return nil, nil
-		}
-		rates, err := cardRates(m)
-		if err != nil {
-			return nil, fmt.Errorf("%w: card %s: %v", errRefused, m.CardVersion, err)
-		}
-		return nil, st.Cards.PutRates(ctx, m.Tenant, m.CardVersion, rates)
 	case *contract.CallAnswered:
 		// the answer drives the credit state, which the usage lines settle; its stamp prices them
-		return nil, stampAnswered(ctx, st, m)
+		return nil, stampAnswered(ctx, eng, st, m)
 	case *contract.CallEnded:
 		return nil, nil
 	default:
@@ -139,16 +125,24 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	if err != nil {
 		return nil, err
 	}
+	pr := pricing{eng: eng, st: st, callID: m.CallID, at: m.OccurredAt}
+	stamp, err := st.Cards.Stamped(ctx, m.CallID)
+	if err != nil {
+		return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+	}
+	if stamp != nil && !stamp.At.IsZero() {
+		pr.at = stamp.At
+	}
 	if m.Dimension == contract.DimensionCallSeconds {
 		duration, err := st.Calls.Duration(ctx, *m)
 		if err != nil {
 			return nil, fmt.Errorf("record the call's duration: %w", err)
 		}
-		out, err := chargeItem(ctx, eng, payers, m, m.LineID, anyMethod)
+		out, err := chargeItem(ctx, pr, payers, m, m.LineID, anyMethod)
 		if err != nil {
 			return nil, err
 		}
-		burst, err := burstOf(ctx, eng, st, m)
+		burst, err := burstOf(ctx, pr, m)
 		if err != nil {
 			return nil, err
 		}
@@ -158,7 +152,7 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 			return nil, fmt.Errorf("read the call's models: %w", err)
 		}
 		for _, model := range models {
-			charges, err := chargeMinutes(ctx, eng, payers, &duration, &model)
+			charges, err := chargeMinutes(ctx, pr, payers, &duration, &model)
 			if err != nil {
 				return nil, err
 			}
@@ -167,9 +161,9 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		return out, nil
 	}
 	if m.Model == contract.ModelPlatform {
-		return platformItem(ctx, eng, payers, m)
+		return platformItem(ctx, pr, payers, m)
 	}
-	out, err := chargeItem(ctx, eng, payers, m, m.LineID, contract.MethodUsage)
+	out, err := chargeItem(ctx, pr, payers, m, m.LineID, contract.MethodUsage)
 	if errors.Is(err, errNoPrice) {
 		// a dimension the card does not price moves no money: providers report more of their usage than a card
 		// needs to price, and one unpriced dimension must not hold up every line behind it
@@ -180,20 +174,23 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	}
 	if m.KeyOwner == contract.KeyOwnerPlatform && len(out) > 0 {
 		// the provider cost goes on the charge to the account that pays us: the platform's margin is read there, and
-		// a reseller's own tenant never carries what the line cost us; a line no cost card prices has no known cost
-		version, cost, err := providerCost(ctx, eng, m)
-		if err != nil && !errors.Is(err, errRating) {
+		// a reseller's own tenant never carries what the line cost us; a dimension with no base price has no known
+		// cost. The base price is the same at every card, so the sheet of the account that pays us tells it.
+		p, err := pr.sheet(ctx, payers[len(payers)-1], m)
+		if err != nil {
 			return nil, err
 		}
 		ours := &out[len(out)-1]
-		ours.CostCardVersion, ours.ProviderCost = version, cost
+		if ours.ProviderCost, ours.CostFrom, err = costOf(p.sheet, m.Dimension, m.Count); err != nil {
+			return nil, fmt.Errorf("%w: %s: %v", errRefused, m.LineID, err)
+		}
 	}
 	duration, err := st.Calls.Model(ctx, *m)
 	if err != nil {
 		return nil, fmt.Errorf("record the call's model: %w", err)
 	}
 	if duration != nil {
-		charges, err := chargeMinutes(ctx, eng, payers, duration, m)
+		charges, err := chargeMinutes(ctx, pr, payers, duration, m)
 		if err != nil {
 			return nil, err
 		}
@@ -205,8 +202,8 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 // platformItem charges one of the platform's own items other than the call's duration, a transfer or a stored
 // recording's seconds, under either billing method. It is no model's usage, so it adds no per-minute item, and has no
 // provider cost. A card with no row for it moves no money.
-func platformItem(ctx context.Context, eng Engine, payers []payer, m *contract.Usage) ([]contract.Charge, error) {
-	out, err := chargeItem(ctx, eng, payers, m, m.LineID, anyMethod)
+func platformItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage) ([]contract.Charge, error) {
+	out, err := chargeItem(ctx, pr, payers, m, m.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		return nil, nil
 	}
@@ -215,7 +212,8 @@ func platformItem(ctx context.Context, eng Engine, payers []payer, m *contract.U
 
 // burstOf charges a burst call's duration a second time as dimension burst_seconds (key <duration line>/burst), under
 // either billing method: the premium for a call past the plan's lines. A card with no burst_seconds row adds nothing.
-func burstOf(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
+func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Charge, error) {
+	st := pr.st
 	stamp, err := st.Cards.Stamped(ctx, m.CallID)
 	if err != nil {
 		return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
@@ -229,7 +227,7 @@ func burstOf(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]co
 	if err != nil {
 		return nil, err
 	}
-	out, err := chargeItem(ctx, eng, payers, &item, item.LineID, anyMethod)
+	out, err := chargeItem(ctx, pr, payers, &item, item.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		return nil, nil
 	}
@@ -278,12 +276,12 @@ func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, e
 const anyMethod = ""
 
 // chargeItem prices one item for every payer, taking money from those whose method is the item's.
-func chargeItem(ctx context.Context, eng Engine, payers []payer, m *contract.Usage, key,
+func chargeItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage, key,
 	itemMethod string) ([]contract.Charge, error) {
 	out := make([]contract.Charge, 0, len(payers))
 	for _, p := range payers {
 		bill := itemMethod == anyMethod || p.method == itemMethod
-		c, err := charge(ctx, eng, m, p.tenant, p.account, p.card, key+p.keySuffix, bill)
+		c, err := charge(ctx, pr, m, p, key+p.keySuffix, bill)
 		if err != nil {
 			return nil, err
 		}
@@ -296,15 +294,14 @@ func chargeItem(ctx context.Context, eng Engine, payers []payer, m *contract.Usa
 // chargeMinutes prices the call's duration at a model's per-minute row, once per call and model (the key). The
 // model's line says who paid for it: a model on the tenant's own key adds nothing to take. The card decides what a
 // minute of each model costs: a model it has no per-minute row for (a carrier's seconds, say) adds nothing.
-func chargeMinutes(ctx context.Context, eng Engine, payers []payer, duration,
+func chargeMinutes(ctx context.Context, pr pricing, payers []payer, duration,
 	model *contract.Usage) ([]contract.Charge, error) {
 	item := *duration
 	item.Role, item.Provider, item.Model, item.KeyOwner = model.Role, model.Provider, model.Model, model.KeyOwner
 	out := make([]contract.Charge, 0, len(payers))
 	for _, p := range payers {
 		bill := p.method == contract.MethodMinute
-		c, err := charge(ctx, eng, &item, p.tenant, p.account, p.card,
-			duration.LineID+"/"+model.Role+"/"+model.Model+p.keySuffix, bill)
+		c, err := charge(ctx, pr, &item, p, duration.LineID+"/"+model.Role+"/"+model.Model+p.keySuffix, bill)
 		if errors.Is(err, errNoPrice) {
 			continue
 		}
@@ -317,9 +314,48 @@ func chargeMinutes(ctx context.Context, eng Engine, payers []payer, duration,
 	return out, nil
 }
 
-// charge prices a line for an account at a card and, when bill is set and the line is paid with our key, takes
-// the price from the account; otherwise the line is only rated.
-func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string,
+// pricing reads a call's prices: each model's sheet at a card, as the prices stood when the call was answered.
+type pricing struct {
+	eng    Engine
+	st     state
+	callID string
+	at     time.Time
+}
+
+// sheet is the call's sheet of the line's model at the payer's card.
+func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced, error) {
+	return sheetFor(ctx, pr.eng, pr.st, pr.callID, pr.at, p.tenant, p.card, m.Provider, m.Model)
+}
+
+// charge prices a line for a payer at the call's sheet of the line's model and, when bill is set and the line is paid
+// with our key, takes the price from the account; otherwise the line is only rated. A dimension the sheet has no
+// price for is errNoPrice. A sheet the engine lost is loaded again.
+func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
+	bill bool) (contract.Charge, error) {
+	sheet, err := pr.sheet(ctx, p, m)
+	if err != nil {
+		return contract.Charge{}, err
+	}
+	if !sheet.has(m.Dimension) {
+		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
+			m.Dimension, m.Provider, m.Model)
+	}
+	c, err := rate(ctx, pr.eng, m, p.tenant, p.account, sheet.id, key, bill)
+	if errors.Is(err, errNoPrice) {
+		if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
+			return contract.Charge{}, err
+		}
+		c, err = rate(ctx, pr.eng, m, p.tenant, p.account, sheet.id, key, bill)
+	}
+	if err != nil {
+		return contract.Charge{}, err
+	}
+	c.CardVersion = p.card
+	return c, nil
+}
+
+// rate prices a line at a sheet in the engine, debiting the account when billed.
+func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, sheetID, key string,
 	bill bool) (contract.Charge, error) {
 	usage, err := scaled(m.Count)
 	if err != nil {
@@ -344,7 +380,7 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 				utils.RequestType:  reqType,
 				utils.Tenant:       tenant,
 				utils.AccountField: account,
-				utils.Subject:      ratingSubject(cardVersion, m.Model),
+				utils.Subject:      sheetSubject(sheetID),
 				utils.Category:     escape(m.Dimension),
 				utils.Destination:  utils.MetaAny,
 				utils.SetupTime:    m.OccurredAt,
@@ -385,7 +421,7 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: tenant,
 		Account: account, OrgID: m.OrgID, CampaignID: m.CampaignID, OccurredAt: m.OccurredAt, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
-		CardVersion: cardVersion, Billed: billed, Debits: debits,
+		Billed: billed, Debits: debits,
 		Cost: contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil
 }
 
@@ -431,61 +467,6 @@ func debitsOf(details any) ([]contract.Debit, error) {
 		out = append(out, d)
 	}
 	return out, nil
-}
-
-// costTenant holds the cards that price what usage costs us.
-const costTenant = "platform"
-
-// providerCost prices a line at the cost card in effect when it happened: what the provider charges us for it.
-// Nothing is debited. A line no cost card prices has no provider cost (empty version and cost): its charge still
-// applies, and the missing cost shows in the charge feed rather than stopping the stream.
-func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (string, contract.Decimal, error) {
-	usage, err := scaled(m.Count)
-	if err != nil {
-		return "", "", fmt.Errorf("count: %w", err)
-	}
-	var ec engine.EventCost
-	err = eng.Call(ctx, utils.APIerSv1GetCost, &v1.AttrGetCost{Tenant: costTenant, Category: escape(m.Dimension),
-		Subject: costSubject(m.Provider, m.Model), AnswerTime: m.OccurredAt.Format(time.RFC3339),
-		Destination: utils.MetaAny, Usage: strconv.FormatInt(int64(usage), 10)}, &ec)
-	if err != nil && strings.Contains(err.Error(), utils.ErrRatingPlanNotFound.Error()) {
-		return "", "", nil
-	}
-	if err != nil {
-		return "", "", fmt.Errorf("%w: %s at the cost cards: %v", errRating, m.LineID, err)
-	}
-	version := ""
-	for _, rf := range ec.RatingFilters {
-		if id, ok := rf[utils.RatingPlanID].(string); ok {
-			if v, ok := costCardOf(id); ok {
-				version = v
-			}
-		}
-	}
-	return version, contract.Decimal(strconv.FormatFloat(ec.GetCost(), 'f', MinRoundingDecimals, 64)), nil
-}
-
-// costSubject names the engine rating subject of one model across the cost cards: each cost card adds its rating
-// plan to it, active from the card's effective time.
-func costSubject(provider, model string) string {
-	return "cost/" + escape(provider) + "/" + escape(model)
-}
-
-// costPlanPrefix starts the rating plan id of a cost card row; the version follows, so a priced line names its card.
-const costPlanPrefix = "RPC_"
-
-func costPlanID(version, provider, model, dimension string) string {
-	return costPlanPrefix + version + "_" + idOf(provider, model, dimension)
-}
-
-// costCardOf returns the cost card version of a rating plan id made by costPlanID.
-func costCardOf(planID string) (string, bool) {
-	rest, ok := strings.CutPrefix(planID, costPlanPrefix)
-	i := strings.LastIndexByte(rest, '_')
-	if !ok || i <= 0 {
-		return "", false
-	}
-	return rest[:i], true
 }
 
 // applyCredit adds a credit once per id. Top-ups go to the main balance, which never expires and is spent last;
@@ -559,90 +540,6 @@ func applyAccount(ctx context.Context, eng Engine, parents Parents, m *contract.
 	return parents.SetParent(ctx, m.Tenant, m.Account, m.Parent)
 }
 
-// applyPrices loads each row of a card as its own rating plan and binds it to the card's rating subject for the
-// row's model, under the row's dimension.
-func applyPrices(ctx context.Context, eng Engine, m *contract.Prices) error {
-	tpID := "card_" + idOf(m.Tenant, m.CardVersion)
-	for _, row := range m.Rows {
-		if err := loadRow(ctx, eng, tpID, m, row); err != nil {
-			return fmt.Errorf("%s %s: %w", row.Model, row.Dimension, err)
-		}
-	}
-	return nil
-}
-
-func loadRow(ctx context.Context, eng Engine, tpID string, m *contract.Prices, row contract.PriceRow) error {
-	unit, err := scaled(row.Unit)
-	if err != nil {
-		return fmt.Errorf("unit: %w", err)
-	}
-	price, err := strconv.ParseFloat(string(row.UnitPrice), 64)
-	if err != nil {
-		return fmt.Errorf("unit_price: %w", err)
-	}
-	id := idOf(m.Tenant, m.CardVersion, row.Provider, row.Model, row.Dimension)
-	planID := "RP_" + id
-	profile := &utils.AttrSetRatingProfile{
-		Tenant: m.Tenant, Category: escape(row.Dimension), Subject: ratingSubject(m.CardVersion, row.Model),
-		Overwrite:             true,
-		RatingPlanActivations: []*utils.TPRatingActivation{{ActivationTime: ratingActivation, RatingPlanId: planID}},
-	}
-	if m.Kind == contract.CardKindCost {
-		// one subject per model across cost cards, each card active from its effective time
-		planID = costPlanID(m.CardVersion, row.Provider, row.Model, row.Dimension)
-		profile = &utils.AttrSetRatingProfile{
-			Tenant: m.Tenant, Category: escape(row.Dimension), Subject: costSubject(row.Provider, row.Model),
-			RatingPlanActivations: []*utils.TPRatingActivation{{
-				ActivationTime: m.EffectiveAt.UTC().Format(time.RFC3339), RatingPlanId: planID}},
-		}
-	}
-	var reply string
-	calls := []struct {
-		method string
-		args   any
-	}{
-		{utils.APIerSv1SetTPRate, &utils.TPRateRALs{TPid: tpID, ID: "RT_" + id, RateSlots: []*utils.RateSlot{{
-			Rate:               price,
-			RateUnit:           strconv.FormatInt(int64(unit), 10),
-			RateIncrement:      strconv.Itoa(unitScale), // one counted unit
-			GroupIntervalStart: "0",
-		}}}},
-		{utils.APIerSv1SetTPDestinationRate, &utils.TPDestinationRate{TPid: tpID, ID: "DR_" + id,
-			DestinationRates: []*utils.DestinationRate{{
-				DestinationId: utils.MetaAny, RateId: "RT_" + id,
-				RoundingMethod: utils.MetaRoundingMiddle, RoundingDecimals: 12,
-			}}}},
-		{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: planID,
-			RatingPlanBindings: []*utils.TPRatingPlanBinding{{
-				DestinationRatesId: "DR_" + id, TimingId: utils.MetaAny, Weight: 10,
-			}}}},
-		{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: planID}},
-	}
-	for _, c := range calls {
-		if err := eng.Call(ctx, c.method, c.args, &reply); err != nil {
-			return fmt.Errorf("%s: %w", c.method, err)
-		}
-	}
-	if m.Kind == contract.CardKindCost {
-		// the profile keeps every card's activation, so a replayed card must not add its own twice
-		var rp engine.RatingProfile
-		err := eng.Call(ctx, utils.APIerSv1GetRatingProfile, &utils.AttrGetRatingProfile{Tenant: m.Tenant,
-			Category: profile.Category, Subject: profile.Subject}, &rp)
-		if err != nil && err.Error() != utils.ErrNotFound.Error() {
-			return fmt.Errorf("%s: %w", utils.APIerSv1GetRatingProfile, err)
-		}
-		for _, a := range rp.RatingPlanActivations {
-			if a.RatingPlanId == planID {
-				return nil
-			}
-		}
-	}
-	if err := eng.Call(ctx, utils.APIerSv1SetRatingProfile, profile, &reply); err != nil {
-		return fmt.Errorf("%s: %w", utils.APIerSv1SetRatingProfile, err)
-	}
-	return nil
-}
-
 // scaled turns a decimal count of units into engine usage, refusing more than six decimals.
 func scaled(d contract.Decimal) (time.Duration, error) {
 	r, ok := new(big.Rat).SetString(string(d))
@@ -657,12 +554,6 @@ func scaled(d contract.Decimal) (time.Duration, error) {
 		return 0, fmt.Errorf("%q is too large", d)
 	}
 	return time.Duration(r.Num().Int64()), nil
-}
-
-// ratingSubject names the engine rating subject of one model on one card. A version is immutable, so the
-// engine's cached rating plans never go stale.
-func ratingSubject(cardVersion, model string) string {
-	return escape(cardVersion) + "/" + escape(model)
 }
 
 // escape keeps the engine's key separator out of names it builds keys from.

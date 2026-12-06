@@ -21,7 +21,6 @@ func subjectOf(t *testing.T, name string) string {
 		"usage":         SubjectUsage,
 		"credit":        SubjectCredit,
 		"account":       SubjectAccount,
-		"prices":        SubjectPrices,
 	} {
 		if strings.HasPrefix(name, prefix) {
 			return subject
@@ -130,5 +129,48 @@ func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("%s encoded again as\n%s", path, again)
 		}
+	}
+}
+
+func TestSheetFixturesDecodeAndEncodeUnchanged(t *testing.T) {
+	for path, decode := range map[string]func([]byte) (any, error){
+		"sheet/request.json":      func(b []byte) (any, error) { return DecodeSheetRequest(b) },
+		"sheet/sheet.json":        func(b []byte) (any, error) { return DecodeSheet(b) },
+		"sheet/unknown_card.json": func(b []byte) (any, error) { return DecodeSheet(b) },
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := decode(data)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			again, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want, got map[string]any
+			if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(again, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("encoded again as\n%s\nwant\n%s", again, data)
+			}
+		})
+	}
+}
+
+func TestASheetPricingADimensionTwiceIsRefused(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "sheet", "refused_twice.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeSheet(data); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("DecodeSheet = %v, want ErrInvalid", err)
 	}
 }

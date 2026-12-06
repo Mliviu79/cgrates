@@ -50,7 +50,6 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				subject, fixture string
 				balance          float64 // main balance after the step
 			}{
-				{contract.SubjectPrices, "prices.json", 0},
 				{contract.SubjectAccount, "account.json", 0},
 				{contract.SubjectCredit, "credit_topup.json", 50},
 				{contract.SubjectCredit, "credit_topup.json", 50}, // repeated: applied once
@@ -58,7 +57,6 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage.json", 50},
 				{contract.SubjectUsage, "usage_tenant_key.json", 50},
 				{contract.SubjectUsage, "usage_seconds.json", 50}, // a carrier's seconds: no per-minute price on the card
-				{contract.SubjectPrices, "prices_cost.json", 0},
 				{contract.SubjectUsage, "usage_rated.json", 50},
 				// the call's duration, 68 s, at the platform's 0.05 and the LLM's 0.08 per 60 s
 				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 68*0.05/60 - 68*0.08/60},
@@ -75,7 +73,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				}
 				if s.fixture == "usage_rated.json" {
 					// 310 tokens at 1.20 per 1M on the card, at 0.60 per 1M at our cost
-					if c := charges[0]; c.Billed || c.Cost != "0.000372000" || c.ProviderCost != "0.000186000" || c.CostCardVersion != "cost-2" {
+					if c := charges[0]; c.Billed || c.Cost != "0.000372000" || c.ProviderCost != "0.000186000" || c.CostFrom == nil {
 						t.Fatalf("rated charge %+v", c)
 					}
 				}
@@ -129,15 +127,14 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 	run := strconv.FormatInt(time.Now().UnixNano(), 36)
 	parents := &RedisParents{Client: rc, Prefix: "billing_it_" + run + ":"}
 	reseller, customer := "acc-acme-"+run, "cust-"+run
-	card := func(tenant, version, price string) *contract.Prices {
-		return &contract.Prices{V: 1, CardVersion: version, Tenant: tenant, EffectiveAt: time.Now(),
-			Rows: []contract.PriceRow{{Dimension: "text_in", Model: "gpt-4o-mini", Unit: "1000000", UnitPrice: contract.Decimal(price)}}}
-	}
 	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
 		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
 			Parent: parent, BillingMethod: contract.MethodUsage}
 	}
 	state := st(parents)
+	sheets := state.Sheets.(*fakeSheets)
+	sheets.prices["acme-card-3/gpt-4o-mini"] = []contract.SheetRow{row("text_in", "1000000", "0.50")}
+	sheets.prices["wholesale-acme-2/gpt-4o-mini"] = []contract.SheetRow{row("text_in", "1000000", "0.20")}
 	usage := decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json").(*contract.Usage)
 	usage.Account, usage.LineID = customer, run+"/"+usage.LineID
 	topUp := func(tenant, acc string) *contract.Credit {
@@ -145,7 +142,6 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 			Currency: "EUR", Source: contract.SourceTopUp}
 	}
 	for i, msg := range []any{
-		card("r-acme", "acme-card-3", "0.50"), card("platform", "wholesale-acme-2", "0.20"),
 		account("platform", reseller, nil), account("r-acme", customer, &contract.AccountRef{Tenant: "platform", Account: reseller}),
 		topUp("platform", reseller), topUp("r-acme", customer),
 		usage, usage, // repeated: each layer charged once
@@ -205,7 +201,6 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now() // credit is judged at the line's time
 	state := st(newFakeParents())
 	for i, m := range []any{
-		decodeFixture(t, contract.SubjectPrices, "prices.json"),
 		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
 			BillingMethod: contract.MethodUsage},
 		topUp("money", "10", nil),
@@ -265,7 +260,6 @@ func debitsInSpendOrder(t *testing.T, addr, codec string) {
 	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now()
 	state := st(newFakeParents())
 	for i, m := range []any{
-		decodeFixture(t, contract.SubjectPrices, "prices.json"),
 		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
 			BillingMethod: contract.MethodUsage},
 		credit("topup", contract.SourceTopUp, "10", nil),

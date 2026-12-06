@@ -22,7 +22,6 @@ const (
 	SubjectUsage        = "billing.in.usage"
 	SubjectCredit       = "billing.in.credit"
 	SubjectAccount      = "billing.in.account"
-	SubjectPrices       = "billing.in.prices"
 )
 
 var (
@@ -127,7 +126,7 @@ type Usage struct {
 // bills); each model's card row has a usage price and a per-minute price. Per minute, the call's duration is charged
 // at the platform's per-minute price and at the per-minute price of each model the call's usage names; per usage,
 // each usage line is charged at its usage price. The other method is still priced, so either can be switched on with
-// the data already recorded. The usage priced at the cost card in effect (Charge.ProviderCost) against what was
+// the data already recorded. The usage priced at the provider's base price (Charge.ProviderCost) against what was
 // charged is the call's profit or loss.
 const (
 	MethodMinute = "minute" // the call's duration is charged per model; the default
@@ -242,33 +241,88 @@ const (
 	PeriodOverall = "overall"
 )
 
-// Prices is one version of a tenant's price card. A version never changes once sent.
-type Prices struct {
-	V           int    `json:"v"`
-	CardVersion string `json:"card_version"`
-	Tenant      string `json:"tenant"`
-	// Kind is CardKindPrice (empty) or CardKindCost.
-	Kind        string     `json:"kind,omitempty"`
-	EffectiveAt time.Time  `json:"effective_at"`
-	Rows        []PriceRow `json:"rows"`
+// SubjectSheet is the request/reply subject on which the system of record answers what a card charges for one model:
+// the holder asks for the few models a call uses when it first prices them, never for whole cards.
+const SubjectSheet = "billing.prices.sheet"
+
+// SheetRequest asks for a card's prices of one model served by one provider, as they stood at At: the time the call
+// was answered, so a call keeps the prices it started with. An empty Provider asks for the card's own rows only.
+type SheetRequest struct {
+	V           int       `json:"v"`
+	Tenant      string    `json:"tenant"`
+	CardVersion string    `json:"card_version"`
+	Provider    string    `json:"provider,omitempty"`
+	Model       string    `json:"model"`
+	At          time.Time `json:"at"`
 }
 
-// Card kinds. A price card is what an account pays, chosen by the version stamped on the call. A cost card is what
-// providers charge the platform: the engine prices every line paid with the platform's key at the cost card in effect
-// when the usage happened (the latest effective_at not after it), so no sender names a cost card.
-const (
-	CardKindPrice = "price"
-	CardKindCost  = "cost"
-)
+// Sheet answers a SheetRequest: Prices are what the card charges per dimension, Costs what the provider bills the
+// platform for them (the base prices). Error says why there is no sheet, such as a card the system does not know.
+type Sheet struct {
+	V           int        `json:"v"`
+	Tenant      string     `json:"tenant"`
+	CardVersion string     `json:"card_version"`
+	Provider    string     `json:"provider,omitempty"`
+	Model       string     `json:"model"`
+	At          time.Time  `json:"at"`
+	Prices      []SheetRow `json:"prices"`
+	Costs       []SheetRow `json:"costs"`
+	Error       string     `json:"error,omitempty"`
+}
 
-// PriceRow prices Unit units of a model's dimension at UnitPrice. A cost card's row also names the Provider that
-// bills it, since one model may be sold by several providers at different prices; a price card's rows name none.
-type PriceRow struct {
-	Dimension string  `json:"dimension"`
-	Provider  string  `json:"provider,omitempty"`
-	Model     string  `json:"model"`
-	Unit      Decimal `json:"unit"`
-	UnitPrice Decimal `json:"unit_price"`
+// SheetRow prices Unit units of a dimension at UnitPrice. A cost row says from when that cost applies (From).
+type SheetRow struct {
+	Dimension string     `json:"dimension"`
+	Unit      Decimal    `json:"unit"`
+	UnitPrice Decimal    `json:"unit_price"`
+	From      *time.Time `json:"from,omitempty"`
+}
+
+// DecodeSheetRequest reads a sheet request; errors wrap ErrUnknownVersion or ErrInvalid like Decode.
+func DecodeSheetRequest(data []byte) (*SheetRequest, error) {
+	var m SheetRequest
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if err := missing(map[string]string{"tenant": m.Tenant, "card_version": m.CardVersion, "model": m.Model}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkIDs(m.Tenant, ""); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if m.At.IsZero() {
+		return nil, fmt.Errorf("%w: at is empty", ErrInvalid)
+	}
+	return &m, nil
+}
+
+// DecodeSheet reads a sheet; a sheet with Error set is valid and carries no rows.
+func DecodeSheet(data []byte) (*Sheet, error) {
+	var m Sheet
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if m.Error != "" {
+		return &m, nil
+	}
+	for name, rows := range map[string][]SheetRow{"prices": m.Prices, "costs": m.Costs} {
+		seen := make(map[string]bool, len(rows))
+		for i, r := range rows {
+			switch {
+			case r.Dimension == "":
+				return nil, fmt.Errorf("%w: %s[%d] has no dimension", ErrInvalid, name, i)
+			case seen[r.Dimension]:
+				return nil, fmt.Errorf("%w: %s[%d] prices %s twice", ErrInvalid, name, i, r.Dimension)
+			case !r.Unit.positive():
+				return nil, fmt.Errorf("%w: %s[%d].unit %q is not a positive decimal", ErrInvalid, name, i, r.Unit)
+			case !r.UnitPrice.valid() || r.UnitPrice[0] == '-':
+				return nil, fmt.Errorf("%w: %s[%d].unit_price %q is not a decimal of zero or more", ErrInvalid, name, i,
+					r.UnitPrice)
+			}
+			seen[r.Dimension] = true
+		}
+	}
+	return &m, nil
 }
 
 // Decode reads the message sent on subject and checks it against the contract. It returns a pointer to one of the
@@ -286,8 +340,6 @@ func Decode(subject string, data []byte) (any, error) {
 		msg = new(Credit)
 	case SubjectAccount:
 		msg = new(Account)
-	case SubjectPrices:
-		msg = new(Prices)
 	default:
 		return nil, fmt.Errorf("%w: unknown subject %q", ErrInvalid, subject)
 	}
@@ -462,49 +514,6 @@ func (m *Account) check() error {
 	return nil
 }
 
-func (m *Prices) check() error {
-	if err := checkIDs(m.Tenant, ""); err != nil {
-		return err
-	}
-	if err := missing(map[string]string{"card_version": m.CardVersion, "tenant": m.Tenant}); err != nil {
-		return err
-	}
-	if m.EffectiveAt.IsZero() {
-		return errors.New("effective_at is empty")
-	}
-	switch m.Kind {
-	case "", CardKindPrice, CardKindCost:
-	default:
-		return fmt.Errorf("kind %q is not price or cost", m.Kind)
-	}
-	if len(m.Rows) == 0 {
-		return errors.New("rows is empty")
-	}
-	seen := make(map[[3]string]bool, len(m.Rows))
-	for i, r := range m.Rows {
-		if r.Dimension == "" || r.Model == "" {
-			return fmt.Errorf("rows[%d] has no dimension or model", i)
-		}
-		switch {
-		case m.Kind == CardKindCost && r.Provider == "":
-			return fmt.Errorf("rows[%d] of a cost card names no provider", i)
-		case m.Kind != CardKindCost && r.Provider != "":
-			return fmt.Errorf("rows[%d] of a price card names a provider", i)
-		}
-		if seen[[3]string{r.Provider, r.Model, r.Dimension}] {
-			return fmt.Errorf("rows[%d] prices %s %s %s twice", i, r.Provider, r.Model, r.Dimension)
-		}
-		seen[[3]string{r.Provider, r.Model, r.Dimension}] = true
-		if !r.Unit.positive() {
-			return fmt.Errorf("rows[%d].unit %q is not a positive decimal", i, r.Unit)
-		}
-		if !r.UnitPrice.valid() || r.UnitPrice[0] == '-' {
-			return fmt.Errorf("rows[%d].unit_price %q is not a decimal of zero or more", i, r.UnitPrice)
-		}
-	}
-	return nil
-}
-
 // Grant subjects: request/reply, answered by the active holder only.
 const (
 	SubjectGrant       = "billing.grant"
@@ -641,10 +650,11 @@ type Charge struct {
 	Cost        Decimal   `json:"cost"` // the price at CardVersion; it moved money only when Billed
 	// Billed is whether Cost was taken from the account.
 	Billed bool `json:"billed"`
-	// ProviderCost is what the line costs us, at the cost card CostCardVersion in effect when it happened; on the
-	// charge to the account that pays the platform, for lines paid with the platform's key that a cost card prices.
-	CostCardVersion string  `json:"cost_card_version,omitempty"`
-	ProviderCost    Decimal `json:"provider_cost,omitempty"`
+	// ProviderCost is what the line costs us: the base price of the provider's model in effect when the call was
+	// answered, which applies from CostFrom. It is on the charge to the account that pays the platform, for lines paid
+	// with the platform's key whose dimension has a base price.
+	CostFrom     *time.Time `json:"cost_from,omitempty"`
+	ProviderCost Decimal    `json:"provider_cost,omitempty"`
 	// Debits say which credits a billed charge was taken from, in the order spent.
 	Debits []Debit `json:"debits,omitempty"`
 }

@@ -5,10 +5,12 @@
 package holder
 
 import (
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/redis/rueidis"
 )
 
@@ -40,7 +42,7 @@ func TestRedisCountsAChargeOnceAgainstABudget(t *testing.T) {
 	}
 }
 
-func TestRedisKeepsTheFirstStampAndACardsRates(t *testing.T) {
+func TestRedisKeepsTheFirstStampAndACallsSheets(t *testing.T) {
 	ctx := t.Context()
 	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
 		SelectDB: 11, DisableCache: true})
@@ -60,14 +62,24 @@ func TestRedisKeepsTheFirstStampAndACardsRates(t *testing.T) {
 	if err != nil || again != first {
 		t.Fatalf("second stamp %+v (%v), want the first kept", again, err)
 	}
-	if err := cards.PutRates(ctx, "platform", "card-9", map[string]float64{"platform": 0.05 / 60}); err != nil {
+	if id, err := cards.CallSheet(ctx, "c1", "platform/card-9//platform"); err != nil || id != "" {
+		t.Fatalf("sheet before %q (%v)", id, err)
+	}
+	if id, err := cards.SetCallSheet(ctx, "c1", "platform/card-9//platform", "s1"); err != nil || id != "s1" {
+		t.Fatalf("first sheet %q (%v)", id, err)
+	}
+	if id, err := cards.SetCallSheet(ctx, "c1", "platform/card-9//platform", "s2"); err != nil || id != "s1" {
+		t.Fatalf("second sheet %q (%v), want the first kept", id, err)
+	}
+	sheet := &contract.Sheet{V: 1, Tenant: "platform", CardVersion: "card-9", Model: "platform",
+		Prices: []contract.SheetRow{{Dimension: "call_seconds", Unit: "60", UnitPrice: "0.05"}}}
+	if err := cards.PutSheet(ctx, "s1", sheet); err != nil {
 		t.Fatal(err)
 	}
-	rates, err := cards.Rates(ctx, "platform", "card-9")
-	if err != nil || rates["platform"] != 0.05/60 {
-		t.Fatalf("rates %v (%v)", rates, err)
+	if got, err := cards.Sheet(ctx, "s1"); err != nil || !reflect.DeepEqual(got, sheet) {
+		t.Fatalf("sheet %+v (%v)", got, err)
 	}
-	if rates, err := cards.Rates(ctx, "platform", "card-unknown"); err != nil || len(rates) != 0 {
-		t.Fatalf("rates of an unknown card %v (%v)", rates, err)
+	if got, err := cards.Sheet(ctx, "s-unknown"); err != nil || got != nil {
+		t.Fatalf("unknown sheet %+v (%v)", got, err)
 	}
 }

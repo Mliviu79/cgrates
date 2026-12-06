@@ -39,14 +39,14 @@ func (p *fakePositions) Refuse(_ context.Context, prev uint64, r Refused) error 
 	return nil
 }
 
-// flakyEngine fails its first failures calls.
+// flakyEngine fails its first failures charges.
 type flakyEngine struct {
 	fakeEngine
 	failures int
 }
 
 func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if f.failures > 0 {
+	if f.failures > 0 && method == utils.CDRsV2ProcessEvent {
 		f.failures--
 		f.calls = append(f.calls, call{method, args})
 		return errors.New("engine down")
@@ -57,7 +57,7 @@ func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) 
 func newTestHolder(eng Engine, pos Positions) *Holder {
 	parents := newFakeParents()
 	return &Holder{Engine: eng, Positions: pos, Parents: parents, Calls: newFakeCallLines(), Cards: newFakeCards(),
-		Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents, Store: newFakeCreditStore(),
+		Sheets: newFakeSheets(), Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents, Store: newFakeCreditStore(),
 			Out: &fakePublisher{}, accounts: map[contract.AccountRef]*account{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout: time.Second, MaxBackoff: time.Millisecond}
 }

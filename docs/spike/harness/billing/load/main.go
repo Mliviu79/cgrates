@@ -20,8 +20,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -55,7 +57,7 @@ type expected struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: billload publish|pos|watch|check [flags]")
+		fmt.Fprintln(os.Stderr, "usage: billload publish|prices|pos|watch|check|lost [flags]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
@@ -73,6 +75,8 @@ func main() {
 	switch os.Args[1] {
 	case "publish":
 		err = publish(*natsURL, *accounts, *lines, *repeat, *seed, *out)
+	case "prices":
+		err = prices(*natsURL)
 	case "pos":
 		var p string
 		if p, err = position(*redisAddr); err == nil {
@@ -96,6 +100,42 @@ func main() {
 	}
 }
 
+// prices answers the holder's price requests (billing.prices.sheet) with the card's rows of the asked model, as the
+// system of record does, until interrupted.
+func prices(url string) error {
+	nc, err := nats.Connect(url)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	sub, err := nc.Subscribe("billing.prices.sheet", func(m *nats.Msg) {
+		var req map[string]any
+		if err := json.Unmarshal(m.Data, &req); err != nil {
+			fmt.Fprintln(os.Stderr, "price request:", err)
+			return
+		}
+		sheet := []map[string]string{}
+		for _, r := range rows {
+			if r.model == req["model"] {
+				sheet = append(sheet, map[string]string{"dimension": r.dimension, "unit": r.unit, "unit_price": r.price})
+			}
+		}
+		req["prices"], req["costs"] = sheet, []any{}
+		b, _ := json.Marshal(req)
+		if err := m.Respond(b); err != nil {
+			fmt.Fprintln(os.Stderr, "answer price request:", err)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer sub.Unsubscribe()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+	return nil
+}
+
 func rat(s string) *big.Rat { r, _ := new(big.Rat).SetString(s); return r }
 
 func publish(url string, accounts, lines int, repeat float64, seed uint64, out string) error {
@@ -115,14 +155,6 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 			return err
 		}
 		_, err = js.PublishAsync(subject, b)
-		return err
-	}
-	var cardRows []map[string]string
-	for _, r := range rows {
-		cardRows = append(cardRows, map[string]string{"dimension": r.dimension, "model": r.model, "unit": r.unit, "unit_price": r.price})
-	}
-	if err := send("billing.in.prices", map[string]any{"v": 1, "card_version": card, "tenant": tenant,
-		"effective_at": "2026-12-01T00:00:00Z", "rows": cardRows}); err != nil {
 		return err
 	}
 	bal := make(map[string]*big.Rat, accounts)
@@ -197,7 +229,7 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 	for acc, b := range bal {
 		e.Balances[acc] = b.FloatString(9)
 	}
-	fmt.Printf("published 1 card, %d accounts, %d top-ups, %d lines and %d repeats in %s; stream last seq %d\n",
+	fmt.Printf("published %d accounts, %d top-ups, %d lines and %d repeats in %s; stream last seq %d\n",
 		accounts, accounts, lines, repeats, time.Since(start).Round(time.Millisecond), info.State.LastSeq)
 	f, err := os.Create(out)
 	if err != nil {

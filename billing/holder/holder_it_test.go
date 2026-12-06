@@ -99,7 +99,6 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	key := func(field string) func(map[string]any) {
 		return func(m map[string]any) { m[field] = run + "/" + m[field].(string) }
 	}
-	publish(contract.SubjectPrices, "prices.json", nil)
 	publish(contract.SubjectAccount, "account_billing_method.json", nil) // per usage: the usage lines take money
 	publish(contract.SubjectCredit, "credit_topup.json", key("credit_id"))
 	publish(contract.SubjectCredit, "credit_topup.json", key("credit_id"))
@@ -109,11 +108,31 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	last := publish(contract.SubjectUsage, "usage_seconds.json", key("line_id"))
 	want := 50 - 1250*0.30/1e6 - 0.0272
 
+	// the system of record answers the holder's price requests
+	fake := newFakeSheets()
+	sub, err := nc.Subscribe(contract.SubjectSheet, func(m *nats.Msg) {
+		req, err := contract.DecodeSheetRequest(m.Data)
+		if err != nil {
+			t.Errorf("sheet request: %v", err)
+			return
+		}
+		sheet, _ := fake.Sheet(ctx, *req)
+		data, _ := json.Marshal(sheet)
+		if err := m.Respond(data); err != nil {
+			t.Errorf("answer sheet request: %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
 	positions := &RedisPositions{Client: rc, Prefix: "billing_holder_" + run + ":"}
 	newHolder := func(name string, log io.Writer) *Holder {
 		parents := &RedisParents{Client: rc, Prefix: positions.Prefix}
 		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: parents,
 			Calls: &RedisCallLines{Client: rc, Prefix: positions.Prefix}, Cards: &RedisCards{Client: rc, Prefix: positions.Prefix},
+			Sheets: &NATSSheets{Conn: nc},
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
 				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},

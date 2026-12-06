@@ -31,10 +31,8 @@ type fakeEngine struct {
 	balances map[string]float64 // by tenant/account
 	// soon adds, by tenant/account, a credit expiring 30 seconds from the read
 	soon map[string]float64
-	// providerCost answers GetCost
-	providerCost float64
-	// unpriced "subject|category" pairs answer ProcessEvent as a card without the row
-	unpriced map[string]bool
+	// lost subjects answer ProcessEvent as rating plans the engine no longer has, until loaded again
+	lost map[string]bool
 }
 
 // charges are the ProcessEvent calls: what the holder debited or rated, apart from provider-cost lookups.
@@ -69,16 +67,13 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 		}
 	case *[]*utils.EventWithFlags:
 		ev := args.(*engine.ArgV1ProcessEvent).Event
-		if f.unpriced[fmt.Sprint(ev[utils.Subject], "|", ev[utils.Category])] {
+		if f.lost[fmt.Sprint(ev[utils.Subject])] {
 			return utils.ErrRatingPlanNotFound
 		}
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: f.cost}}}
-	case *engine.EventCost:
-		cost := f.providerCost
-		*r = engine.EventCost{Cost: &cost, RatingFilters: engine.RatingFilters{"rf1": engine.RatingMatchedFilters{
-			utils.RatingPlanID: costPlanID("cost-2", "openai", "gpt-4o-mini", "text_out")}}}
-	case *engine.RatingProfile:
-		return utils.ErrNotFound
+	}
+	if p, ok := args.(*utils.AttrSetRatingProfile); ok {
+		delete(f.lost, p.Subject)
 	}
 	return nil
 }
@@ -117,7 +112,7 @@ func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 		utils.RequestType:  utils.MetaPostpaid,
 		utils.ToR:          utils.MetaGeneric,
 		utils.AccountField: "acc-1",
-		utils.Subject:      "card-7/gpt-4o-mini",
+		utils.Subject:      sheetSubject(sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))),
 		utils.Category:     "text_in",
 		utils.Usage:        1250 * time.Duration(unitScale),
 	}
@@ -133,7 +128,7 @@ func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
 	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json")); err != nil {
 		t.Fatal(err)
 	}
-	if got := eng.calls[0].args.(*engine.ArgV1ProcessEvent).Event[utils.RequestType]; got != utils.MetaRated {
+	if got := eng.charges()[0].args.(*engine.ArgV1ProcessEvent).Event[utils.RequestType]; got != utils.MetaRated {
 		t.Fatalf("RequestType = %v, want %s", got, utils.MetaRated)
 	}
 }
@@ -147,8 +142,10 @@ func TestUnratedUsageFails(t *testing.T) {
 }
 
 func TestUsageTheCardDoesNotPriceMovesNoMoney(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375, unpriced: map[string]bool{"card-7/gpt-4o-mini|text_in": true}}
-	charges, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	eng := &fakeEngine{cost: 0.000375}
+	s := stMethod(contract.MethodUsage)
+	s.Sheets.(*fakeSheets).unpriced["card-7/gpt-4o-mini|text_in"] = true
+	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
 	if err != nil {
 		t.Fatalf("apply error = %v, want the line taken with no charge", err)
 	}
@@ -169,23 +166,97 @@ func TestCreditIsAppliedOncePerID(t *testing.T) {
 	}
 }
 
-func TestPricesLoadOneRatingPlanPerRow(t *testing.T) {
-	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
+// mustSheet is the fake system of record's sheet of a model at a card.
+func mustSheet(t *testing.T, card, provider, model string) *contract.Sheet {
+	t.Helper()
+	s, err := newFakeSheets().Sheet(t.Context(), contract.SheetRequest{Tenant: "r-acme", CardVersion: card,
+		Provider: provider, Model: model})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 6*5 { // six rows, five calls each
-		t.Fatalf("%d calls, want 30", len(eng.calls))
+	return s
+}
+
+// A call asks for its model's prices once, when it first needs them, and loads one rating plan per price.
+func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375}
+	s := stMethod(contract.MethodUsage)
+	answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered.json").(*contract.CallAnswered)
+	answered.Rate = ""
+	if _, err := apply(t.Context(), eng, s, answered); err != nil {
+		t.Fatal(err)
 	}
-	rate := eng.calls[0].args.(*utils.TPRateRALs).RateSlots[0]
-	if rate.Rate != 0.30 || rate.RateUnit != "1000000000000" || rate.RateIncrement != "1000000" {
+	for _, f := range []string{"usage.json", "usage_rated.json"} {
+		if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sheets := s.Sheets.(*fakeSheets)
+	var asked []string
+	for _, r := range sheets.asked {
+		asked = append(asked, r.Provider+"/"+r.Model)
+		if !r.At.Equal(answered.AnsweredAt) {
+			t.Errorf("asked %+v at %v, want the answer's time %v", r, r.At, answered.AnsweredAt)
+		}
+	}
+	if !reflect.DeepEqual(asked, []string{"/platform", "openai/gpt-4o-mini"}) {
+		t.Fatalf("asked for %v, want the platform's per-minute prices, then the model once", asked)
+	}
+	var profiles []*utils.AttrSetRatingProfile
+	for _, c := range eng.calls {
+		if p, ok := c.args.(*utils.AttrSetRatingProfile); ok {
+			profiles = append(profiles, p)
+		}
+	}
+	// the platform's three prices, then the model's three
+	if len(profiles) != 6 {
+		t.Fatalf("%d rating profiles, want 6", len(profiles))
+	}
+	id := sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))
+	if p := profiles[3]; p.Subject != sheetSubject(id) || p.Category != "text_in" || p.Tenant != "r-acme" {
+		t.Fatalf("rating profile %+v", p)
+	}
+	var rate *utils.RateSlot
+	for _, c := range eng.calls {
+		if r, ok := c.args.(*utils.TPRateRALs); ok && r.RateSlots[0].Rate == 0.30 {
+			rate = r.RateSlots[0]
+		}
+	}
+	if rate == nil || rate.RateUnit != "1000000000000" || rate.RateIncrement != "1000000" {
 		t.Fatalf("rate slot = %+v, want 0.30 per 1000000 units in steps of one", rate)
 	}
-	prf := eng.calls[4].args.(*utils.AttrSetRatingProfile)
-	if prf.Subject != "card-7/gpt-4o-mini" || prf.Category != "text_in" ||
-		prf.RatingPlanActivations[0].RatingPlanId != eng.calls[3].args.(*v1.AttrLoadRatingPlan).RatingPlanId {
-		t.Fatalf("rating profile = %+v", prf)
+}
+
+// A sheet the engine lost is loaded again and the line charged.
+func TestALostSheetIsLoadedAgain(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375}
+	s := stMethod(contract.MethodUsage)
+	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
+		t.Fatal(err)
 	}
+	id := sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))
+	eng.lost = map[string]bool{sheetSubject(id): true}
+	line := decodeFixture(t, contract.SubjectUsage, "usage_rated.json")
+	charges, err := apply(t.Context(), eng, s, line)
+	if err != nil || len(charges) != 1 || !charges[0].Billed {
+		t.Fatalf("charges %+v (%v), want the line charged after loading the sheet again", charges, err)
+	}
+}
+
+// A card the system of record does not know refuses the line rather than guessing its price.
+func TestAnUnknownCardRefusesTheLine(t *testing.T) {
+	s := stMethod(contract.MethodUsage)
+	s.Sheets = sheetError("price card card-7 of r-acme not found")
+	_, err := apply(t.Context(), &fakeEngine{cost: 0.1}, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	if !errors.Is(err, errRefused) {
+		t.Fatalf("apply = %v, want refused", err)
+	}
+}
+
+type sheetError string
+
+func (e sheetError) Sheet(_ context.Context, req contract.SheetRequest) (*contract.Sheet, error) {
+	return &contract.Sheet{V: contract.Version, Tenant: req.Tenant, CardVersion: req.CardVersion, Error: string(e)}, nil
 }
 
 func TestScaled(t *testing.T) {
@@ -203,9 +274,9 @@ func TestScaled(t *testing.T) {
 	}
 }
 
-func TestRatingSubjectKeepsKeySeparatorsOut(t *testing.T) {
-	if got := ratingSubject("v:1", "a/b:c%"); got != "v%3A1/a%2Fb%3Ac%25" {
-		t.Fatalf("ratingSubject = %s", got)
+func TestEscapeKeepsKeySeparatorsOut(t *testing.T) {
+	if got := escape("a/b:c%"); got != "a%2Fb%3Ac%25" {
+		t.Fatalf("escape = %s", got)
 	}
 }
 
@@ -269,11 +340,11 @@ func TestResellerCustomerUsageChargesTheParentAtTheWholesaleCard(t *testing.T) {
 		t.Fatalf("%d charges in %+v, want 2", len(evs), eng.calls)
 	}
 	own, parent := evs[0].args.(*engine.ArgV1ProcessEvent), evs[1].args.(*engine.ArgV1ProcessEvent)
-	if own.Tenant != "r-acme" || own.Event[utils.AccountField] != "cust-9" || own.Event[utils.Subject] != "acme-card-3/gpt-4o-mini" {
+	if own.Tenant != "r-acme" || own.Event[utils.AccountField] != "cust-9" || own.Event[utils.Subject] != sheetSubject(sheetID("r-acme", mustSheet(t, "acme-card-3", "openai", "gpt-4o-mini"))) {
 		t.Errorf("own charge = %s %v %v", own.Tenant, own.Event[utils.AccountField], own.Event[utils.Subject])
 	}
 	if parent.Tenant != "platform" || parent.Event[utils.AccountField] != "acc-acme" ||
-		parent.Event[utils.Subject] != "wholesale-acme-2/gpt-4o-mini" {
+		parent.Event[utils.Subject] != sheetSubject(sheetID("platform", mustSheet(t, "wholesale-acme-2", "openai", "gpt-4o-mini"))) {
 		t.Errorf("parent charge = %s %v %v", parent.Tenant, parent.Event[utils.AccountField], parent.Event[utils.Subject])
 	}
 	if own.Event[utils.CGRID] == parent.Event[utils.CGRID] {
@@ -335,7 +406,7 @@ func TestBillingMethodDecidesWhatTakesMoney(t *testing.T) {
 		{"", "usage_call_seconds.json", true}, // an account the holder has no settings for bills per minute
 	} {
 		t.Run(tc.method+"/"+tc.fixture, func(t *testing.T) {
-			eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
+			eng := &fakeEngine{cost: 0.000375}
 			s := stMethod(tc.method)
 			if tc.method == "" {
 				s = st(newFakeParents())
@@ -370,7 +441,7 @@ func TestMinutesAreChargedOncePerModelInAnyOrder(t *testing.T) {
 		}
 		return u
 	}
-	eng := &fakeEngine{cost: 0.01, unpriced: map[string]bool{"card-7/eleven_flash_v2_5|call_seconds": true}}
+	eng := &fakeEngine{cost: 0.01}
 	s := stMethod(contract.MethodMinute)
 	minutes := func(charges []contract.Charge) map[string]bool {
 		out := map[string]bool{}
@@ -446,27 +517,22 @@ func TestUsageMethodTakesTheBaseAndPricesTheModelMinutes(t *testing.T) {
 	}
 }
 
-func TestProviderCostIsPricedAtTheCostCardInEffect(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
+func TestProviderCostIsTheBasePriceInEffect(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375}
 	charges, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_rated.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 2 || eng.calls[1].method != utils.APIerSv1GetCost {
-		t.Fatalf("calls %+v, want the charge then %s", eng.calls, utils.APIerSv1GetCost)
-	}
-	args := eng.calls[1].args.(*v1.AttrGetCost)
-	if args.Tenant != costTenant || args.Subject != costSubject("openai", "gpt-4o-mini") || args.Category != "text_out" ||
-		args.Usage != "310000000" {
-		t.Fatalf("GetCost args %+v", args)
-	}
-	if charges[0].ProviderCost != "0.000187500" || charges[0].CostCardVersion != "cost-2" {
-		t.Fatalf("charge %+v, want provider cost 0.000187500 at cost-2", charges[0])
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	// 310 tokens at 0.60 per million
+	if charges[0].ProviderCost != "0.000186000" || charges[0].CostFrom == nil || !charges[0].CostFrom.Equal(from) {
+		t.Fatalf("charge %+v, want provider cost 0.000186000 from %v", charges[0], from)
 	}
 }
 
 func st(p Parents) state {
-	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: newFakeCards()}
+	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: newFakeCards(),
+		Sheets: newFakeSheets()}
 }
 
 // A credit other than a top-up gets a balance of its own, ending at its expiry; a top-up goes to the main balance,
@@ -511,7 +577,7 @@ func TestSpendWeightOrdersTheCredits(t *testing.T) {
 // A reseller's customer line: what it cost us goes on the reseller's wholesale charge, never on the charge in the
 // reseller's tenant.
 func TestProviderCostGoesOnTheWholesaleCharge(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
+	eng := &fakeEngine{cost: 0.000375}
 	parents := newFakeParents()
 	parents[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] = contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
 	line := decodeFixture(t, contract.SubjectUsage, "usage_rated.json").(*contract.Usage)
@@ -523,36 +589,10 @@ func TestProviderCostGoesOnTheWholesaleCharge(t *testing.T) {
 	if len(charges) != 2 || charges[0].Tenant != "r-acme" || charges[1].Tenant != "platform" {
 		t.Fatalf("charges %+v, want the customer's then the reseller's", charges)
 	}
-	if charges[0].ProviderCost != "" || charges[0].CostCardVersion != "" {
+	if charges[0].ProviderCost != "" || charges[0].CostFrom != nil {
 		t.Fatalf("customer charge %+v carries our provider cost", charges[0])
 	}
-	if charges[1].ProviderCost != "0.000187500" || charges[1].CostCardVersion != "cost-2" {
-		t.Fatalf("wholesale charge %+v, want provider cost 0.000187500 at cost-2", charges[1])
-	}
-}
-
-func TestCostCardsActivateByEffectiveTime(t *testing.T) {
-	eng := &fakeEngine{}
-	card := decodeFixture(t, contract.SubjectPrices, "prices_cost.json").(*contract.Prices)
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), card); err != nil {
-		t.Fatal(err)
-	}
-	var profile *utils.AttrSetRatingProfile
-	for _, c := range eng.calls {
-		if c.method == utils.APIerSv1SetRatingProfile {
-			profile = c.args.(*utils.AttrSetRatingProfile)
-		}
-	}
-	if profile == nil || profile.Subject != costSubject("openai", "gpt-4o-mini") || profile.Overwrite ||
-		profile.RatingPlanActivations[0].ActivationTime != "2026-12-01T00:00:00Z" ||
-		profile.RatingPlanActivations[0].RatingPlanId != costPlanID("cost-2", "openai", "gpt-4o-mini", "text_out") {
-		t.Fatalf("rating profile %+v, want the model's cost subject activated at the card's effective time", profile)
-	}
-	if v, ok := costCardOf(costPlanID("cost_2.b", "p", "m", "d")); !ok || v != "cost_2.b" {
-		t.Fatalf("costCardOf = %q, %v", v, ok)
-	}
-	card.Tenant = "r-acme"
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), card); !errors.Is(err, errRefused) {
-		t.Fatalf("cost card on a reseller tenant: %v, want refused", err)
+	if charges[1].ProviderCost != "0.000186000" || charges[1].CostFrom == nil {
+		t.Fatalf("wholesale charge %+v, want provider cost 0.000186000", charges[1])
 	}
 }

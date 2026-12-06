@@ -13,12 +13,13 @@ import (
 )
 
 type fakeCards struct {
-	stamps map[string]Stamp
-	rates  map[string]map[string]float64
+	stamps     map[string]Stamp
+	callSheets map[string]string
+	sheets     map[string]*contract.Sheet
 }
 
 func newFakeCards() *fakeCards {
-	return &fakeCards{stamps: map[string]Stamp{}, rates: map[string]map[string]float64{}}
+	return &fakeCards{stamps: map[string]Stamp{}, callSheets: map[string]string{}, sheets: map[string]*contract.Sheet{}}
 }
 
 func (f *fakeCards) Stamp(_ context.Context, callID string, s Stamp) (Stamp, error) {
@@ -36,13 +37,81 @@ func (f *fakeCards) Stamped(_ context.Context, callID string) (*Stamp, error) {
 	return nil, nil
 }
 
-func (f *fakeCards) PutRates(_ context.Context, tenant, card string, rates map[string]float64) error {
-	f.rates[tenant+":"+card] = rates
+func (f *fakeCards) CallSheet(_ context.Context, callID, key string) (string, error) {
+	return f.callSheets[callID+"|"+key], nil
+}
+
+func (f *fakeCards) SetCallSheet(_ context.Context, callID, key, id string) (string, error) {
+	if old, ok := f.callSheets[callID+"|"+key]; ok {
+		return old, nil
+	}
+	f.callSheets[callID+"|"+key] = id
+	return id, nil
+}
+
+func (f *fakeCards) PutSheet(_ context.Context, id string, s *contract.Sheet) error {
+	f.sheets[id] = s
 	return nil
 }
 
-func (f *fakeCards) Rates(_ context.Context, tenant, card string) (map[string]float64, error) {
-	return f.rates[tenant+":"+card], nil
+func (f *fakeCards) Sheet(_ context.Context, id string) (*contract.Sheet, error) {
+	return f.sheets[id], nil
+}
+
+// fakeSheets answers sheet requests from prices by card and model (card "*" for any card) and costs by provider and
+// model, leaving out unpriced "card/model|dimension" prices.
+type fakeSheets struct {
+	prices   map[string][]contract.SheetRow
+	costs    map[string][]contract.SheetRow
+	unpriced map[string]bool
+	asked    []contract.SheetRequest
+}
+
+func row(dimension, unit, price string) contract.SheetRow {
+	return contract.SheetRow{Dimension: dimension, Unit: contract.Decimal(unit), UnitPrice: contract.Decimal(price)}
+}
+
+func newFakeSheets() *fakeSheets {
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	cost := func(dimension, unit, price string) contract.SheetRow {
+		r := row(dimension, unit, price)
+		r.From = &from
+		return r
+	}
+	return &fakeSheets{
+		prices: map[string][]contract.SheetRow{
+			"*/gpt-4o-mini": {row("text_in", "1000000", "0.30"), row("text_out", "1000000", "1.20"),
+				row(contract.DimensionCallSeconds, "60", "0.08")},
+			"*/gpt-4.1":           {row(contract.DimensionCallSeconds, "60", "0.10")},
+			"*/eleven_flash_v2_5": {row("characters", "1000", "0.15"), row("seconds", "60", "0.01")},
+			"*/outbound":          {row("seconds", "60", "0.024")},
+			"*/" + platformModel: {row(contract.DimensionCallSeconds, "60", "0.05"),
+				row(contract.DimensionTransfer, "1", "0.10"), row(contract.DimensionBurstSeconds, "60", "0.02")},
+		},
+		costs: map[string][]contract.SheetRow{
+			"openai/gpt-4o-mini": {cost("text_in", "1000000", "0.15"), cost("text_out", "1000000", "0.60")},
+		},
+		unpriced: map[string]bool{},
+	}
+}
+
+func (f *fakeSheets) Sheet(_ context.Context, req contract.SheetRequest) (*contract.Sheet, error) {
+	f.asked = append(f.asked, req)
+	rows, ok := f.prices[req.CardVersion+"/"+req.Model]
+	if !ok {
+		rows = f.prices["*/"+req.Model]
+	}
+	out := &contract.Sheet{V: contract.Version, Tenant: req.Tenant, CardVersion: req.CardVersion,
+		Provider: req.Provider, Model: req.Model, At: req.At}
+	for _, r := range rows {
+		if !f.unpriced[req.CardVersion+"/"+req.Model+"|"+r.Dimension] {
+			out.Prices = append(out.Prices, r)
+		}
+	}
+	if req.Provider != "" {
+		out.Costs = f.costs[req.Provider+"/"+req.Model]
+	}
+	return out, nil
 }
 
 // A sender that names no card or rate gets the card the account is on and a rate estimated from that card's
@@ -51,11 +120,6 @@ func (f *fakeCards) Rates(_ context.Context, tenant, card string) (map[string]fl
 func TestAnUnstampedCallTakesTheAccountsCardAndEstimatedRate(t *testing.T) {
 	s := st(newFakeParents())
 	eng := &fakeEngine{}
-	prices := decodeFixture(t, contract.SubjectPrices, "prices.json").(*contract.Prices)
-	prices.Tenant, prices.CardVersion = "platform", "card-9"
-	if _, err := apply(t.Context(), eng, s, prices); err != nil {
-		t.Fatal(err)
-	}
 	store := s.Settings.(*fakeCreditStore)
 	acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
 	store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9"}
@@ -66,13 +130,13 @@ func TestAnUnstampedCallTakesTheAccountsCardAndEstimatedRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 0.05/60 for the platform + 0.08/60 for the model, counted once; a model without a per-minute row adds nothing
-	if answered.CardVersion != "card-9" || answered.Rate != "0.0021666666666666666" {
+	if answered.CardVersion != "card-9" || answered.Rate != "0.002166666667" {
 		t.Fatalf("answer stamped %q at %q, want card-9 at 0.13/60", answered.CardVersion, answered.Rate)
 	}
 
 	store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-10"}
 	line := decodeFixture(t, contract.SubjectUsage, "usage_unstamped.json").(*contract.Usage)
-	if err := stampUsage(t.Context(), s, line); err != nil {
+	if err := stampUsage(t.Context(), eng, s, line); err != nil {
 		t.Fatal(err)
 	}
 	if line.CardVersion != "card-9" {
@@ -99,9 +163,9 @@ func TestAResellersCustomersCallIsStampedWithBothCards(t *testing.T) {
 	store := s.Settings.(*fakeCreditStore)
 	store.settings[customer] = Settings{Status: contract.AccountActive, CardVersion: "retail"}
 	store.settings[reseller] = Settings{Status: contract.AccountActive, CardVersion: "wholesale"}
-	cards := s.Cards.(*fakeCards)
-	cards.rates["platform:retail"] = map[string]float64{platformModel: 0.002}
-	cards.rates["platform:wholesale"] = map[string]float64{platformModel: 0.001}
+	sheets := s.Sheets.(*fakeSheets)
+	sheets.prices["retail/"+platformModel] = []contract.SheetRow{row(contract.DimensionCallSeconds, "1", "0.002")}
+	sheets.prices["wholesale/"+platformModel] = []contract.SheetRow{row(contract.DimensionCallSeconds, "1", "0.001")}
 
 	answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered_unstamped.json").(*contract.CallAnswered)
 	if _, err := apply(t.Context(), &fakeEngine{}, s, answered); err != nil {
@@ -130,7 +194,7 @@ func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
 			s := st(newFakeParents())
 			eng := &fakeEngine{cost: 0.01}
 			if tc.unpriced {
-				eng.unpriced = map[string]bool{"card-9/platform|burst_seconds": true}
+				s.Sheets.(*fakeSheets).unpriced["card-9/platform|burst_seconds"] = true
 			}
 			store := s.Settings.(*fakeCreditStore)
 			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}

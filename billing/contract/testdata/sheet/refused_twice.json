@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","card_version":"card-7","model":"gpt-4o-mini","at":"2026-12-05T10:00:00Z","prices":[{"dimension":"text_in","unit":"1000000","unit_price":"0.3"},{"dimension":"text_in","unit":"1000000","unit_price":"0.4"}],"costs":[]}

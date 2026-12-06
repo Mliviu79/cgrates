@@ -28,8 +28,10 @@ type Holder struct {
 	Parents   Parents
 	// Calls joins each call's duration with the models it used.
 	Calls CallLines
-	// Cards keeps calls' stamps and price cards' per-minute rates.
-	Cards  Cards
+	// Cards keeps calls' stamps and the sheets their models are priced at.
+	Cards Cards
+	// Sheets asks the system of record what a card charges for a model.
+	Sheets Sheets
 	Credit *Credit
 	// Conn answers grant requests while this holder holds the lease.
 	Conn *nats.Conn
@@ -205,7 +207,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 
 // state is what applying a message reads and keeps beside the engine.
 func (h *Holder) state() state {
-	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards}
+	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets}
 }
 
 // credit tells the credit states what a message changed.
@@ -245,7 +247,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		req, err := contract.DecodeGrantRequest(m.Data)
 		if err == nil {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
-			if err = stampGrant(callCtx, h.state(), req); errors.Is(err, errRefused) {
+			if err = stampGrant(callCtx, h.Engine, h.state(), req); errors.Is(err, errRefused) {
 				reply.Refused, err = contract.RefusedInvalid, nil
 			} else if err == nil {
 				reply, err = h.Credit.Grant(callCtx, req, time.Now())

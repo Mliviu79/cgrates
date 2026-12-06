@@ -46,13 +46,24 @@ Both are priced either way, so switching methods needs no new data and both can 
 the card has no per-minute row for (a carrier's seconds, say) adds nothing per minute. Only lines paid with our key
 (`key_owner` platform) take money; a reseller's customer's lines are charged to the parent at its own method.
 
-Provider cost: a provider usage line paid with our key is also priced at the `platform` tenant's cost cards (Prices
-with `kind` cost, engine `GetCost`, nothing debited). The sender names no cost card: each cost card version is an
-activation from its `effective_at` on one rating subject per provider and model (`cost/<provider>/<model>`: every cost card row names the provider that bills it; price card rows name none), so the engine uses the card in
-effect when the usage happened, and the charge names that version (`cost_card_version`). A model with no cost card
-has no provider cost. The cost goes as `provider_cost` on the charge to the account that pays us: the account's own
-charge, or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
-What was charged less the provider cost is the call's profit or loss.
+Provider cost: a usage line paid with our key carries what the provider bills us for it: the base price of the
+provider's model on the call's sheet (below), from the system of record's model catalogue, nothing debited. The charge
+names when that base price took effect (`cost_from`). A dimension with no base price has no provider cost. The cost
+goes as `provider_cost` on the charge to the account that pays us: the account's own charge, or for a reseller's
+customer the reseller's wholesale charge, so a reseller's tenant never carries our cost. What was charged less the
+provider cost is the call's profit or loss.
+
+## Sheets: a call's prices, asked for when needed
+
+The holder holds no price cards. When a call first needs the prices of a model at a card (its first line of that
+provider and model, or its rate estimate), the holder asks the system of record on `billing.prices.sheet`
+(request/reply, `contract.SheetRequest` -> `contract.Sheet`) for that one model as the prices stood when the call was
+answered, so a call keeps the prices it started with. A sheet lists the card's price per dimension and the provider's
+base cost per dimension. The holder loads the prices into the engine as one rating plan per dimension under the
+subject `sheet/<id>`, where the id is made from everything the sheet holds, keeps the sheet (`<prefix>sheet:<id>`)
+and records which sheet the call uses (`<prefix>sheets:<call id>`, kept as long as the call's lines). Calls whose
+models cost the same share one loaded sheet. A dimension a sheet does not price moves no money. No answer is retried;
+an answer naming an error (an unknown card) refuses the line. A sheet the engine lost is loaded again.
 
 ## Stamps: which card prices a call
 
@@ -60,10 +71,11 @@ A call keeps the cards it started with. The first of its messages the holder see
 usage line) fixes its stamp (`<prefix>stamp:<call id>`, kept as long as the call's lines): the account's card and,
 for a reseller's customer, the parent's, with the per-second rates its credit states count. A sender may name them
 (`card_version`, `wholesale_card_version`, `rate`, `wholesale_rate`); what it leaves empty comes from the card each
-account is on (the account message's `card_version`) and, for a rate, from that card's per-minute rows (dimension
+account is on (the account message's `card_version`) and, for a rate, from that card's per-minute prices (dimension
 `call_seconds`): the platform's row plus the row of each model in the answer's or grant's `models` (the models the
-call uses with our key). The runtime names none of them: prices stay in billing. A call of an account on no card is
-refused. A price card's per-minute rows are kept per card (`<prefix>rates:<tenant>:<card>`) when the card arrives.
+call uses with our key), each from its sheet. The runtime names none of them: prices stay in billing. A call of an
+account on no card is refused. The stamp also keeps when the call was answered (else when the holder first saw it):
+the time its sheets are asked for.
 
 ## Credits and concurrency
 

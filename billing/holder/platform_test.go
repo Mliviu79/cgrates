@@ -21,7 +21,7 @@ func TestAPlatformItemIsChargedUnderEitherMethodAndAddsNoMinutes(t *testing.T) {
 			s := st(newFakeParents())
 			eng := &fakeEngine{cost: 0.5}
 			if tc.unpriced {
-				eng.unpriced = map[string]bool{"card-9/platform|transfer": true}
+				s.Sheets.(*fakeSheets).unpriced["card-9/platform|transfer"] = true
 			}
 			store := s.Settings.(*fakeCreditStore)
 			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}

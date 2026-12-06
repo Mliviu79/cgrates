@@ -12,6 +12,7 @@ CGO_ENABLED=0 go -C ../../../.. build -o "$PWD/bin/cgr-billing" ./cmd/cgr-billin
 CGO_ENABLED=0 go -C load build -o ../bin/billload .
 ./up.sh                                   # Redis 127.0.0.1:16379, NATS 127.0.0.1:14222, stream and bucket
 ./engine.sh &                             # engine on 127.0.0.1:22012/22013/22080, restarted if it exits
+./bin/billload prices &                   # answers the holder's price requests, as billing-api does
 ./bin/billload publish -seed 1 -out run/expected.json      # prints the stream's last seq
 ./bin/billload watch -out run/position.log &
 ./holder.sh &                             # cgr-billing, restarted if it exits

@@ -27,6 +27,17 @@ holder.
 An account may name a parent account (any tenant, one level): each usage line is then charged to the account at
 its card and to the parent at `wholesale_card_version`, each with its own key. Parents live in `<prefix>parent:*`.
 
+## Billing methods and provider cost
+
+A call reports each role (base, STT, LLM, TTS, realtime, evals...) twice: as call seconds (dimension
+`call_seconds`) and as the role's own usage (tokens, characters, audio seconds). The account's `billing_methods`
+(role or `*` to `minute` or `usage`, default minute) say which of the two is charged; the entitlement carries them
+to the runtime, which stamps them on the call at admission, and each usage line arrives with `bill` = `charge` or
+`rate`. A charged line paid with our key (`key_owner` platform) takes money; every other line is only rated, so
+switching methods needs no new data and both methods can be compared on real calls. A line naming
+`cost_card_version` is also priced at that card of the `platform` tenant (engine `GetCost`, nothing debited): what
+it costs us, published as `provider_cost` beside the customer price.
+
 ## Credit states
 
 Each account is healthy, low or exhausted, from its balance plus credit limit less its calls' estimated cost (rate
@@ -41,7 +52,7 @@ postpaid account is warned once at `-warn-at` of its credit limit. A child's cal
 ## Charge feed
 
 Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,
-tenant, account, org, campaign, model, dimension, count, card version, cost). The key is the message id, so the
+tenant, account, org, campaign, model, dimension, count, card version, cost, billed, provider cost). The key is the message id, so the
 stream drops a resend within its duplicate window; a reader keeps one charge per key for any later replay. This is
 the usage history: the holder stores no CDRs.
 

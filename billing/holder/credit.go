@@ -59,8 +59,9 @@ type Call struct {
 
 // Settings is what an account message sets for the credit states.
 type Settings struct {
-	Status      string  `json:"status"`
-	CreditLimit float64 `json:"credit_limit"`
+	Status         string            `json:"status"`
+	CreditLimit    float64           `json:"credit_limit"`
+	BillingMethods map[string]string `json:"billing_methods,omitempty"`
 }
 
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
@@ -86,12 +87,14 @@ type Publisher interface {
 
 // Entitlement is what a runtime admits a call against.
 type Entitlement struct {
-	V           int       `json:"v"`
-	Tenant      string    `json:"tenant"`
-	Account     string    `json:"account"`
-	Status      string    `json:"status"`
-	CreditState string    `json:"credit_state"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	V           int    `json:"v"`
+	Tenant      string `json:"tenant"`
+	Account     string `json:"account"`
+	Status      string `json:"status"`
+	CreditState string `json:"credit_state"`
+	// BillingMethods are the account's (see contract.Account): the runtime stamps them on each call at admission.
+	BillingMethods map[string]string `json:"billing_methods,omitempty"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 // Notice tells an account's owner its credit changed.
@@ -198,7 +201,7 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 		return fmt.Errorf("credit_limit: %w", err)
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-	s := Settings{Status: m.Status, CreditLimit: limit}
+	s := Settings{Status: m.Status, CreditLimit: limit, BillingMethods: m.BillingMethods}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
@@ -433,7 +436,8 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 	now time.Time) error {
 	prev := a.state
 	if err := c.Out.Entitle(ctx, Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-		Status: a.settings.Status, CreditState: state, UpdatedAt: now}); err != nil {
+		Status: a.settings.Status, CreditState: state, BillingMethods: a.settings.BillingMethods,
+		UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	a.state, a.published = state, true

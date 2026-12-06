@@ -82,16 +82,27 @@ func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Us
 		return nil, fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version",
 			errRefused, m.LineID, m.Tenant, m.Account)
 	}
-	own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID)
+	own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
 	if err != nil {
 		return nil, err
 	}
 	own.Layer = contract.LayerOwn
+	if m.CostCardVersion != "" && m.KeyOwner == contract.KeyOwnerPlatform {
+		cost, err := providerCost(ctx, eng, m)
+		if err != nil {
+			return nil, err
+		}
+		own.CostCardVersion, own.ProviderCost = m.CostCardVersion, cost
+	}
 	if parent == nil {
 		return []contract.Charge{own}, nil
 	}
+	bill := m.WholesaleBill
+	if bill == "" {
+		bill = m.Bill
+	}
 	wholesale, err := charge(ctx, eng, m, parent.Tenant, parent.Account, m.WholesaleCardVersion,
-		m.LineID+wholesaleSuffix)
+		m.LineID+wholesaleSuffix, bill)
 	if err != nil {
 		return nil, err
 	}
@@ -99,15 +110,18 @@ func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Us
 	return []contract.Charge{own, wholesale}, nil
 }
 
-func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string) (
-	contract.Charge, error) {
+// charge prices a line for an account at a card and, when bill is charge and the line is paid with our key, takes
+// the price from the account; otherwise the line is only rated.
+func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, cardVersion, key string,
+	bill contract.Bill) (contract.Charge, error) {
 	usage, err := scaled(m.Count)
 	if err != nil {
 		return contract.Charge{}, fmt.Errorf("count: %w", err)
 	}
-	reqType := utils.MetaPostpaid
-	if m.KeyOwner == contract.KeyOwnerTenant {
-		reqType = utils.MetaRated
+	billed := bill == contract.BillCharge && m.KeyOwner == contract.KeyOwnerPlatform
+	reqType := utils.MetaRated
+	if billed {
+		reqType = utils.MetaPostpaid
 	}
 	args := &engine.ArgV1ProcessEvent{
 		Flags: usageFlags,
@@ -150,8 +164,26 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: tenant,
 		Account: account, OrgID: m.OrgID, CampaignID: m.CampaignID, OccurredAt: m.OccurredAt, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
-		CardVersion: cardVersion,
-		Cost:        contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil
+		CardVersion: cardVersion, Billed: billed,
+		Cost: contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil
+}
+
+// costTenant holds the cards that price what usage costs us.
+const costTenant = "platform"
+
+// providerCost prices a line at the cost card it names: what the provider charges us for it. Nothing is debited.
+func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (contract.Decimal, error) {
+	usage, err := scaled(m.Count)
+	if err != nil {
+		return "", fmt.Errorf("count: %w", err)
+	}
+	var ec engine.EventCost
+	if err := eng.Call(ctx, utils.APIerSv1GetCost, &v1.AttrGetCost{Tenant: costTenant, Category: escape(m.Dimension),
+		Subject: ratingSubject(m.CostCardVersion, m.Model), AnswerTime: m.OccurredAt.Format(time.RFC3339),
+		Destination: utils.MetaAny, Usage: strconv.FormatInt(int64(usage), 10)}, &ec); err != nil {
+		return "", fmt.Errorf("%w: %s at cost card %s: %v", errRating, m.LineID, m.CostCardVersion, err)
+	}
+	return contract.Decimal(strconv.FormatFloat(ec.GetCost(), 'f', MinRoundingDecimals, 64)), nil
 }
 
 func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {

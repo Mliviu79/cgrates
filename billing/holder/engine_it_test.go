@@ -57,10 +57,19 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage.json", 50 - 1250*0.30/1e6},                  // repeated: charged once
 				{contract.SubjectUsage, "usage_tenant_key.json", 50 - 1250*0.30/1e6},       // tenant's key: rated only
 				{contract.SubjectUsage, "usage_seconds.json", 50 - 1250*0.30/1e6 - 0.0272}, // 67.42 s billed as 68 s at 0.024 per 60 s
+				{contract.SubjectPrices, "prices_cost.json", 0},
+				{contract.SubjectUsage, "usage_rated.json", 50 - 1250*0.30/1e6 - 0.0272}, // bill rate: priced, not taken
 			}
 			for i, s := range steps {
-				if _, err := apply(t.Context(), eng, newFakeParents(), msg(s.subject, s.fixture)); err != nil {
+				charges, err := apply(t.Context(), eng, newFakeParents(), msg(s.subject, s.fixture))
+				if err != nil {
 					t.Fatalf("step %d %s: %v", i, s.fixture, err)
+				}
+				if s.fixture == "usage_rated.json" {
+					// 310 tokens at 1.20 per 1M on the card, at 0.60 per 1M at our cost
+					if c := charges[0]; c.Billed || c.Cost != "0.000372000" || c.ProviderCost != "0.000186000" {
+						t.Fatalf("rated charge %+v", c)
+					}
 				}
 				if s.balance == 0 {
 					continue

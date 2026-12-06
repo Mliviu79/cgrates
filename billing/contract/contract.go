@@ -113,7 +113,40 @@ type Usage struct {
 	CardVersion string    `json:"card_version"`
 	// WholesaleCardVersion prices the parent account's charge; set when the account has a parent.
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
+	// Bill says whether the line takes money from the account (charge) or is only priced (rate), as decided at
+	// admission from the account's billing methods (see BillingMethods); a line paid with the tenant's own key never
+	// takes money whatever Bill says.
+	Bill Bill `json:"bill"`
+	// WholesaleBill is Bill for the parent's charge, decided from the parent's billing methods; empty means Bill.
+	WholesaleBill Bill `json:"wholesale_bill,omitempty"`
+	// CostCardVersion, when set, prices the line at what it costs us, from a card of the platform tenant; a line
+	// paid with the tenant's own key costs us nothing and is not priced there.
+	CostCardVersion string `json:"cost_card_version,omitempty"`
 }
+
+// Bill is whether a usage line takes money from its account.
+type Bill string
+
+// Bills.
+const (
+	BillCharge Bill = "charge"
+	BillRate   Bill = "rate"
+)
+
+// Billing methods: how an account pays for one role of a call. A call reports each role twice, as call seconds
+// (dimension DimensionCallSeconds) and as the role's own usage (tokens, characters, audio seconds); the method
+// says which of the two is charged, and the other is only rated, so either can be switched on with the data
+// already recorded.
+const (
+	MethodMinute = "minute" // the role's call seconds are charged
+	MethodUsage  = "usage"  // the role's own usage is charged
+)
+
+// DimensionCallSeconds is the dimension of a role's call-second line.
+const DimensionCallSeconds = "call_seconds"
+
+// MethodAny is the key of BillingMethods that applies to every role not named.
+const MethodAny = "*"
 
 // TopUp adds money to an account's balance; the key is TopUpID.
 type TopUp struct {
@@ -138,6 +171,9 @@ type Account struct {
 	// Parent is the account charged a second time for this account's usage, at its own card: a reseller's account
 	// for its customers. A parent has no parent.
 	Parent *AccountRef `json:"parent,omitempty"`
+	// BillingMethods maps a role (or MethodAny) to MethodMinute or MethodUsage; empty means minute for every role.
+	// The holder hands it to the runtime with the account's entitlement, which stamps it on each call at admission.
+	BillingMethods map[string]string `json:"billing_methods,omitempty"`
 }
 
 // AccountRef names an account in a tenant.
@@ -264,6 +300,12 @@ func (m *Usage) check() error {
 	if m.KeyOwner != KeyOwnerPlatform && m.KeyOwner != KeyOwnerTenant {
 		return fmt.Errorf("key_owner %q is neither platform nor tenant", m.KeyOwner)
 	}
+	if m.Bill != BillCharge && m.Bill != BillRate {
+		return fmt.Errorf("bill %q is neither charge nor rate", m.Bill)
+	}
+	if m.WholesaleBill != "" && m.WholesaleBill != BillCharge && m.WholesaleBill != BillRate {
+		return fmt.Errorf("wholesale_bill %q is neither charge nor rate", m.WholesaleBill)
+	}
 	return nil
 }
 
@@ -298,6 +340,11 @@ func (m *Account) check() error {
 		}
 		if *m.Parent == (AccountRef{Tenant: m.Tenant, Account: m.Account}) {
 			return errors.New("parent is the account itself")
+		}
+	}
+	for role, method := range m.BillingMethods {
+		if role == "" || method != MethodMinute && method != MethodUsage {
+			return fmt.Errorf("billing_methods[%q] = %q: a role takes minute or usage", role, method)
 		}
 	}
 	switch m.Status {
@@ -484,5 +531,10 @@ type Charge struct {
 	Count       Decimal   `json:"count"`
 	KeyOwner    KeyOwner  `json:"key_owner"`
 	CardVersion string    `json:"card_version"`
-	Cost        Decimal   `json:"cost"` // rated cost; with key_owner tenant it moved no money
+	Cost        Decimal   `json:"cost"` // the price at CardVersion; it moved money only when Billed
+	// Billed is whether Cost was taken from the account.
+	Billed bool `json:"billed"`
+	// ProviderCost is what the line costs us, at CostCardVersion; on the own layer of lines paid with our key.
+	CostCardVersion string  `json:"cost_card_version,omitempty"`
+	ProviderCost    Decimal `json:"provider_cost,omitempty"`
 }

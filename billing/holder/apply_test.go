@@ -27,6 +27,8 @@ type fakeEngine struct {
 	cost     any
 	err      error
 	balances map[string]float64 // by tenant/account
+	// providerCost answers GetCost
+	providerCost float64
 }
 
 func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) error {
@@ -47,6 +49,9 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 	case *[]*utils.EventWithFlags:
 		ev := args.(*engine.ArgV1ProcessEvent).Event
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: f.cost}}}
+	case *engine.EventCost:
+		cost := f.providerCost
+		*r = engine.EventCost{Cost: &cost}
 	}
 	return nil
 }
@@ -131,8 +136,8 @@ func TestPricesLoadOneRatingPlanPerRow(t *testing.T) {
 	if _, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 3*5 {
-		t.Fatalf("%d calls, want 15", len(eng.calls))
+	if len(eng.calls) != 4*5 { // four rows, five calls each
+		t.Fatalf("%d calls, want 20", len(eng.calls))
 	}
 	rate := eng.calls[0].args.(*utils.TPRateRALs).RateSlots[0]
 	if rate.Rate != 0.30 || rate.RateUnit != "1000000000000" || rate.RateIncrement != "1000000" {
@@ -267,5 +272,49 @@ func TestTwoLevelsOfParentsAreRefused(t *testing.T) {
 	// a child names a child as its parent
 	if _, err := apply(t.Context(), eng, parents, account("r-acme", "cust-10", ref("r-acme", "cust-9"))); !errors.Is(err, errRefused) {
 		t.Errorf("parent with a parent: %v, want errRefused", err)
+	}
+}
+
+func TestBillDecidesWhetherALineTakesMoney(t *testing.T) {
+	for _, tc := range []struct {
+		fixture    string
+		wantType   string
+		wantBilled bool
+	}{
+		{"usage.json", utils.MetaPostpaid, true},
+		{"usage_rated.json", utils.MetaRated, false},
+		{"usage_tenant_key.json", utils.MetaRated, false}, // bill charge, but paid with the tenant's own key
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
+			charges, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, tc.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := eng.calls[0].args.(*engine.ArgV1ProcessEvent).Event
+			if ev[utils.RequestType] != tc.wantType || charges[0].Billed != tc.wantBilled {
+				t.Fatalf("request type %v, billed %v; want %s, %v", ev[utils.RequestType], charges[0].Billed,
+					tc.wantType, tc.wantBilled)
+			}
+		})
+	}
+}
+
+func TestProviderCostIsPricedAtTheCostCard(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
+	charges, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage_rated.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.calls) != 2 || eng.calls[1].method != utils.APIerSv1GetCost {
+		t.Fatalf("calls %+v, want the charge then %s", eng.calls, utils.APIerSv1GetCost)
+	}
+	args := eng.calls[1].args.(*v1.AttrGetCost)
+	if args.Tenant != costTenant || args.Subject != ratingSubject("cost-2", "gpt-4o-mini") || args.Category != "text_out" ||
+		args.Usage != "310000000" {
+		t.Fatalf("GetCost args %+v", args)
+	}
+	if charges[0].ProviderCost != "0.000187500" || charges[0].CostCardVersion != "cost-2" {
+		t.Fatalf("charge %+v, want provider cost 0.000187500 at cost-2", charges[0])
 	}
 }

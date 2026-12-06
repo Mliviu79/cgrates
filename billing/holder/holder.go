@@ -270,9 +270,15 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			err = h.Credit.Report(callCtx, rep, time.Now())
 			cancel()
 		}
+		if errors.Is(err, contract.ErrInvalid) || errors.Is(err, contract.ErrUnknownVersion) {
+			// a report that cannot be read never will be: say so rather than leave the sender to time out
+			h.Log.Warn("grant report refused", "error", err)
+			h.respond(m, map[string]any{"v": contract.Version, "ok": false, "error": err.Error()})
+			return
+		}
 		if err != nil {
 			h.Log.Error("grant report failed", "error", err)
-			return
+			return // no answer: the sender may send it again
 		}
 		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
 	})

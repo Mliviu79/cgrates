@@ -109,7 +109,7 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	}
 	callID, _, _ := strings.Cut(rep.GrantID, "/")
 	if callID != rep.CallID {
-		return fmt.Errorf("grant %s is not of call %s", rep.GrantID, rep.CallID)
+		return fmt.Errorf("%w: grant %s is not of call %s", contract.ErrInvalid, rep.GrantID, rep.CallID)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

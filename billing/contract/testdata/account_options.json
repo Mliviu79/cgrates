@@ -1,0 +1,1 @@
+{"v":1,"tenant":"platform","account":"acc-acme","currency":"EUR","status":"active","budgets":[],"concurrency":10,"time_zone":"Europe/Bucharest","anchor":"2026-12-01T09:30:00Z","options":{"recording":{"enabled":true,"retention_days":30},"burst":{"enabled":true,"max_lines":3},"events":["transfer"],"add_ons":["denoise"]}}

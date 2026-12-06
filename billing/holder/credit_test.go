@@ -4,6 +4,7 @@ package holder
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -337,6 +338,26 @@ func TestEntitlementCarriesConcurrency(t *testing.T) {
 	e := f.out.last["platform.a"]
 	if e.Concurrency == nil || *e.Concurrency != 12 {
 		t.Fatalf("entitlement %+v", e)
+	}
+}
+
+func TestANewPlanReachesTheEntitlementThoughTheStateStays(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 100
+	send := func(lines int, options string) {
+		t.Helper()
+		if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+			Currency: "EUR", Status: contract.AccountActive, Concurrency: &lines,
+			Options: json.RawMessage(options)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(5, `{"burst":{"enabled":false,"max_lines":0}}`)
+	send(10, `{"burst":{"enabled":true,"max_lines":3}}`)
+	e := f.out.last["platform.a"]
+	if e.CreditState != StateHealthy || e.Concurrency == nil || *e.Concurrency != 10 ||
+		string(e.Options) != `{"burst":{"enabled":true,"max_lines":3}}` {
+		t.Fatalf("entitlement %+v options %s, want the second plan's lines and options", e, e.Options)
 	}
 }
 

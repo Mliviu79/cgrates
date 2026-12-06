@@ -1,0 +1,1 @@
+{"v":1,"tenant":"platform","account":"acc-acme","status":"active","credit_state":"healthy","concurrency":10,"options":{"recording":{"enabled":true,"retention_days":30},"burst":{"enabled":true,"max_lines":3},"events":["transfer"],"add_ons":["denoise"]},"updated_at":"2026-12-06T16:40:00Z"}

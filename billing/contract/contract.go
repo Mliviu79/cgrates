@@ -185,6 +185,9 @@ type Account struct {
 	// day in TimeZone, cycles at its anniversaries. Absent without a subscription.
 	TimeZone string     `json:"time_zone,omitempty"`
 	Anchor   *time.Time `json:"anchor,omitempty"`
+	// Options are what the account's plan includes (recording, burst lines, events, add-ons, ...), as billing's
+	// operator defines them. The holder does not read them: it hands them to the runtime with the entitlement.
+	Options json.RawMessage `json:"options,omitempty"`
 }
 
 // AccountRef names an account in a tenant.
@@ -661,7 +664,9 @@ type Entitlement struct {
 	// Campaigns holds the credit state of each campaign with a budget: the worse of the account's state and its
 	// budgets'. A campaign not listed follows CreditState.
 	Campaigns map[string]string `json:"campaigns,omitempty"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	// Options are the account's plan options, as its last account message carried them.
+	Options   json.RawMessage `json:"options,omitempty"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 // Notice kinds.

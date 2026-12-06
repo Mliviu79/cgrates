@@ -69,6 +69,7 @@ type Settings struct {
 	Budgets       []contract.Budget `json:"budgets,omitempty"`
 	TimeZone      string            `json:"time_zone,omitempty"`
 	Anchor        *time.Time        `json:"anchor,omitempty"`
+	Options       json.RawMessage   `json:"options,omitempty"`
 }
 
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
@@ -209,7 +210,7 @@ func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64,
 func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	s := Settings{Status: m.Status, CardVersion: m.CardVersion, BillingMethod: m.BillingMethod, Concurrency: m.Concurrency,
-		Budgets: m.Budgets, TimeZone: m.TimeZone, Anchor: m.Anchor}
+		Budgets: m.Budgets, TimeZone: m.TimeZone, Anchor: m.Anchor, Options: m.Options}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
@@ -220,8 +221,9 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 		return err
 	}
 	// new settings and parent; the account keeps its running calls and its last state, so a change of status
-	// reaches the calls under way
-	a.settings = s
+	// reaches the calls under way. The entitlement is written again: its lines or options may have changed though
+	// its state did not.
+	a.settings, a.published = s, false
 	if a.parent, err = c.Parents.Parent(ctx, ref.Tenant, ref.Account); err != nil {
 		return err
 	}
@@ -571,7 +573,7 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	}
 	if err := c.Out.Entitle(ctx, contract.Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
 		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Campaigns: campaigns,
-		UpdatedAt: now}); err != nil {
+		Options: a.settings.Options, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	a.state, a.camps, a.published = state, camps, true

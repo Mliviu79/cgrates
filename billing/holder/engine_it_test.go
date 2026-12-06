@@ -61,6 +61,8 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage_rated.json", 50 - 1250*0.30/1e6 - 0.0272}, // bill rate: priced, not taken
 				// call seconds of the base, no included seconds left: 68 s at 0.05 per 60 s
 				{contract.SubjectUsage, "usage_base_seconds.json", 50 - 1250*0.30/1e6 - 0.0272 - 68*0.05/60},
+				// the same call's seconds at the LLM model's per-minute price: 68 s at 0.08 per 60 s
+				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 1250*0.30/1e6 - 0.0272 - 68*0.05/60 - 68*0.08/60},
 			}
 			for i, s := range steps {
 				charges, err := apply(t.Context(), eng, st(newFakeParents()), msg(s.subject, s.fixture))
@@ -69,7 +71,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				}
 				if s.fixture == "usage_rated.json" {
 					// 310 tokens at 1.20 per 1M on the card, at 0.60 per 1M at our cost
-					if c := charges[0]; c.Billed || c.Cost != "0.000372000" || c.ProviderCost != "0.000186000" {
+					if c := charges[0]; c.Billed || c.Cost != "0.000372000" || c.ProviderCost != "0.000186000" || c.CostCardVersion != "cost-2" {
 						t.Fatalf("rated charge %+v", c)
 					}
 				}

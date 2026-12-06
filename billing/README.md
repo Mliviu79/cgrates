@@ -29,15 +29,21 @@ its card and to the parent at `wholesale_card_version`, each with its own key. P
 
 ## Billing methods and provider cost
 
-A call reports its conversation seconds once (dimension `call_seconds`, priced at the call's per-minute rate) and
-its providers' own usage (tokens, characters, audio seconds, in whatever unit each provider bills). The account's
-`billing_method` (`minute`, the default, or `usage`) says which of the two is charged; the entitlement carries it to
-the runtime, which stamps it on the call at admission, and each usage line arrives with `bill` = `charge` or `rate`.
-A charged line paid with our key (`key_owner` platform) takes money; every other line is only rated, so
-switching methods needs no new data and both methods can be compared on real calls. A line naming
-`cost_card_version` is also priced at that card of the `platform` tenant (engine `GetCost`, nothing debited): what
-it costs us, published as `provider_cost` on the charge to the account that pays us: the account's own charge,
-or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
+A call reports its duration once per priced item: a `call_seconds` line for the platform (role `base`) and one for
+each model it used (LLM, STT, TTS, realtime), each with the call's conversation seconds and priced at that model's
+per-minute price on the card (card rows are per model). It also reports each provider's own usage (tokens,
+characters, audio seconds, in whatever unit the provider bills). The account's `billing_method` (`minute`, the
+default, or `usage`) says which of the two is charged; the entitlement carries it to the runtime, which stamps it on
+the call at admission, and each usage line arrives with `bill` = `charge` or `rate`. A charged line paid with our key
+(`key_owner` platform) takes money; every other line is only rated, so switching methods needs no new data and both
+methods can be compared on real calls.
+
+Provider cost: a provider usage line paid with our key is also priced at the `platform` tenant's cost cards (Prices
+with `kind` cost, engine `GetCost`, nothing debited). The sender names no cost card: each cost card version is an
+activation from its `effective_at` on one rating subject per model (`cost/<model>`), so the engine uses the card in
+effect when the usage happened, and the charge names that version (`cost_card_version`). A model with no cost card
+has no provider cost. The cost goes as `provider_cost` on the charge to the account that pays us: the account's own
+charge, or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.
 What was charged less the provider cost is the call's profit or loss.
 
 ## Included seconds and concurrency

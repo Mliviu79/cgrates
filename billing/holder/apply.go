@@ -60,6 +60,10 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 	case *contract.Account:
 		return nil, applyAccount(ctx, eng, parents, m)
 	case *contract.Prices:
+		if m.Kind == contract.CardKindCost && m.Tenant != costTenant {
+			return nil, fmt.Errorf("%w: cost card %s on tenant %s: cost cards belong to %s", errRefused,
+				m.CardVersion, m.Tenant, costTenant)
+		}
 		return nil, applyPrices(ctx, eng, m)
 	case *contract.CallAnswered, *contract.CallEnded:
 		return nil, nil // they drive the credit state, which the usage lines settle
@@ -112,12 +116,12 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		owns = append(owns, wholesale)
 		ours = &owns[len(owns)-1]
 	}
-	if m.CostCardVersion != "" && m.KeyOwner == contract.KeyOwnerPlatform {
-		cost, err := providerCost(ctx, eng, m)
+	if m.KeyOwner == contract.KeyOwnerPlatform && m.Dimension != contract.DimensionCallSeconds {
+		version, cost, err := providerCost(ctx, eng, m)
 		if err != nil {
 			return nil, err
 		}
-		ours.CostCardVersion, ours.ProviderCost = m.CostCardVersion, cost
+		ours.CostCardVersion, ours.ProviderCost = version, cost
 	}
 	return owns, nil
 }
@@ -240,19 +244,54 @@ func charge(ctx context.Context, eng Engine, m *contract.Usage, tenant, account,
 // costTenant holds the cards that price what usage costs us.
 const costTenant = "platform"
 
-// providerCost prices a line at the cost card it names: what the provider charges us for it. Nothing is debited.
-func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (contract.Decimal, error) {
+// providerCost prices a line at the cost card in effect when it happened: what the provider charges us for it.
+// Nothing is debited. A line no cost card prices has no provider cost (empty version and cost): its charge still
+// applies, and the missing cost shows in the charge feed rather than stopping the stream.
+func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (string, contract.Decimal, error) {
 	usage, err := scaled(m.Count)
 	if err != nil {
-		return "", fmt.Errorf("count: %w", err)
+		return "", "", fmt.Errorf("count: %w", err)
 	}
 	var ec engine.EventCost
-	if err := eng.Call(ctx, utils.APIerSv1GetCost, &v1.AttrGetCost{Tenant: costTenant, Category: escape(m.Dimension),
-		Subject: ratingSubject(m.CostCardVersion, m.Model), AnswerTime: m.OccurredAt.Format(time.RFC3339),
-		Destination: utils.MetaAny, Usage: strconv.FormatInt(int64(usage), 10)}, &ec); err != nil {
-		return "", fmt.Errorf("%w: %s at cost card %s: %v", errRating, m.LineID, m.CostCardVersion, err)
+	err = eng.Call(ctx, utils.APIerSv1GetCost, &v1.AttrGetCost{Tenant: costTenant, Category: escape(m.Dimension),
+		Subject: costSubject(m.Model), AnswerTime: m.OccurredAt.Format(time.RFC3339),
+		Destination: utils.MetaAny, Usage: strconv.FormatInt(int64(usage), 10)}, &ec)
+	if err != nil && strings.Contains(err.Error(), utils.ErrRatingPlanNotFound.Error()) {
+		return "", "", nil
 	}
-	return contract.Decimal(strconv.FormatFloat(ec.GetCost(), 'f', MinRoundingDecimals, 64)), nil
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %s at the cost cards: %v", errRating, m.LineID, err)
+	}
+	version := ""
+	for _, rf := range ec.RatingFilters {
+		if id, ok := rf[utils.RatingPlanID].(string); ok {
+			if v, ok := costCardOf(id); ok {
+				version = v
+			}
+		}
+	}
+	return version, contract.Decimal(strconv.FormatFloat(ec.GetCost(), 'f', MinRoundingDecimals, 64)), nil
+}
+
+// costSubject names the engine rating subject of one model across the cost cards: each cost card adds its rating
+// plan to it, active from the card's effective time.
+func costSubject(model string) string { return "cost/" + escape(model) }
+
+// costPlanPrefix starts the rating plan id of a cost card row; the version follows, so a priced line names its card.
+const costPlanPrefix = "RPC_"
+
+func costPlanID(version, model, dimension string) string {
+	return costPlanPrefix + version + "_" + idOf(model, dimension)
+}
+
+// costCardOf returns the cost card version of a rating plan id made by costPlanID.
+func costCardOf(planID string) (string, bool) {
+	rest, ok := strings.CutPrefix(planID, costPlanPrefix)
+	i := strings.LastIndexByte(rest, '_')
+	if !ok || i <= 0 {
+		return "", false
+	}
+	return rest[:i], true
 }
 
 func applyTopUp(ctx context.Context, eng Engine, m *contract.TopUp) error {
@@ -315,6 +354,21 @@ func loadRow(ctx context.Context, eng Engine, tpID string, m *contract.Prices, r
 		return fmt.Errorf("unit_price: %w", err)
 	}
 	id := idOf(m.Tenant, m.CardVersion, row.Model, row.Dimension)
+	planID := "RP_" + id
+	profile := &utils.AttrSetRatingProfile{
+		Tenant: m.Tenant, Category: escape(row.Dimension), Subject: ratingSubject(m.CardVersion, row.Model),
+		Overwrite:             true,
+		RatingPlanActivations: []*utils.TPRatingActivation{{ActivationTime: ratingActivation, RatingPlanId: planID}},
+	}
+	if m.Kind == contract.CardKindCost {
+		// one subject per model across cost cards, each card active from its effective time
+		planID = costPlanID(m.CardVersion, row.Model, row.Dimension)
+		profile = &utils.AttrSetRatingProfile{
+			Tenant: m.Tenant, Category: escape(row.Dimension), Subject: costSubject(row.Model),
+			RatingPlanActivations: []*utils.TPRatingActivation{{
+				ActivationTime: m.EffectiveAt.UTC().Format(time.RFC3339), RatingPlanId: planID}},
+		}
+	}
 	var reply string
 	calls := []struct {
 		method string
@@ -331,23 +385,33 @@ func loadRow(ctx context.Context, eng Engine, tpID string, m *contract.Prices, r
 				DestinationId: utils.MetaAny, RateId: "RT_" + id,
 				RoundingMethod: utils.MetaRoundingMiddle, RoundingDecimals: 12,
 			}}}},
-		{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: "RP_" + id,
+		{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: planID,
 			RatingPlanBindings: []*utils.TPRatingPlanBinding{{
 				DestinationRatesId: "DR_" + id, TimingId: utils.MetaAny, Weight: 10,
 			}}}},
-		{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: "RP_" + id}},
-		{utils.APIerSv1SetRatingProfile, &utils.AttrSetRatingProfile{
-			Tenant: m.Tenant, Category: escape(row.Dimension), Subject: ratingSubject(m.CardVersion, row.Model),
-			Overwrite: true,
-			RatingPlanActivations: []*utils.TPRatingActivation{{
-				ActivationTime: ratingActivation, RatingPlanId: "RP_" + id,
-			}},
-		}},
+		{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: planID}},
 	}
 	for _, c := range calls {
 		if err := eng.Call(ctx, c.method, c.args, &reply); err != nil {
 			return fmt.Errorf("%s: %w", c.method, err)
 		}
+	}
+	if m.Kind == contract.CardKindCost {
+		// the profile keeps every card's activation, so a replayed card must not add its own twice
+		var rp engine.RatingProfile
+		err := eng.Call(ctx, utils.APIerSv1GetRatingProfile, &utils.AttrGetRatingProfile{Tenant: m.Tenant,
+			Category: profile.Category, Subject: profile.Subject}, &rp)
+		if err != nil && err.Error() != utils.ErrNotFound.Error() {
+			return fmt.Errorf("%s: %w", utils.APIerSv1GetRatingProfile, err)
+		}
+		for _, a := range rp.RatingPlanActivations {
+			if a.RatingPlanId == planID {
+				return nil
+			}
+		}
+	}
+	if err := eng.Call(ctx, utils.APIerSv1SetRatingProfile, profile, &reply); err != nil {
+		return fmt.Errorf("%s: %w", utils.APIerSv1SetRatingProfile, err)
 	}
 	return nil
 }

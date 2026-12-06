@@ -31,6 +31,17 @@ type fakeEngine struct {
 	providerCost float64
 }
 
+// charges are the ProcessEvent calls: what the holder debited or rated, apart from provider-cost lookups.
+func (f *fakeEngine) charges() []call {
+	var out []call
+	for _, c := range f.calls {
+		if c.method == utils.CDRsV2ProcessEvent {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) error {
 	f.calls = append(f.calls, call{method, args})
 	if f.err != nil {
@@ -51,7 +62,10 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: f.cost}}}
 	case *engine.EventCost:
 		cost := f.providerCost
-		*r = engine.EventCost{Cost: &cost}
+		*r = engine.EventCost{Cost: &cost, RatingFilters: engine.RatingFilters{"rf1": engine.RatingMatchedFilters{
+			utils.RatingPlanID: costPlanID("cost-2", "gpt-4o-mini", "text_out")}}}
+	case *engine.RatingProfile:
+		return utils.ErrNotFound
 	}
 	return nil
 }
@@ -74,10 +88,10 @@ func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 1 || eng.calls[0].method != utils.CDRsV2ProcessEvent {
+	if got := eng.charges(); len(got) != 1 {
 		t.Fatalf("calls = %+v, want one %s", eng.calls, utils.CDRsV2ProcessEvent)
 	}
-	args := eng.calls[0].args.(*engine.ArgV1ProcessEvent)
+	args := eng.charges()[0].args.(*engine.ArgV1ProcessEvent)
 	for _, flag := range []string{utils.MetaRALs, utils.MetaReprocess, "*store:false", "*chargers:false"} {
 		if !slices.Contains(args.Flags, flag) {
 			t.Errorf("flags %v lack %s", args.Flags, flag)
@@ -136,8 +150,8 @@ func TestPricesLoadOneRatingPlanPerRow(t *testing.T) {
 	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 5*5 { // five rows, five calls each
-		t.Fatalf("%d calls, want 25", len(eng.calls))
+	if len(eng.calls) != 6*5 { // six rows, five calls each
+		t.Fatalf("%d calls, want 30", len(eng.calls))
 	}
 	rate := eng.calls[0].args.(*utils.TPRateRALs).RateSlots[0]
 	if rate.Rate != 0.30 || rate.RateUnit != "1000000000000" || rate.RateIncrement != "1000000" {
@@ -226,10 +240,11 @@ func TestResellerCustomerUsageChargesTheParentAtTheWholesaleCard(t *testing.T) {
 		charges[0].Key == charges[1].Key {
 		t.Fatalf("charges %+v", charges)
 	}
-	if len(eng.calls) != 2 {
-		t.Fatalf("%d calls, want 2", len(eng.calls))
+	evs := eng.charges()
+	if len(evs) != 2 {
+		t.Fatalf("%d charges in %+v, want 2", len(evs), eng.calls)
 	}
-	own, parent := eng.calls[0].args.(*engine.ArgV1ProcessEvent), eng.calls[1].args.(*engine.ArgV1ProcessEvent)
+	own, parent := evs[0].args.(*engine.ArgV1ProcessEvent), evs[1].args.(*engine.ArgV1ProcessEvent)
 	if own.Tenant != "r-acme" || own.Event[utils.AccountField] != "cust-9" || own.Event[utils.Subject] != "acme-card-3/gpt-4o-mini" {
 		t.Errorf("own charge = %s %v %v", own.Tenant, own.Event[utils.AccountField], own.Event[utils.Subject])
 	}
@@ -300,7 +315,7 @@ func TestBillDecidesWhetherALineTakesMoney(t *testing.T) {
 	}
 }
 
-func TestProviderCostIsPricedAtTheCostCard(t *testing.T) {
+func TestProviderCostIsPricedAtTheCostCardInEffect(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
 	charges, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_rated.json"))
 	if err != nil {
@@ -310,7 +325,7 @@ func TestProviderCostIsPricedAtTheCostCard(t *testing.T) {
 		t.Fatalf("calls %+v, want the charge then %s", eng.calls, utils.APIerSv1GetCost)
 	}
 	args := eng.calls[1].args.(*v1.AttrGetCost)
-	if args.Tenant != costTenant || args.Subject != ratingSubject("cost-2", "gpt-4o-mini") || args.Category != "text_out" ||
+	if args.Tenant != costTenant || args.Subject != costSubject("gpt-4o-mini") || args.Category != "text_out" ||
 		args.Usage != "310000000" {
 		t.Fatalf("GetCost args %+v", args)
 	}
@@ -368,5 +383,31 @@ func TestProviderCostGoesOnTheWholesaleCharge(t *testing.T) {
 	}
 	if charges[1].ProviderCost != "0.000187500" || charges[1].CostCardVersion != "cost-2" {
 		t.Fatalf("wholesale charge %+v, want provider cost 0.000187500 at cost-2", charges[1])
+	}
+}
+
+func TestCostCardsActivateByEffectiveTime(t *testing.T) {
+	eng := &fakeEngine{}
+	card := decodeFixture(t, contract.SubjectPrices, "prices_cost.json").(*contract.Prices)
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), card); err != nil {
+		t.Fatal(err)
+	}
+	var profile *utils.AttrSetRatingProfile
+	for _, c := range eng.calls {
+		if c.method == utils.APIerSv1SetRatingProfile {
+			profile = c.args.(*utils.AttrSetRatingProfile)
+		}
+	}
+	if profile == nil || profile.Subject != costSubject("gpt-4o-mini") || profile.Overwrite ||
+		profile.RatingPlanActivations[0].ActivationTime != "2026-12-01T00:00:00Z" ||
+		profile.RatingPlanActivations[0].RatingPlanId != costPlanID("cost-2", "gpt-4o-mini", "text_out") {
+		t.Fatalf("rating profile %+v, want the model's cost subject activated at the card's effective time", profile)
+	}
+	if v, ok := costCardOf(costPlanID("cost_2.b", "m", "d")); !ok || v != "cost_2.b" {
+		t.Fatalf("costCardOf = %q, %v", v, ok)
+	}
+	card.Tenant = "r-acme"
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), card); !errors.Is(err, errRefused) {
+		t.Fatalf("cost card on a reseller tenant: %v, want refused", err)
 	}
 }

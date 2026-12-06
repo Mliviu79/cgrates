@@ -125,9 +125,6 @@ type Usage struct {
 	Bill Bill `json:"bill"`
 	// WholesaleBill is Bill for the parent's charge, decided from the parent's billing method; empty means Bill.
 	WholesaleBill Bill `json:"wholesale_bill,omitempty"`
-	// CostCardVersion, when set, prices the line at what it costs us, from a card of the platform tenant; a line
-	// paid with the tenant's own key costs us nothing and is not priced there.
-	CostCardVersion string `json:"cost_card_version,omitempty"`
 }
 
 // Bill is whether a usage line takes money from its account.
@@ -139,17 +136,18 @@ const (
 	BillRate   Bill = "rate"
 )
 
-// Billing methods: how an account pays for its calls. A call reports its conversation seconds once (one line of
-// dimension DimensionCallSeconds, priced at the call's per-minute rate) and its providers' own usage (tokens,
-// characters, audio seconds, in whatever unit each provider bills). The method says which of the two is charged;
-// the other is only rated, so either can be switched on with the data already recorded. What the providers' usage
-// cost us (Usage.CostCardVersion) against what was charged is the call's profit or loss.
+// Billing methods: how an account pays for its calls. A call reports its conversation seconds once per priced item
+// (dimension DimensionCallSeconds: role base for the platform and one line per model it used, each priced at that
+// model's per-minute price on the card) and its providers' own usage (tokens, characters, audio seconds, in whatever
+// unit each provider bills). The method says which of the two is charged; the other is only rated, so either can be
+// switched on with the data already recorded. The providers' usage priced at the cost card in effect (see
+// Charge.ProviderCost) against what was charged is the call's profit or loss.
 const (
 	MethodMinute = "minute" // the call seconds are charged; the default
 	MethodUsage  = "usage"  // the providers' usage is charged
 )
 
-// DimensionCallSeconds is the dimension of a call's conversation-seconds line.
+// DimensionCallSeconds is the dimension of a call's conversation-seconds lines (one per priced item).
 const DimensionCallSeconds = "call_seconds"
 
 // TopUp adds money to an account's balance; the key is TopUpID.
@@ -240,12 +238,22 @@ type Budget struct {
 
 // Prices is one version of a tenant's price card. A version never changes once sent.
 type Prices struct {
-	V           int        `json:"v"`
-	CardVersion string     `json:"card_version"`
-	Tenant      string     `json:"tenant"`
+	V           int    `json:"v"`
+	CardVersion string `json:"card_version"`
+	Tenant      string `json:"tenant"`
+	// Kind is CardKindPrice (empty) or CardKindCost.
+	Kind        string     `json:"kind,omitempty"`
 	EffectiveAt time.Time  `json:"effective_at"`
 	Rows        []PriceRow `json:"rows"`
 }
+
+// Card kinds. A price card is what an account pays, chosen by the version stamped on the call. A cost card is what
+// providers charge the platform: the engine prices every line paid with the platform's key at the cost card in effect
+// when the usage happened (the latest effective_at not after it), so no sender names a cost card.
+const (
+	CardKindPrice = "price"
+	CardKindCost  = "cost"
+)
 
 // PriceRow prices Unit units of a model's dimension at UnitPrice.
 type PriceRow struct {
@@ -428,6 +436,11 @@ func (m *Prices) check() error {
 	if m.EffectiveAt.IsZero() {
 		return errors.New("effective_at is empty")
 	}
+	switch m.Kind {
+	case "", CardKindPrice, CardKindCost:
+	default:
+		return fmt.Errorf("kind %q is not price or cost", m.Kind)
+	}
 	if len(m.Rows) == 0 {
 		return errors.New("rows is empty")
 	}
@@ -604,7 +617,8 @@ type Charge struct {
 	Cost        Decimal   `json:"cost"` // the price at CardVersion; it moved money only when Billed
 	// Billed is whether Cost was taken from the account.
 	Billed bool `json:"billed"`
-	// ProviderCost is what the line costs us, at CostCardVersion; on the own layer of lines paid with our key.
+	// ProviderCost is what the line costs us, at the cost card CostCardVersion in effect when it happened; on the
+	// charge to the account that pays the platform, for lines paid with the platform's key that a cost card prices.
 	CostCardVersion string  `json:"cost_card_version,omitempty"`
 	ProviderCost    Decimal `json:"provider_cost,omitempty"`
 	// Included marks the part of a line that included seconds covered: priced, not taken from the account.

@@ -76,7 +76,7 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 	case *engine.EventCost:
 		cost := f.providerCost
 		*r = engine.EventCost{Cost: &cost, RatingFilters: engine.RatingFilters{"rf1": engine.RatingMatchedFilters{
-			utils.RatingPlanID: costPlanID("cost-2", "gpt-4o-mini", "text_out")}}}
+			utils.RatingPlanID: costPlanID("cost-2", "openai", "gpt-4o-mini", "text_out")}}}
 	case *engine.RatingProfile:
 		return utils.ErrNotFound
 	}
@@ -456,7 +456,7 @@ func TestProviderCostIsPricedAtTheCostCardInEffect(t *testing.T) {
 		t.Fatalf("calls %+v, want the charge then %s", eng.calls, utils.APIerSv1GetCost)
 	}
 	args := eng.calls[1].args.(*v1.AttrGetCost)
-	if args.Tenant != costTenant || args.Subject != costSubject("gpt-4o-mini") || args.Category != "text_out" ||
+	if args.Tenant != costTenant || args.Subject != costSubject("openai", "gpt-4o-mini") || args.Category != "text_out" ||
 		args.Usage != "310000000" {
 		t.Fatalf("GetCost args %+v", args)
 	}
@@ -543,12 +543,12 @@ func TestCostCardsActivateByEffectiveTime(t *testing.T) {
 			profile = c.args.(*utils.AttrSetRatingProfile)
 		}
 	}
-	if profile == nil || profile.Subject != costSubject("gpt-4o-mini") || profile.Overwrite ||
+	if profile == nil || profile.Subject != costSubject("openai", "gpt-4o-mini") || profile.Overwrite ||
 		profile.RatingPlanActivations[0].ActivationTime != "2026-12-01T00:00:00Z" ||
-		profile.RatingPlanActivations[0].RatingPlanId != costPlanID("cost-2", "gpt-4o-mini", "text_out") {
+		profile.RatingPlanActivations[0].RatingPlanId != costPlanID("cost-2", "openai", "gpt-4o-mini", "text_out") {
 		t.Fatalf("rating profile %+v, want the model's cost subject activated at the card's effective time", profile)
 	}
-	if v, ok := costCardOf(costPlanID("cost_2.b", "m", "d")); !ok || v != "cost_2.b" {
+	if v, ok := costCardOf(costPlanID("cost_2.b", "p", "m", "d")); !ok || v != "cost_2.b" {
 		t.Fatalf("costCardOf = %q, %v", v, ok)
 	}
 	card.Tenant = "r-acme"

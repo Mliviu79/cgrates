@@ -401,7 +401,7 @@ func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (string, c
 	}
 	var ec engine.EventCost
 	err = eng.Call(ctx, utils.APIerSv1GetCost, &v1.AttrGetCost{Tenant: costTenant, Category: escape(m.Dimension),
-		Subject: costSubject(m.Model), AnswerTime: m.OccurredAt.Format(time.RFC3339),
+		Subject: costSubject(m.Provider, m.Model), AnswerTime: m.OccurredAt.Format(time.RFC3339),
 		Destination: utils.MetaAny, Usage: strconv.FormatInt(int64(usage), 10)}, &ec)
 	if err != nil && strings.Contains(err.Error(), utils.ErrRatingPlanNotFound.Error()) {
 		return "", "", nil
@@ -422,13 +422,13 @@ func providerCost(ctx context.Context, eng Engine, m *contract.Usage) (string, c
 
 // costSubject names the engine rating subject of one model across the cost cards: each cost card adds its rating
 // plan to it, active from the card's effective time.
-func costSubject(model string) string { return "cost/" + escape(model) }
+func costSubject(provider, model string) string { return "cost/" + escape(provider) + "/" + escape(model) }
 
 // costPlanPrefix starts the rating plan id of a cost card row; the version follows, so a priced line names its card.
 const costPlanPrefix = "RPC_"
 
-func costPlanID(version, model, dimension string) string {
-	return costPlanPrefix + version + "_" + idOf(model, dimension)
+func costPlanID(version, provider, model, dimension string) string {
+	return costPlanPrefix + version + "_" + idOf(provider, model, dimension)
 }
 
 // costCardOf returns the cost card version of a rating plan id made by costPlanID.
@@ -533,7 +533,7 @@ func loadRow(ctx context.Context, eng Engine, tpID string, m *contract.Prices, r
 	if err != nil {
 		return fmt.Errorf("unit_price: %w", err)
 	}
-	id := idOf(m.Tenant, m.CardVersion, row.Model, row.Dimension)
+	id := idOf(m.Tenant, m.CardVersion, row.Provider, row.Model, row.Dimension)
 	planID := "RP_" + id
 	profile := &utils.AttrSetRatingProfile{
 		Tenant: m.Tenant, Category: escape(row.Dimension), Subject: ratingSubject(m.CardVersion, row.Model),
@@ -542,9 +542,9 @@ func loadRow(ctx context.Context, eng Engine, tpID string, m *contract.Prices, r
 	}
 	if m.Kind == contract.CardKindCost {
 		// one subject per model across cost cards, each card active from its effective time
-		planID = costPlanID(m.CardVersion, row.Model, row.Dimension)
+		planID = costPlanID(m.CardVersion, row.Provider, row.Model, row.Dimension)
 		profile = &utils.AttrSetRatingProfile{
-			Tenant: m.Tenant, Category: escape(row.Dimension), Subject: costSubject(row.Model),
+			Tenant: m.Tenant, Category: escape(row.Dimension), Subject: costSubject(row.Provider, row.Model),
 			RatingPlanActivations: []*utils.TPRatingActivation{{
 				ActivationTime: m.EffectiveAt.UTC().Format(time.RFC3339), RatingPlanId: planID}},
 		}

@@ -46,7 +46,7 @@ the card has no per-minute row for (a carrier's seconds, say) adds nothing per m
 
 Provider cost: a provider usage line paid with our key is also priced at the `platform` tenant's cost cards (Prices
 with `kind` cost, engine `GetCost`, nothing debited). The sender names no cost card: each cost card version is an
-activation from its `effective_at` on one rating subject per model (`cost/<model>`), so the engine uses the card in
+activation from its `effective_at` on one rating subject per provider and model (`cost/<provider>/<model>`: every cost card row names the provider that bills it; price card rows name none), so the engine uses the card in
 effect when the usage happened, and the charge names that version (`cost_card_version`). A model with no cost card
 has no provider cost. The cost goes as `provider_cost` on the charge to the account that pays us: the account's own
 charge, or for a reseller's customer the reseller's wholesale charge, so a reseller's tenant never carries our cost.

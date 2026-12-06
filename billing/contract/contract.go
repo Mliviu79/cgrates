@@ -242,9 +242,11 @@ const (
 	CardKindCost  = "cost"
 )
 
-// PriceRow prices Unit units of a model's dimension at UnitPrice.
+// PriceRow prices Unit units of a model's dimension at UnitPrice. A cost card's row also names the Provider that
+// bills it, since one model may be sold by several providers at different prices; a price card's rows name none.
 type PriceRow struct {
 	Dimension string  `json:"dimension"`
+	Provider  string  `json:"provider,omitempty"`
 	Model     string  `json:"model"`
 	Unit      Decimal `json:"unit"`
 	UnitPrice Decimal `json:"unit_price"`
@@ -459,15 +461,21 @@ func (m *Prices) check() error {
 	if len(m.Rows) == 0 {
 		return errors.New("rows is empty")
 	}
-	seen := make(map[[2]string]bool, len(m.Rows))
+	seen := make(map[[3]string]bool, len(m.Rows))
 	for i, r := range m.Rows {
 		if r.Dimension == "" || r.Model == "" {
 			return fmt.Errorf("rows[%d] has no dimension or model", i)
 		}
-		if seen[[2]string{r.Model, r.Dimension}] {
-			return fmt.Errorf("rows[%d] prices %s %s twice", i, r.Model, r.Dimension)
+		switch {
+		case m.Kind == CardKindCost && r.Provider == "":
+			return fmt.Errorf("rows[%d] of a cost card names no provider", i)
+		case m.Kind != CardKindCost && r.Provider != "":
+			return fmt.Errorf("rows[%d] of a price card names a provider", i)
 		}
-		seen[[2]string{r.Model, r.Dimension}] = true
+		if seen[[3]string{r.Provider, r.Model, r.Dimension}] {
+			return fmt.Errorf("rows[%d] prices %s %s %s twice", i, r.Provider, r.Model, r.Dimension)
+		}
+		seen[[3]string{r.Provider, r.Model, r.Dimension}] = true
 		if !r.Unit.positive() {
 			return fmt.Errorf("rows[%d].unit %q is not a positive decimal", i, r.Unit)
 		}

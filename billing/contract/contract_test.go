@@ -21,6 +21,7 @@ func subjectOf(t *testing.T, name string) string {
 		"usage":         SubjectUsage,
 		"topup":         SubjectTopUp,
 		"account":       SubjectAccount,
+		"allowance":     SubjectAllowance,
 		"prices":        SubjectPrices,
 	} {
 		if strings.HasPrefix(name, prefix) {

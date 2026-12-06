@@ -40,12 +40,21 @@ const wholesaleSuffix = "/wholesale"
 // errRating is a usage line the engine could not price, such as one naming a card or a model the engine lacks.
 var errRating = errors.New("usage line not rated")
 
+// state is what the holder keeps beside the engine's money.
+type state struct {
+	Parents    Parents
+	Allowances Allowances
+}
+
 // apply hands one decoded message to the engine. Applying a message again changes no money.
 // It returns the charges a usage line made, to be published once the message is applied.
-func apply(ctx context.Context, eng Engine, parents Parents, msg any) ([]contract.Charge, error) {
+func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
+	parents := st.Parents
 	switch m := msg.(type) {
 	case *contract.Usage:
-		return applyUsage(ctx, eng, parents, m)
+		return applyUsage(ctx, eng, st, m)
+	case *contract.Allowance:
+		return nil, st.Allowances.Add(ctx, *m)
 	case *contract.TopUp:
 		return nil, applyTopUp(ctx, eng, m)
 	case *contract.Account:
@@ -73,8 +82,8 @@ var usageFlags = []string{
 
 // applyUsage charges the account at its card and, when the account has a parent, the parent at the wholesale card.
 // Each charge has its own key, so a replay redoes only the one that is missing.
-func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Usage) ([]contract.Charge, error) {
-	parent, err := parents.Parent(ctx, m.Tenant, m.Account)
+func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
+	parent, err := st.Parents.Parent(ctx, m.Tenant, m.Account)
 	if err != nil {
 		return nil, fmt.Errorf("read parent: %w", err)
 	}
@@ -82,20 +91,19 @@ func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Us
 		return nil, fmt.Errorf("%w: %s: account %s/%s has a parent and the line has no wholesale_card_version",
 			errRefused, m.LineID, m.Tenant, m.Account)
 	}
-	own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
+	owns, err := chargeOwn(ctx, eng, st, m)
 	if err != nil {
 		return nil, err
 	}
-	own.Layer = contract.LayerOwn
 	if m.CostCardVersion != "" && m.KeyOwner == contract.KeyOwnerPlatform {
 		cost, err := providerCost(ctx, eng, m)
 		if err != nil {
 			return nil, err
 		}
-		own.CostCardVersion, own.ProviderCost = m.CostCardVersion, cost
+		owns[0].CostCardVersion, owns[0].ProviderCost = m.CostCardVersion, cost
 	}
 	if parent == nil {
-		return []contract.Charge{own}, nil
+		return owns, nil
 	}
 	bill := m.WholesaleBill
 	if bill == "" {
@@ -107,7 +115,64 @@ func applyUsage(ctx context.Context, eng Engine, parents Parents, m *contract.Us
 		return nil, err
 	}
 	wholesale.Layer = contract.LayerWholesale
-	return []contract.Charge{own, wholesale}, nil
+	return append(owns, wholesale), nil
+}
+
+// chargeOwn charges the account's own layer. A charged call-second line paid with our key first uses the
+// account's included seconds for its role: that part is only priced (key line/included), the rest is charged.
+func chargeOwn(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
+	if m.Dimension != contract.DimensionCallSeconds || m.Bill != contract.BillCharge ||
+		m.KeyOwner != contract.KeyOwnerPlatform {
+		own, err := charge(ctx, eng, m, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
+		own.Layer = contract.LayerOwn
+		return []contract.Charge{own}, err
+	}
+	units, err := scaled(m.Count)
+	if err != nil {
+		return nil, fmt.Errorf("count: %w", err)
+	}
+	covered, err := st.Allowances.Cover(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.Role,
+		m.OccurredAt, m.LineID, int64(units))
+	if err != nil {
+		return nil, fmt.Errorf("use included seconds: %w", err)
+	}
+	var out []contract.Charge
+	if covered > 0 {
+		part := *m
+		part.Count = unscaled(covered)
+		inc, err := charge(ctx, eng, &part, m.Tenant, m.Account, m.CardVersion, m.LineID+includedSuffix,
+			contract.BillRate)
+		if err != nil {
+			return nil, err
+		}
+		inc.Layer, inc.Included = contract.LayerOwn, true
+		out = append(out, inc)
+	}
+	if rest := int64(units) - covered; rest > 0 || covered == 0 {
+		part := *m
+		part.Count = unscaled(rest)
+		own, err := charge(ctx, eng, &part, m.Tenant, m.Account, m.CardVersion, m.LineID, m.Bill)
+		if err != nil {
+			return nil, err
+		}
+		own.Layer = contract.LayerOwn
+		out = append(out, own)
+	}
+	return out, nil
+}
+
+// includedSuffix tells the part of a line that included seconds covered.
+const includedSuffix = "/included"
+
+// unscaled writes scaled units back as a decimal count.
+func unscaled(units int64) contract.Decimal {
+	r := new(big.Rat).SetFrac64(units, unitScale)
+	s := r.FloatString(6)
+	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	if s == "" || s == "-" {
+		s = "0"
+	}
+	return contract.Decimal(s)
 }
 
 // charge prices a line for an account at a card and, when bill is charge and the line is paid with our key, takes

@@ -38,6 +38,16 @@ switching methods needs no new data and both methods can be compared on real cal
 `cost_card_version` is also priced at that card of the `platform` tenant (engine `GetCost`, nothing debited): what
 it costs us, published as `provider_cost` beside the customer price.
 
+## Included seconds and concurrency
+
+`billing.in.allowance` grants an account included call seconds for some roles (a plan's included minutes) from
+`starts_at` until `expires_at`, once per `allowance_id`. A charged `call_seconds` line paid with our key uses them
+first, soonest to expire first: the covered part becomes a priced, unbilled charge (key `<line>/included`,
+`included: true`) and the rest is charged as usual. Allowances and each line's covered amount live in
+`<prefix>allowance:*`, `<prefix>allowances:*` and `<prefix>covered:*` (kept 90 days), so a replayed line uses what it
+used the first time. An account's `concurrency` (its plan's lines plus extra lines) goes to the runtime with the
+entitlement. Credit states do not count included seconds yet.
+
 ## Credit states
 
 Each account is healthy, low or exhausted, from its balance plus credit limit less its calls' estimated cost (rate

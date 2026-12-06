@@ -62,6 +62,7 @@ type Settings struct {
 	Status         string            `json:"status"`
 	CreditLimit    float64           `json:"credit_limit"`
 	BillingMethods map[string]string `json:"billing_methods,omitempty"`
+	Concurrency    *int              `json:"concurrency,omitempty"`
 }
 
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
@@ -94,7 +95,9 @@ type Entitlement struct {
 	CreditState string `json:"credit_state"`
 	// BillingMethods are the account's (see contract.Account): the runtime stamps them on each call at admission.
 	BillingMethods map[string]string `json:"billing_methods,omitempty"`
-	UpdatedAt      time.Time         `json:"updated_at"`
+	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
+	Concurrency *int      `json:"concurrency,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // Notice tells an account's owner its credit changed.
@@ -201,7 +204,8 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 		return fmt.Errorf("credit_limit: %w", err)
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-	s := Settings{Status: m.Status, CreditLimit: limit, BillingMethods: m.BillingMethods}
+	s := Settings{Status: m.Status, CreditLimit: limit, BillingMethods: m.BillingMethods,
+		Concurrency: m.Concurrency}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
@@ -437,7 +441,7 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 	prev := a.state
 	if err := c.Out.Entitle(ctx, Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
 		Status: a.settings.Status, CreditState: state, BillingMethods: a.settings.BillingMethods,
-		UpdatedAt: now}); err != nil {
+		Concurrency: a.settings.Concurrency, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	a.state, a.published = state, true

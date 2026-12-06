@@ -55,6 +55,7 @@ type command struct{ callID, cmd string }
 
 type fakePublisher struct {
 	entitled map[string]string // credit state by tenant.account
+	last     map[string]Entitlement
 	notices  []Notice
 	commands []command
 	charges  []contract.Charge
@@ -66,6 +67,10 @@ func (p *fakePublisher) Charged(_ context.Context, c contract.Charge) error {
 }
 
 func (p *fakePublisher) Entitle(_ context.Context, e Entitlement) error {
+	if p.last == nil {
+		p.last = map[string]Entitlement{}
+	}
+	p.last[e.Tenant+"."+e.Account] = e
 	if p.entitled == nil {
 		p.entitled = map[string]string{}
 	}
@@ -318,5 +323,20 @@ func TestSuspendedAccountGetsNoGrant(t *testing.T) {
 	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
 	if err != nil || reply.Refused != contract.RefusedSuspended {
 		t.Fatalf("grant %+v (%v), want refused as suspended", reply, err)
+	}
+}
+
+func TestEntitlementCarriesBillingMethodsAndConcurrency(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 100
+	lines := 12
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Currency: "EUR", Status: contract.AccountActive, CreditLimit: "0", Concurrency: &lines,
+		BillingMethods: map[string]string{"llm": contract.MethodUsage}}); err != nil {
+		t.Fatal(err)
+	}
+	e := f.out.last["platform.a"]
+	if e.Concurrency == nil || *e.Concurrency != 12 || e.BillingMethods["llm"] != contract.MethodUsage {
+		t.Fatalf("entitlement %+v", e)
 	}
 }

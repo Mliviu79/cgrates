@@ -71,7 +71,7 @@ func decodeFixture(t *testing.T, subject, name string) any {
 
 func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
-	if _, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
 	if len(eng.calls) != 1 || eng.calls[0].method != utils.CDRsV2ProcessEvent {
@@ -103,7 +103,7 @@ func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 
 func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
 	eng := &fakeEngine{cost: 0.0468}
-	if _, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json")); err != nil {
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json")); err != nil {
 		t.Fatal(err)
 	}
 	if got := eng.calls[0].args.(*engine.ArgV1ProcessEvent).Event[utils.RequestType]; got != utils.MetaRated {
@@ -113,7 +113,7 @@ func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
 
 func TestUnratedUsageFails(t *testing.T) {
 	eng := &fakeEngine{cost: -1.0}
-	_, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	_, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage.json"))
 	if !errors.Is(err, errRating) {
 		t.Fatalf("apply error = %v, want errRating", err)
 	}
@@ -121,7 +121,7 @@ func TestUnratedUsageFails(t *testing.T) {
 
 func TestTopUpIsAppliedOncePerID(t *testing.T) {
 	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectTopUp, "topup.json")); err != nil {
 		t.Fatal(err)
 	}
 	got := eng.calls[0]
@@ -133,11 +133,11 @@ func TestTopUpIsAppliedOncePerID(t *testing.T) {
 
 func TestPricesLoadOneRatingPlanPerRow(t *testing.T) {
 	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
+	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectPrices, "prices.json")); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.calls) != 4*5 { // four rows, five calls each
-		t.Fatalf("%d calls, want 20", len(eng.calls))
+	if len(eng.calls) != 5*5 { // five rows, five calls each
+		t.Fatalf("%d calls, want 25", len(eng.calls))
 	}
 	rate := eng.calls[0].args.(*utils.TPRateRALs).RateSlots[0]
 	if rate.Rate != 0.30 || rate.RateUnit != "1000000000000" || rate.RateIncrement != "1000000" {
@@ -213,11 +213,11 @@ func (f fakeParents) HasChildren(_ context.Context, tenant, account string) (boo
 func TestResellerCustomerUsageChargesTheParentAtTheWholesaleCard(t *testing.T) {
 	eng := &fakeEngine{cost: 0.1}
 	parents := newFakeParents()
-	if _, err := apply(t.Context(), eng, parents, decodeFixture(t, contract.SubjectAccount, "account_reseller_customer.json")); err != nil {
+	if _, err := apply(t.Context(), eng, st(parents), decodeFixture(t, contract.SubjectAccount, "account_reseller_customer.json")); err != nil {
 		t.Fatal(err)
 	}
 	eng.calls = nil
-	charges, err := apply(t.Context(), eng, parents, decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json"))
+	charges, err := apply(t.Context(), eng, st(parents), decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestUsageWithoutWholesaleCardIsRefusedForAResellerCustomer(t *testing.T) {
 	parents := newFakeParents()
 	parents[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] = contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
 	eng := &fakeEngine{cost: 0.1}
-	_, err := apply(t.Context(), eng, parents, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	_, err := apply(t.Context(), eng, st(parents), decodeFixture(t, contract.SubjectUsage, "usage.json"))
 	if !errors.Is(err, errRefused) || len(eng.calls) != 0 {
 		t.Fatalf("apply error = %v after %d calls, want errRefused before any", err, len(eng.calls))
 	}
@@ -262,15 +262,15 @@ func TestTwoLevelsOfParentsAreRefused(t *testing.T) {
 	}
 	parents := newFakeParents()
 	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, parents, account("r-acme", "cust-9", ref("platform", "acc-acme"))); err != nil {
+	if _, err := apply(t.Context(), eng, st(parents), account("r-acme", "cust-9", ref("platform", "acc-acme"))); err != nil {
 		t.Fatal(err)
 	}
 	// the parent takes a parent
-	if _, err := apply(t.Context(), eng, parents, account("platform", "acc-acme", ref("platform", "acc-top"))); !errors.Is(err, errRefused) {
+	if _, err := apply(t.Context(), eng, st(parents), account("platform", "acc-acme", ref("platform", "acc-top"))); !errors.Is(err, errRefused) {
 		t.Errorf("parent taking a parent: %v, want errRefused", err)
 	}
 	// a child names a child as its parent
-	if _, err := apply(t.Context(), eng, parents, account("r-acme", "cust-10", ref("r-acme", "cust-9"))); !errors.Is(err, errRefused) {
+	if _, err := apply(t.Context(), eng, st(parents), account("r-acme", "cust-10", ref("r-acme", "cust-9"))); !errors.Is(err, errRefused) {
 		t.Errorf("parent with a parent: %v, want errRefused", err)
 	}
 }
@@ -287,7 +287,7 @@ func TestBillDecidesWhetherALineTakesMoney(t *testing.T) {
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
 			eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
-			charges, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, tc.fixture))
+			charges, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, tc.fixture))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +302,7 @@ func TestBillDecidesWhetherALineTakesMoney(t *testing.T) {
 
 func TestProviderCostIsPricedAtTheCostCard(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375, providerCost: 0.0001875}
-	charges, err := apply(t.Context(), eng, newFakeParents(), decodeFixture(t, contract.SubjectUsage, "usage_rated.json"))
+	charges, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_rated.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +316,34 @@ func TestProviderCostIsPricedAtTheCostCard(t *testing.T) {
 	}
 	if charges[0].ProviderCost != "0.000187500" || charges[0].CostCardVersion != "cost-2" {
 		t.Fatalf("charge %+v, want provider cost 0.000187500 at cost-2", charges[0])
+	}
+}
+
+func TestIncludedSecondsCoverCallSecondsBeforeMoney(t *testing.T) {
+	eng := &fakeEngine{cost: 0.01}
+	s := st(newFakeParents())
+	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectAllowance, "allowance.json")); err != nil {
+		t.Fatal(err)
+	}
+	line := decodeFixture(t, contract.SubjectUsage, "usage_base_seconds.json").(*contract.Usage)
+	s.Allowances.(*fakeAllowances).list[0].left = 50 * unitScale // 50 s left of the plan's minutes
+	charges, err := apply(t.Context(), eng, s, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(charges) != 2 || !charges[0].Included || charges[0].Billed || charges[0].Count != "50" ||
+		charges[0].Key != line.LineID+"/included" || charges[1].Included || !charges[1].Billed ||
+		charges[1].Count != "17.42" || charges[1].Key != line.LineID {
+		t.Fatalf("charges %+v, want 50 s included and 17.42 s charged", charges)
+	}
+	// applied again, the line uses what it used the first time
+	again, err := apply(t.Context(), eng, s, line)
+	if err != nil || len(again) != 2 || again[0].Count != "50" || again[1].Count != "17.42" {
+		t.Fatalf("replay %+v (%v)", again, err)
+	}
+	// other roles, and lines only rated, keep their allowance
+	if got, _ := s.Allowances.Cover(t.Context(), contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}, "llm",
+		line.OccurredAt, "other", 10*unitScale); got != 0 {
+		t.Fatalf("covered %d of an llm line, want 0", got)
 	}
 }

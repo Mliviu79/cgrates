@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -22,6 +23,7 @@ const (
 	SubjectUsage        = "billing.in.usage"
 	SubjectTopUp        = "billing.in.topup"
 	SubjectAccount      = "billing.in.account"
+	SubjectAllowance    = "billing.in.allowance"
 	SubjectPrices       = "billing.in.prices"
 )
 
@@ -174,6 +176,43 @@ type Account struct {
 	// BillingMethods maps a role (or MethodAny) to MethodMinute or MethodUsage; empty means minute for every role.
 	// The holder hands it to the runtime with the account's entitlement, which stamps it on each call at admission.
 	BillingMethods map[string]string `json:"billing_methods,omitempty"`
+	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
+	// sets no limit. The holder hands it to the runtime with the entitlement.
+	Concurrency *int `json:"concurrency,omitempty"`
+}
+
+// Allowance grants an account included call seconds of the given roles, used before money by the call-second lines
+// of those roles that are charged, from StartsAt until ExpiresAt; what is left then expires. AllowanceID makes it
+// apply once.
+type Allowance struct {
+	V           int       `json:"v"`
+	AllowanceID string    `json:"allowance_id"`
+	Tenant      string    `json:"tenant"`
+	Account     string    `json:"account"`
+	Roles       []string  `json:"roles"`
+	Seconds     Decimal   `json:"seconds"`
+	StartsAt    time.Time `json:"starts_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+func (m *Allowance) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
+	if err := missing(map[string]string{"allowance_id": m.AllowanceID, "tenant": m.Tenant,
+		"account": m.Account}); err != nil {
+		return err
+	}
+	if len(m.Roles) == 0 || slices.Contains(m.Roles, "") {
+		return errors.New("roles is empty or names an empty role")
+	}
+	if !m.Seconds.positive() {
+		return fmt.Errorf("seconds %q is not a positive decimal", m.Seconds)
+	}
+	if m.StartsAt.IsZero() || !m.ExpiresAt.After(m.StartsAt) {
+		return errors.New("expires_at is not after starts_at")
+	}
+	return nil
 }
 
 // AccountRef names an account in a tenant.
@@ -227,6 +266,8 @@ func Decode(subject string, data []byte) (any, error) {
 		msg = new(Usage)
 	case SubjectTopUp:
 		msg = new(TopUp)
+	case SubjectAllowance:
+		msg = new(Allowance)
 	case SubjectAccount:
 		msg = new(Account)
 	case SubjectPrices:
@@ -365,6 +406,9 @@ func (m *Account) check() error {
 		if !b.Amount.valid() || b.Amount[0] == '-' {
 			return fmt.Errorf("budgets[%d].amount %q is not a decimal of zero or more", i, b.Amount)
 		}
+	}
+	if m.Concurrency != nil && *m.Concurrency < 0 {
+		return fmt.Errorf("concurrency %d is negative", *m.Concurrency)
 	}
 	return nil
 }
@@ -537,4 +581,6 @@ type Charge struct {
 	// ProviderCost is what the line costs us, at CostCardVersion; on the own layer of lines paid with our key.
 	CostCardVersion string  `json:"cost_card_version,omitempty"`
 	ProviderCost    Decimal `json:"provider_cost,omitempty"`
+	// Included marks the part of a line that included seconds covered: priced, not taken from the account.
+	Included bool `json:"included,omitempty"`
 }

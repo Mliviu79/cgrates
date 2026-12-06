@@ -56,7 +56,7 @@ func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) 
 
 func newTestHolder(eng Engine, pos Positions) *Holder {
 	parents := newFakeParents()
-	return &Holder{Engine: eng, Positions: pos, Parents: parents,
+	return &Holder{Engine: eng, Positions: pos, Parents: parents, Allowances: newFakeAllowances(),
 		Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents, Store: newFakeCreditStore(),
 			Out: &fakePublisher{}, accounts: map[contract.AccountRef]*account{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout: time.Second, MaxBackoff: time.Millisecond}

@@ -113,6 +113,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	newHolder := func(name string, log io.Writer) *Holder {
 		parents := &RedisParents{Client: rc, Prefix: positions.Prefix}
 		h := &Holder{Stream: stream, Engine: eng, Positions: positions, Parents: parents,
+			Allowances: &RedisAllowances{Client: rc, Prefix: positions.Prefix},
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
 				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},

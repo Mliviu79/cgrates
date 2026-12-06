@@ -63,13 +63,13 @@ plus extra lines) goes to the runtime with the entitlement.
 
 ## Credit states
 
-Each account is healthy, low or exhausted, from its balance plus credit limit less its calls' estimated cost (rate
+Each account is healthy, low or exhausted, from its balance less its calls' estimated cost (rate
 stamped at answer times seconds, kept for `-settle-grace` after the end until the usage lines are charged). Low:
 what is left would not cover one more `-grant-window` for each running call and one new call; healthy again at
-`-recovery` times that. Exhausted: nothing left, or the account is not active (`unpaid`: an issued bill is not paid yet, so the account runs no calls; its calls are stopped with reason `unpaid` and grants refused as `unpaid`). A child's state is the worse of its
+`-recovery` times that. Exhausted: nothing left, or the account is not active. No balance goes below zero: an account spends only
+the credit it has. A child's state is the worse of its
 own and its parent's. Each change is written to the `entitle` bucket (key `tenant.account`) and published on
-`billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A
-postpaid account is warned once at `-warn-at` of its credit limit. A child's calls also drain its parent at the
+`billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A child's calls also drain its parent at the
 `wholesale_rate` stamped at admission.
 
 ## Charge feed
@@ -83,7 +83,7 @@ the usage history: the holder stores no CDRs.
 
 The active holder answers `billing.grant` (request/reply): call time up to what the account and its parent can
 still pay for, held from both until spent or released by a final `billing.grant.report`. A repeated request (same
-call id and sequence) gets the same reply. Refusals: `insufficient_credit`, `suspended`, `unpaid`, `invalid_request`. Grants
+call id and sequence) gets the same reply. Refusals: `insufficient_credit`, `suspended`, `invalid_request`. Grants
 are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
 
 ## Stream and bucket

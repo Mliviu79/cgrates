@@ -130,7 +130,7 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 		acc := fmt.Sprintf("acc-%04d", i)
 		// per usage: each usage line takes money, which the check counts
 		if err := send("billing.in.account", map[string]any{"v": 1, "tenant": tenant, "account": acc, "currency": "EUR",
-			"status": "active", "credit_limit": "0", "budgets": []any{},
+			"status": "active", "budgets": []any{},
 			"billing_method": "usage"}); err != nil {
 			return err
 		}

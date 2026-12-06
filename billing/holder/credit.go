@@ -38,8 +38,6 @@ type CreditConfig struct {
 	Recovery float64
 	// SettleGrace is how long an ended call's estimated cost still counts, until its usage lines are charged.
 	SettleGrace time.Duration
-	// WarnAt is the share of a credit limit used at which a postpaid account is warned.
-	WarnAt float64
 }
 
 // Call is a running call as the credit states see it.
@@ -59,10 +57,9 @@ type Call struct {
 
 // Settings is what an account message sets for the credit states.
 type Settings struct {
-	Status        string  `json:"status"`
-	CreditLimit   float64 `json:"credit_limit"`
-	BillingMethod string  `json:"billing_method,omitempty"`
-	Concurrency   *int    `json:"concurrency,omitempty"`
+	Status        string `json:"status"`
+	BillingMethod string `json:"billing_method,omitempty"`
+	Concurrency   *int   `json:"concurrency,omitempty"`
 }
 
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
@@ -103,7 +100,7 @@ type Notice struct {
 	V         int       `json:"v"`
 	Tenant    string    `json:"tenant"`
 	Account   string    `json:"account"`
-	Kind      string    `json:"kind"` // credit_state or limit_warning
+	Kind      string    `json:"kind"` // credit_state
 	State     string    `json:"state,omitempty"`
 	Available string    `json:"available"`
 	At        time.Time `json:"at"`
@@ -114,7 +111,6 @@ type account struct {
 	balance   float64
 	own       string // the state from this account's own credit
 	state     string // the state pushed: the worse of its own and its parent's
-	warned    bool
 	parent    *contract.AccountRef
 	calls     map[string]*Call
 	loaded    bool
@@ -200,12 +196,8 @@ func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64,
 
 // OnAccount takes an account's new settings.
 func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
-	limit, err := strconv.ParseFloat(string(m.CreditLimit), 64)
-	if err != nil {
-		return fmt.Errorf("credit_limit: %w", err)
-	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-	s := Settings{Status: m.Status, CreditLimit: limit, BillingMethod: m.BillingMethod,
+	s := Settings{Status: m.Status, BillingMethod: m.BillingMethod,
 		Concurrency: m.Concurrency}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
@@ -324,7 +316,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 // available is what the account can still spend: its balance and credit limit, less its calls' estimated cost and
 // the call time its grants hold, and, for a parent, less its children's calls at their wholesale rate.
 func (c *Credit) available(ref contract.AccountRef, a *account, now time.Time) (avail, running, maxRate float64) {
-	avail = a.balance + a.settings.CreditLimit
+	avail = a.balance
 	for _, call := range a.calls {
 		if call.EndedAt.IsZero() {
 			running++
@@ -405,9 +397,6 @@ func (c *Credit) refresh(ctx context.Context, ref contract.AccountRef, now time.
 		state = worse(state, parentOwn)
 	}
 	var errs []error
-	if err := c.warn(ctx, ref, a, avail, now); err != nil {
-		errs = append(errs, err)
-	}
 	if state != a.state || !a.published {
 		errs = append(errs, c.publish(ctx, ref, a, state, avail, now))
 	}
@@ -465,8 +454,6 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 		Kind: "credit_state", State: state, Available: money(avail), At: now})}
 	var cmd, reason string
 	switch {
-	case state == StateExhausted && a.settings.Status == contract.AccountUnpaid:
-		cmd, reason = CmdStop, contract.AccountUnpaid
 	case state == StateExhausted:
 		cmd, reason = CmdStop, "credit_exhausted"
 	case state == StateLow && prev == StateHealthy:
@@ -480,25 +467,6 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// warn tells a postpaid account once when it has used WarnAt of its credit limit, and again after it recovers.
-func (c *Credit) warn(ctx context.Context, ref contract.AccountRef, a *account, avail float64, now time.Time) error {
-	limit := a.settings.CreditLimit
-	if limit <= 0 {
-		return nil
-	}
-	used := limit - avail
-	over := used >= c.Config.WarnAt*limit
-	if over == a.warned {
-		return nil
-	}
-	a.warned = over
-	if !over {
-		return nil
-	}
-	return c.Out.Notify(ctx, Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-		Kind: "limit_warning", Available: money(avail), At: now})
 }
 
 var stateRank = map[string]int{"": 0, StateHealthy: 0, StateLow: 1, StateExhausted: 2}

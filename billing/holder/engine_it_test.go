@@ -134,7 +134,7 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 	}
 	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
 		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
-			CreditLimit: "0", Parent: parent, BillingMethod: contract.MethodUsage}
+			Parent: parent, BillingMethod: contract.MethodUsage}
 	}
 	state := st(parents)
 	usage := decodeFixture(t, contract.SubjectUsage, "usage_reseller_customer.json").(*contract.Usage)
@@ -206,7 +206,7 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	for i, m := range []any{
 		decodeFixture(t, contract.SubjectPrices, "prices.json"),
 		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
-			CreditLimit: "0", BillingMethod: contract.MethodUsage},
+			BillingMethod: contract.MethodUsage},
 		topUp("money", "10", nil),
 		topUp("old", "1", &past),
 		topUp("plan", "0.02", &soon),
@@ -242,48 +242,4 @@ func applyAsHolder(t *testing.T, eng Engine, s state, msg any) ([]contract.Charg
 			Settings{Status: a.Status, BillingMethod: a.BillingMethod}
 	}
 	return apply(t.Context(), eng, s, msg)
-}
-
-// TestEngineChargesAnAccountWithoutMoneyExactly: a postpaid account with nothing on it goes negative by exactly
-// what its charges say.
-func TestEngineChargesAnAccountWithoutMoneyExactly(t *testing.T) {
-	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer eng.Close()
-	run := strconv.FormatInt(time.Now().UnixNano(), 36)
-	account := "postpaid-" + run
-	usage := decodeFixture(t, contract.SubjectUsage, "usage_call_seconds.json").(*contract.Usage)
-	usage.Account, usage.LineID, usage.CallID, usage.Count = account, run+"/"+usage.LineID, run, "60"
-	var charged float64
-	for i, msg := range []any{
-		decodeFixture(t, contract.SubjectPrices, "prices.json"),
-		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
-			CreditLimit: "100"},
-		usage,
-	} {
-		charges, err := applyAsHolder(t, eng, st(newFakeParents()), msg)
-		if err != nil {
-			t.Fatalf("message %d: %v", i, err)
-		}
-		for _, c := range charges {
-			if c.Billed {
-				v, _ := strconv.ParseFloat(string(c.Cost), 64)
-				charged += v
-			}
-		}
-	}
-	var acc engine.Account
-	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
-		&utils.AttrGetAccount{Tenant: "r-acme", Account: account}, &acc); err != nil {
-		t.Fatal(err)
-	}
-	var balance float64
-	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
-		balance += b.Value
-	}
-	if charged != 0.05 || math.Abs(balance+charged) > 1e-12 {
-		t.Fatalf("charged %v, balance %v", charged, balance)
-	}
 }

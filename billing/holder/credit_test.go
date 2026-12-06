@@ -10,7 +10,7 @@ import (
 	"github.com/cgrates/cgrates/billing/contract"
 )
 
-var testCreditConfig = CreditConfig{GrantWindow: time.Minute, Recovery: 1.5, SettleGrace: 2 * time.Minute, WarnAt: 0.9}
+var testCreditConfig = CreditConfig{GrantWindow: time.Minute, Recovery: 1.5, SettleGrace: 2 * time.Minute}
 
 type fakeCreditStore struct {
 	calls    map[string]Call
@@ -108,14 +108,14 @@ func newCreditFixture(t *testing.T) *creditFixture {
 	return f
 }
 
-func (f *creditFixture) account(tenant, acc, limit string, balance float64, parent *contract.AccountRef) {
+func (f *creditFixture) account(tenant, acc string, balance float64, parent *contract.AccountRef) {
 	f.t.Helper()
 	f.eng.balances[tenant+"/"+acc] = balance
 	if parent != nil {
 		f.parents[contract.AccountRef{Tenant: tenant, Account: acc}] = *parent
 	}
 	if err := f.credit.OnAccount(f.t.Context(), &contract.Account{V: 1, Tenant: tenant, Account: acc,
-		Currency: "EUR", Status: contract.AccountActive, CreditLimit: contract.Decimal(limit), Parent: parent}); err != nil {
+		Currency: "EUR", Status: contract.AccountActive, Parent: parent}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -139,7 +139,7 @@ func (f *creditFixture) state(key string) string { return f.out.entitled[key] }
 
 func TestRunningCallDrainsAnAccountToLowThenExhausted(t *testing.T) {
 	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 10, nil)
+	f.account("platform", "a", 10, nil)
 	f.answer("c1", "platform", "a", "0.01") // 10 left at 0.01/s; low below 2 x 0.01 x 60 = 1.2
 	if got := f.state("platform.a"); got != StateHealthy {
 		t.Fatalf("state %s, want healthy", got)
@@ -164,7 +164,7 @@ func TestRunningCallDrainsAnAccountToLowThenExhausted(t *testing.T) {
 
 func TestLowAccountNeedsMoreThanTheThresholdToRecover(t *testing.T) {
 	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 1, nil) // threshold for a new call: 1 x 0.01 x 60 = 0.6
+	f.account("platform", "a", 1, nil)      // threshold for a new call: 1 x 0.01 x 60 = 0.6
 	f.answer("c1", "platform", "a", "0.01") // with one running: 1.2
 	if got := f.state("platform.a"); got != StateLow {
 		t.Fatalf("state %s, want low", got)
@@ -188,14 +188,14 @@ func TestLowAccountNeedsMoreThanTheThresholdToRecover(t *testing.T) {
 func TestParentOutOfCreditStopsItsChildren(t *testing.T) {
 	f := newCreditFixture(t)
 	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}
-	f.account("platform", "r", "5", 0, nil) // postpaid, limit 5
-	f.account("r-x", "cust", "0", 100, reseller)
+	f.account("platform", "r", 5, nil)
+	f.account("r-x", "cust", 100, reseller)
 	f.answer("c1", "r-x", "cust", "0.01")
 	f.answer("c2", "platform", "r", "0.01") // the reseller's own spend, standing in for its customers' wholesale charges
 	if got := f.state("r-x.cust"); got != StateHealthy {
 		t.Fatalf("child %s, want healthy", got)
 	}
-	f.at(501) // the reseller's limit is spent
+	f.at(501) // the reseller's credit is spent
 	if got := f.state("platform.r"); got != StateExhausted {
 		t.Fatalf("reseller %s, want exhausted", got)
 	}
@@ -217,7 +217,7 @@ func TestSuspendedAccountIsExhausted(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountSuspended, CreditLimit: "0"}); err != nil {
+		Currency: "EUR", Status: contract.AccountSuspended}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state("platform.a"); got != StateExhausted {
@@ -225,29 +225,11 @@ func TestSuspendedAccountIsExhausted(t *testing.T) {
 	}
 }
 
-func TestPostpaidAccountIsWarnedOnceNearItsLimit(t *testing.T) {
-	f := newCreditFixture(t)
-	f.account("platform", "a", "100", 0, nil)
-	f.answer("c1", "platform", "a", "0.1")
-	f.at(800) // 80 used
-	f.at(910) // 91 used: warned
-	f.at(920) // still over: not again
-	warnings := 0
-	for _, n := range f.out.notices {
-		if n.Kind == "limit_warning" {
-			warnings++
-		}
-	}
-	if warnings != 1 {
-		t.Fatalf("%d warnings, want 1", warnings)
-	}
-}
-
 func TestChildCallsDrainTheParentAtTheWholesaleRate(t *testing.T) {
 	f := newCreditFixture(t)
 	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}
-	f.account("platform", "r", "5", 0, nil)
-	f.account("r-x", "cust", "0", 100, reseller)
+	f.account("platform", "r", 5, nil)
+	f.account("r-x", "cust", 100, reseller)
 	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "c1", Tenant: "r-x",
 		Account: "cust", OrgID: "o", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01",
 		AnsweredAt: f.start}); err != nil {
@@ -255,9 +237,9 @@ func TestChildCallsDrainTheParentAtTheWholesaleRate(t *testing.T) {
 	}
 	f.at(499)
 	if got := f.state("platform.r"); got == StateExhausted {
-		t.Fatal("reseller exhausted before its limit")
+		t.Fatal("reseller exhausted before its credit ran out")
 	}
-	f.at(501) // 5.01 of wholesale cost on a limit of 5
+	f.at(501) // 5.01 of wholesale cost on a credit of 5
 	if got := f.state("platform.r"); got != StateExhausted {
 		t.Fatalf("reseller %s, want exhausted", got)
 	}
@@ -273,7 +255,7 @@ func grantRequest(seq, want int) *contract.GrantRequest {
 
 func TestGrantHoldsCallTimeAndARepeatGetsTheSameGrant(t *testing.T) {
 	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 1, nil) // 100 s at 0.01/s
+	f.account("platform", "a", 1, nil) // 100 s at 0.01/s
 	first, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
 	if err != nil || first.GrantedSeconds != 60 || first.Final {
 		t.Fatalf("first grant %+v (%v), want 60 s, not final", first, err)
@@ -297,7 +279,7 @@ func TestGrantHoldsCallTimeAndARepeatGetsTheSameGrant(t *testing.T) {
 
 func TestFinalReportReleasesTheRestOfAGrant(t *testing.T) {
 	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 1, nil)
+	f.account("platform", "a", 1, nil)
 	if _, err := f.credit.Grant(t.Context(), grantRequest(0, 100), f.start); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +299,7 @@ func TestSuspendedAccountGetsNoGrant(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountSuspended, CreditLimit: "0"}); err != nil {
+		Currency: "EUR", Status: contract.AccountSuspended}); err != nil {
 		t.Fatal(err)
 	}
 	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
@@ -331,33 +313,12 @@ func TestEntitlementCarriesConcurrency(t *testing.T) {
 	f.eng.balances["platform/a"] = 100
 	lines := 12
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountActive, CreditLimit: "0", Concurrency: &lines,
+		Currency: "EUR", Status: contract.AccountActive, Concurrency: &lines,
 		BillingMethod: contract.MethodUsage}); err != nil {
 		t.Fatal(err)
 	}
 	e := f.out.last["platform.a"]
 	if e.Concurrency == nil || *e.Concurrency != 12 {
 		t.Fatalf("entitlement %+v", e)
-	}
-}
-
-// An issued bill not paid yet stops the account's calls and refuses new ones, whatever money it has.
-func TestUnpaidAccountRunsNoCalls(t *testing.T) {
-	f := newCreditFixture(t)
-	f.account("platform", "a", "0", 100, nil)
-	f.answer("c1", "platform", "a", "0.01")
-	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountUnpaid, CreditLimit: "0"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.state("platform.a"); got != StateExhausted {
-		t.Fatalf("state %s, want exhausted", got)
-	}
-	if len(f.out.commands) != 1 || f.out.commands[0] != (command{"c1", CmdStop}) {
-		t.Fatalf("commands %v, want c1 stopped", f.out.commands)
-	}
-	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
-	if err != nil || reply.Refused != contract.RefusedUnpaid {
-		t.Fatalf("grant %+v (%v), want refused as unpaid", reply, err)
 	}
 }

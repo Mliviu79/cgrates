@@ -1,1 +1,1 @@
-{"v":1,"tenant":"r-acme","account":"cust-9","currency":"EUR","status":"active","credit_limit":"0","budgets":[],"parent":{"tenant":"r-acme","account":"cust-9"}}
+{"v":1,"tenant":"r-acme","account":"cust-9","currency":"EUR","status":"active","budgets":[],"parent":{"tenant":"r-acme","account":"cust-9"}}

@@ -280,7 +280,7 @@ func TestTwoLevelsOfParentsAreRefused(t *testing.T) {
 	}
 	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
 		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
-			CreditLimit: "0", Parent: parent}
+			Parent: parent}
 	}
 	parents := newFakeParents()
 	eng := &fakeEngine{}

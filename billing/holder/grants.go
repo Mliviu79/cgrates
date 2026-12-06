@@ -54,8 +54,6 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		seconds = min(seconds, int(math.Floor(parentAvail/call.WholesaleRate)))
 	}
 	switch {
-	case a.settings.Status == contract.AccountUnpaid:
-		reply.Refused = contract.RefusedUnpaid
 	case a.settings.Status != contract.AccountActive:
 		reply.Refused = contract.RefusedSuspended
 	case parentOwn == StateExhausted || seconds <= 0:

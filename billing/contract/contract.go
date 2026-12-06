@@ -154,13 +154,12 @@ const (
 
 // Account is the current state of a billing account.
 type Account struct {
-	V           int      `json:"v"`
-	Tenant      string   `json:"tenant"`
-	Account     string   `json:"account"`
-	Currency    string   `json:"currency"`
-	Status      string   `json:"status"`
-	CreditLimit Decimal  `json:"credit_limit"`
-	Budgets     []Budget `json:"budgets"`
+	V        int      `json:"v"`
+	Tenant   string   `json:"tenant"`
+	Account  string   `json:"account"`
+	Currency string   `json:"currency"`
+	Status   string   `json:"status"`
+	Budgets  []Budget `json:"budgets"`
 	// Parent is the account charged a second time for this account's usage, at its own card: a reseller's account
 	// for its customers. A parent has no parent.
 	Parent *AccountRef `json:"parent,omitempty"`
@@ -182,9 +181,6 @@ const (
 	AccountActive    = "active"
 	AccountSuspended = "suspended"
 	AccountClosed    = "closed"
-	// AccountUnpaid has an issued bill not paid yet: a bill is due when issued, and until it is paid the account
-	// runs no calls.
-	AccountUnpaid = "unpaid"
 )
 
 // Budget caps the spend of an organization or a campaign inside an account.
@@ -359,12 +355,9 @@ func (m *Account) check() error {
 		return fmt.Errorf("billing_method %q is not minute or usage", m.BillingMethod)
 	}
 	switch m.Status {
-	case AccountActive, AccountSuspended, AccountClosed, AccountUnpaid:
+	case AccountActive, AccountSuspended, AccountClosed:
 	default:
-		return fmt.Errorf("status %q is not active, suspended, closed or unpaid", m.Status)
-	}
-	if !m.CreditLimit.valid() || m.CreditLimit[0] == '-' {
-		return fmt.Errorf("credit_limit %q is not a decimal of zero or more", m.CreditLimit)
+		return fmt.Errorf("status %q is not active, suspended or closed", m.Status)
 	}
 	for i, b := range m.Budgets {
 		if b.Scope != "org" && b.Scope != "campaign" {
@@ -430,7 +423,6 @@ const (
 const (
 	RefusedInsufficientCredit = "insufficient_credit"
 	RefusedSuspended          = "suspended"
-	RefusedUnpaid             = "unpaid"          // the account has an issued bill not paid yet
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
 )
 

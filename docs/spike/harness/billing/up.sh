@@ -8,4 +8,6 @@ sleep 2
 nb(){ docker run --rm --network host natsio/nats-box:latest nats -s nats://127.0.0.1:14222 "$@"; }
 nb stream add BILLING --subjects 'billing.in.>' --storage file --defaults >/dev/null
 nb kv add billing_holder --ttl 15s >/dev/null
-echo "redis, nats, stream BILLING and bucket billing_holder ready"
+nb kv add entitle >/dev/null
+nb stream add BILLING_OUT --subjects 'billing.out.>' --storage file --defaults >/dev/null
+echo "redis, nats, streams BILLING and BILLING_OUT, buckets billing_holder and entitle ready"

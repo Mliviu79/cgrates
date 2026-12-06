@@ -340,3 +340,24 @@ func TestEntitlementCarriesConcurrency(t *testing.T) {
 		t.Fatalf("entitlement %+v", e)
 	}
 }
+
+// An issued bill not paid yet stops the account's calls and refuses new ones, whatever money it has.
+func TestUnpaidAccountRunsNoCalls(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", "0", 100, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Currency: "EUR", Status: contract.AccountUnpaid, CreditLimit: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state("platform.a"); got != StateExhausted {
+		t.Fatalf("state %s, want exhausted", got)
+	}
+	if len(f.out.commands) != 1 || f.out.commands[0] != (command{"c1", CmdStop}) {
+		t.Fatalf("commands %v, want c1 stopped", f.out.commands)
+	}
+	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || reply.Refused != contract.RefusedUnpaid {
+		t.Fatalf("grant %+v (%v), want refused as unpaid", reply, err)
+	}
+}

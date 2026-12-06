@@ -212,7 +212,19 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.accounts, ref) // read again with its new settings and parent
+	a, err := c.account(ctx, ref)
+	if err != nil {
+		return err
+	}
+	// new settings and parent; the account keeps its running calls and its last state, so a change of status
+	// reaches the calls under way
+	a.settings = s
+	if a.parent, err = c.Parents.Parent(ctx, ref.Tenant, ref.Account); err != nil {
+		return err
+	}
+	if a.balance, err = c.balance(ctx, ref); err != nil {
+		return err
+	}
 	return c.refresh(ctx, ref, time.Now())
 }
 
@@ -453,6 +465,8 @@ func (c *Credit) publish(ctx context.Context, ref contract.AccountRef, a *accoun
 		Kind: "credit_state", State: state, Available: money(avail), At: now})}
 	var cmd, reason string
 	switch {
+	case state == StateExhausted && a.settings.Status == contract.AccountUnpaid:
+		cmd, reason = CmdStop, contract.AccountUnpaid
 	case state == StateExhausted:
 		cmd, reason = CmdStop, "credit_exhausted"
 	case state == StateLow && prev == StateHealthy:

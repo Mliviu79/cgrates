@@ -65,7 +65,7 @@ plus extra lines) goes to the runtime with the entitlement.
 Each account is healthy, low or exhausted, from its balance plus credit limit less its calls' estimated cost (rate
 stamped at answer times seconds, kept for `-settle-grace` after the end until the usage lines are charged). Low:
 what is left would not cover one more `-grant-window` for each running call and one new call; healthy again at
-`-recovery` times that. Exhausted: nothing left, or the account is not active. A child's state is the worse of its
+`-recovery` times that. Exhausted: nothing left, or the account is not active (`unpaid`: an issued bill is not paid yet, so the account runs no calls; its calls are stopped with reason `unpaid` and grants refused as `unpaid`). A child's state is the worse of its
 own and its parent's. Each change is written to the `entitle` bucket (key `tenant.account`) and published on
 `billing.out.state`; running calls get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on `call.<id>.cmd`. A
 postpaid account is warned once at `-warn-at` of its credit limit. A child's calls also drain its parent at the

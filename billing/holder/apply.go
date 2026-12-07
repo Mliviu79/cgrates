@@ -442,7 +442,7 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, s
 		}
 	}
 	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: tenant,
-		Account: account, OrgID: m.OrgID, CampaignID: m.CampaignID, OccurredAt: m.OccurredAt, Role: m.Role,
+		Account: account, OrgID: m.OrgID, Resources: m.Resources, OccurredAt: m.OccurredAt, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
 		Billed: billed, Debits: debits,
 		Cost: contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil

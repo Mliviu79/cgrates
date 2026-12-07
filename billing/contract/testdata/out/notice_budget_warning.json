@@ -1,1 +1,1 @@
-{"v":1,"tenant":"platform","account":"acc-acme","kind":"budget_warning","campaign_id":"camp-1","scope":"campaign","period":"day","percent":75,"budget":"40","spent":"30.120000","at":"2026-12-06T16:40:00Z"}
+{"v":1,"tenant":"platform","account":"acc-acme","kind":"budget_warning","resource":{"kind":"campaign","id":"camp-1"},"scope":"resource","period":"day","percent":75,"budget":"40","spent":"30.120000","at":"2026-12-06T16:40:00Z"}

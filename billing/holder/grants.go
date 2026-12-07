@@ -33,7 +33,7 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 			return reply, nil
 		}
 	} else {
-		call = &Call{CallID: req.CallID, Account: ref, CampaignID: req.CampaignID, Rate: rate}
+		call = &Call{CallID: req.CallID, Account: ref, Resources: req.Resources, Rate: rate}
 		if req.WholesaleRate != "" {
 			if call.WholesaleRate, err = strconv.ParseFloat(string(req.WholesaleRate), 64); err != nil {
 				return contract.GrantReply{}, fmt.Errorf("wholesale_rate: %w", err)
@@ -53,8 +53,10 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		return contract.GrantReply{}, err
 	}
 	avail := org.avail
-	if s, ok := camps[call.CampaignID]; ok && call.CampaignID != "" {
-		avail = s.avail
+	for _, id := range keysOf(call.Resources) {
+		if s, ok := camps[id]; ok {
+			avail = min(avail, s.avail)
+		}
 	}
 	seconds := int(math.Floor(avail / rate))
 	creditSeconds := int(math.Floor(credit / rate))

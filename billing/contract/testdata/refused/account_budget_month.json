@@ -1,1 +1,1 @@
-{"v":1,"tenant":"r-acme","account":"acc-1","currency":"EUR","status":"active","budgets":[{"scope":"campaign","id":"camp-1","amount":"5","period":"month","warn_at":[]}]}
+{"v":1,"tenant":"r-acme","account":"acc-1","currency":"EUR","status":"active","budgets":[{"scope":"resource","kind":"campaign","id":"camp-1","amount":"5","period":"month","warn_at":[]}]}

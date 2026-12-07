@@ -1,1 +1,1 @@
-{"v":1,"call_id":"01JF8Z5Q3T","tenant":"r-acme","account":"acc-1","org_id":"org-1","campaign_id":"camp-1","ingress_id":"ing-1","card_version":"card-7","rate":"0.0004","answered_at":"2026-12-05T10:00:05Z"}
+{"v":1,"call_id":"01JF8Z5Q3T","tenant":"r-acme","account":"acc-1","org_id":"org-1","resources":[{"kind":"campaign","id":"camp-1"}],"ingress_id":"ing-1","card_version":"card-7","rate":"0.0004","answered_at":"2026-12-05T10:00:05Z"}

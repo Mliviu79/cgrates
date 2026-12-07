@@ -1,1 +1,1 @@
-{"v":1,"call_id":"01JF8Z5Q3U","tenant":"platform","account":"acc-acme","org_id":"acc-acme","campaign_id":"camp-1","ingress_id":"ing-1","models":["gpt-realtime","eleven-flash"],"answered_at":"2026-12-05T10:00:05Z"}
+{"v":1,"call_id":"01JF8Z5Q3U","tenant":"platform","account":"acc-acme","org_id":"acc-acme","resources":[{"kind":"campaign","id":"camp-1"}],"ingress_id":"ing-1","models":["gpt-realtime","eleven-flash"],"answered_at":"2026-12-05T10:00:05Z"}

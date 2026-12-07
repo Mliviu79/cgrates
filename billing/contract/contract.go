@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -69,13 +70,14 @@ const (
 
 // CallAnswered starts a call's connected time; the key is CallID.
 type CallAnswered struct {
-	V          int    `json:"v"`
-	CallID     string `json:"call_id"`
-	Tenant     string `json:"tenant"`
-	Account    string `json:"account"`
-	OrgID      string `json:"org_id"`
-	CampaignID string `json:"campaign_id,omitempty"`
-	IngressID  string `json:"ingress_id,omitempty"`
+	V       int    `json:"v"`
+	CallID  string `json:"call_id"`
+	Tenant  string `json:"tenant"`
+	Account string `json:"account"`
+	OrgID   string `json:"org_id"`
+	// Resources are the consumer's resources the call belongs to, which budgets may limit.
+	Resources []Resource `json:"resources,omitempty"`
+	IngressID string     `json:"ingress_id,omitempty"`
 	// CardVersion and WholesaleCardVersion price the call's lines for the account and its parent. A sender that
 	// leaves them empty gets the cards the accounts are on when the holder first sees the call (Stamp).
 	CardVersion          string `json:"card_version,omitempty"`
@@ -100,20 +102,21 @@ type CallEnded struct {
 
 // Usage is one priced quantity of a call; the key is LineID.
 type Usage struct {
-	V          int       `json:"v"`
-	LineID     string    `json:"line_id"`
-	CallID     string    `json:"call_id"`
-	Tenant     string    `json:"tenant"`
-	Account    string    `json:"account"`
-	OrgID      string    `json:"org_id"`
-	CampaignID string    `json:"campaign_id,omitempty"`
-	OccurredAt time.Time `json:"occurred_at"`
-	Role       string    `json:"role"`
-	Provider   string    `json:"provider"`
-	Model      string    `json:"model"`
-	Dimension  string    `json:"dimension"`
-	Count      Decimal   `json:"count"`
-	KeyOwner   KeyOwner  `json:"key_owner"`
+	V       int    `json:"v"`
+	LineID  string `json:"line_id"`
+	CallID  string `json:"call_id"`
+	Tenant  string `json:"tenant"`
+	Account string `json:"account"`
+	OrgID   string `json:"org_id"`
+	// Resources are the call's resources (CallAnswered.Resources).
+	Resources  []Resource `json:"resources,omitempty"`
+	OccurredAt time.Time  `json:"occurred_at"`
+	Role       string     `json:"role"`
+	Provider   string     `json:"provider"`
+	Model      string     `json:"model"`
+	Dimension  string     `json:"dimension"`
+	Count      Decimal    `json:"count"`
+	KeyOwner   KeyOwner   `json:"key_owner"`
 	// CardVersion and WholesaleCardVersion price the line for the account and its parent; empty takes the call's
 	// stamp (Stamp).
 	CardVersion          string `json:"card_version,omitempty"`
@@ -218,12 +221,51 @@ const (
 	AccountClosed    = "closed"
 )
 
-// Budget caps what the account (ScopeOrg, no ID) or one of its campaigns (ScopeCampaign, its ID) spends from its
-// credits in a period: a day or a week (in the account's TimeZone, starting at its Anchor's time of day), the
-// billing cycle (from the Anchor's anniversaries) or overall. A campaign holds at most one budget per period. At 0
-// the work it covers stops. WarnAt lists the percentages of the budget at which the user is warned; empty is none.
+// Resource is something of the consumer's that calls belong to and a budget may limit, named by the consumer: its
+// kind (a campaign, an assistant, a phone number: whatever the consumer calls it) and its id. Billing never knows what
+// a kind means.
+type Resource struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// Key names the resource in one string: kind/id.
+func (r Resource) Key() string { return r.Kind + "/" + r.ID }
+
+// ResourceOf reads a Key back.
+func ResourceOf(key string) Resource {
+	kind, id, _ := strings.Cut(key, "/")
+	return Resource{Kind: kind, ID: id}
+}
+
+// kindPattern is the shape of a resource kind.
+var kindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+func checkResources(rs []Resource) error {
+	seen := map[Resource]bool{}
+	for i, r := range rs {
+		if !kindPattern.MatchString(r.Kind) {
+			return fmt.Errorf("resources[%d].kind %q is not a lower-case name", i, r.Kind)
+		}
+		if r.ID == "" {
+			return fmt.Errorf("resources[%d].id is empty", i)
+		}
+		if seen[r] {
+			return fmt.Errorf("resources[%d]: %s named twice", i, r.Key())
+		}
+		seen[r] = true
+	}
+	return nil
+}
+
+// Budget caps what the account (ScopeOrg, no Kind or ID) or one of its resources (ScopeResource, its Kind and ID)
+// spends from its credits in a period: a day or a week (in the account's TimeZone, starting at its Anchor's time of
+// day), the billing cycle (from the Anchor's anniversaries) or overall. A resource holds at most one budget per
+// period. At 0 the work it covers stops. WarnAt lists the percentages of the budget at which the user is warned; empty
+// is none.
 type Budget struct {
 	Scope  string  `json:"scope"`
+	Kind   string  `json:"kind,omitempty"`
 	ID     string  `json:"id,omitempty"`
 	Amount Decimal `json:"amount"`
 	Period string  `json:"period"`
@@ -233,7 +275,7 @@ type Budget struct {
 // Budget scopes and periods.
 const (
 	ScopeOrg      = "org"
-	ScopeCampaign = "campaign"
+	ScopeResource = "resource"
 
 	PeriodDay     = "day"
 	PeriodWeek    = "week"
@@ -378,7 +420,7 @@ func (m *CallAnswered) check() error {
 	if m.AnsweredAt.IsZero() {
 		return errors.New("answered_at is empty")
 	}
-	return nil
+	return checkResources(m.Resources)
 }
 
 func (m *CallEnded) check() error {
@@ -409,7 +451,7 @@ func (m *Usage) check() error {
 	if m.KeyOwner != KeyOwnerPlatform && m.KeyOwner != KeyOwnerTenant {
 		return fmt.Errorf("key_owner %q is neither platform nor tenant", m.KeyOwner)
 	}
-	return nil
+	return checkResources(m.Resources)
 }
 
 func (m *Credit) check() error {
@@ -436,15 +478,15 @@ func (m *Credit) check() error {
 }
 
 func checkBudgets(budgets []Budget) error {
-	seen := map[[3]string]bool{}
+	seen := map[[4]string]bool{}
 	for i, b := range budgets {
 		switch {
-		case b.Scope == ScopeOrg && b.ID != "":
-			return fmt.Errorf("budgets[%d]: an org budget covers the account and takes no id", i)
-		case b.Scope == ScopeCampaign && b.ID == "":
-			return fmt.Errorf("budgets[%d]: a campaign budget names its campaign", i)
-		case b.Scope != ScopeOrg && b.Scope != ScopeCampaign:
-			return fmt.Errorf("budgets[%d].scope %q is neither org nor campaign", i, b.Scope)
+		case b.Scope == ScopeOrg && (b.Kind != "" || b.ID != ""):
+			return fmt.Errorf("budgets[%d]: an org budget covers the account and names no resource", i)
+		case b.Scope == ScopeResource && (!kindPattern.MatchString(b.Kind) || b.ID == ""):
+			return fmt.Errorf("budgets[%d]: a resource budget names its resource's kind (a lower-case name) and id", i)
+		case b.Scope != ScopeOrg && b.Scope != ScopeResource:
+			return fmt.Errorf("budgets[%d].scope %q is neither org nor resource", i, b.Scope)
 		}
 		switch b.Period {
 		case PeriodDay, PeriodWeek, PeriodCycle, PeriodOverall:
@@ -459,9 +501,9 @@ func checkBudgets(budgets []Budget) error {
 				return fmt.Errorf("budgets[%d].warn_at %d is not 1 to 99", i, w)
 			}
 		}
-		k := [3]string{b.Scope, b.ID, b.Period}
+		k := [4]string{b.Scope, b.Kind, b.ID, b.Period}
 		if seen[k] {
-			return fmt.Errorf("budgets[%d]: a second %s budget for %s %s", i, b.Period, b.Scope, b.ID)
+			return fmt.Errorf("budgets[%d]: a second %s budget for %s %s/%s", i, b.Period, b.Scope, b.Kind, b.ID)
 		}
 		seen[k] = true
 	}
@@ -523,22 +565,22 @@ const (
 // Refusal reasons of a grant.
 const (
 	RefusedInsufficientCredit = "insufficient_credit"
-	RefusedBudget             = "budget_exhausted" // a budget of the account or the call's campaign is spent
+	RefusedBudget             = "budget_exhausted" // a budget of the account or of one of the call's resources is spent
 	RefusedSuspended          = "suspended"
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
 )
 
 // GrantRequest asks for call time on an account in the low state; the key is (CallID, Seq).
 type GrantRequest struct {
-	V           int     `json:"v"`
-	CallID      string  `json:"call_id"`
-	Seq         int     `json:"seq"`
-	Tenant      string  `json:"tenant"`
-	Account     string  `json:"account"`
-	OrgID       string  `json:"org_id"`
-	CampaignID  string  `json:"campaign_id,omitempty"`
-	CardVersion string  `json:"card_version,omitempty"`
-	Rate        Decimal `json:"rate,omitempty"`
+	V           int        `json:"v"`
+	CallID      string     `json:"call_id"`
+	Seq         int        `json:"seq"`
+	Tenant      string     `json:"tenant"`
+	Account     string     `json:"account"`
+	OrgID       string     `json:"org_id"`
+	Resources   []Resource `json:"resources,omitempty"`
+	CardVersion string     `json:"card_version,omitempty"`
+	Rate        Decimal    `json:"rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; set when the account has a parent.
 	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
 	// Models and empty cards or rates work as on CallAnswered: the holder stamps the call.
@@ -585,6 +627,9 @@ func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
 	if (m.Rate != "" && !m.Rate.positive()) || m.WantSeconds <= 0 || m.Seq < 0 {
 		return nil, fmt.Errorf("%w: rate, want_seconds or seq out of range", ErrInvalid)
 	}
+	if err := checkResources(m.Resources); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	return &m, nil
 }
 
@@ -630,24 +675,24 @@ const (
 
 // Charge is one charge the holder applied; Key is unique per charge, so a reader that sees one twice keeps one.
 type Charge struct {
-	V           int       `json:"v"`
-	Key         string    `json:"key"`
-	Layer       string    `json:"layer"`
-	LineID      string    `json:"line_id"`
-	CallID      string    `json:"call_id"`
-	Tenant      string    `json:"tenant"`
-	Account     string    `json:"account"`
-	OrgID       string    `json:"org_id"`
-	CampaignID  string    `json:"campaign_id,omitempty"`
-	OccurredAt  time.Time `json:"occurred_at"`
-	Role        string    `json:"role"`
-	Provider    string    `json:"provider"`
-	Model       string    `json:"model"`
-	Dimension   string    `json:"dimension"`
-	Count       Decimal   `json:"count"`
-	KeyOwner    KeyOwner  `json:"key_owner"`
-	CardVersion string    `json:"card_version"`
-	Cost        Decimal   `json:"cost"` // the price at CardVersion; it moved money only when Billed
+	V           int        `json:"v"`
+	Key         string     `json:"key"`
+	Layer       string     `json:"layer"`
+	LineID      string     `json:"line_id"`
+	CallID      string     `json:"call_id"`
+	Tenant      string     `json:"tenant"`
+	Account     string     `json:"account"`
+	OrgID       string     `json:"org_id"`
+	Resources   []Resource `json:"resources,omitempty"`
+	OccurredAt  time.Time  `json:"occurred_at"`
+	Role        string     `json:"role"`
+	Provider    string     `json:"provider"`
+	Model       string     `json:"model"`
+	Dimension   string     `json:"dimension"`
+	Count       Decimal    `json:"count"`
+	KeyOwner    KeyOwner   `json:"key_owner"`
+	CardVersion string     `json:"card_version"`
+	Cost        Decimal    `json:"cost"` // the price at CardVersion; it moved money only when Billed
 	// Billed is whether Cost was taken from the account.
 	Billed bool `json:"billed"`
 	// ProviderCost is what the line costs us: the base price of the provider's model in effect when the call was
@@ -670,7 +715,7 @@ type Debit struct {
 // SubjectNotice carries the holder's notices for accounts' owners: credit-state changes and budget warnings.
 const SubjectNotice = "billing.out.state"
 
-// Credit states of an account or a campaign, pushed to the admitting runtimes.
+// Credit states of an account or a resource, pushed to the admitting runtimes.
 const (
 	StateHealthy   = "healthy"   // admit locally
 	StateLow       = "low"       // admit only with a grant
@@ -687,17 +732,23 @@ type Entitlement struct {
 	CreditState string `json:"credit_state"`
 	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
 	Concurrency *int `json:"concurrency,omitempty"`
-	// Campaigns holds the credit state of each campaign with a budget: the worse of the account's state and its
-	// budgets'. A campaign not listed follows CreditState.
-	Campaigns map[string]string `json:"campaigns,omitempty"`
+	// Resources holds the credit state of each resource with a budget: the worse of the account's state and its
+	// budgets'. A resource not listed follows CreditState; a call is held to the worst of its resources' states.
+	Resources []ResourceState `json:"resources,omitempty"`
 	// Options are the account's plan options, as its last account message carried them.
 	Options   json.RawMessage `json:"options,omitempty"`
 	UpdatedAt time.Time       `json:"updated_at"`
 }
 
+// ResourceState is one budgeted resource's credit state.
+type ResourceState struct {
+	Resource
+	State string `json:"state"`
+}
+
 // Notice kinds.
 const (
-	NoticeCreditState   = "credit_state"   // the account's, or one campaign's, credit state changed
+	NoticeCreditState   = "credit_state"   // the account's, or one resource's, credit state changed
 	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
 )
 
@@ -707,10 +758,10 @@ type Notice struct {
 	Tenant  string `json:"tenant"`
 	Account string `json:"account"`
 	Kind    string `json:"kind"`
-	// CampaignID names the campaign a campaign's state or a campaign budget's warning is about.
-	CampaignID string `json:"campaign_id,omitempty"`
-	State      string `json:"state,omitempty"`
-	Available  string `json:"available,omitempty"`
+	// Resource names the resource a resource's state or a resource budget's warning is about.
+	Resource  *Resource `json:"resource,omitempty"`
+	State     string    `json:"state,omitempty"`
+	Available string    `json:"available,omitempty"`
 	// Scope, Period, Percent, Budget and Spent describe a budget warning.
 	Scope   string    `json:"scope,omitempty"`
 	Period  string    `json:"period,omitempty"`

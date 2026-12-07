@@ -99,7 +99,7 @@ type budgetUse struct {
 
 // spentKey names a budget's spend in one period.
 func spentKey(ref contract.AccountRef, b contract.Budget, start time.Time) string {
-	k := ref.Tenant + ":" + ref.Account + ":" + b.Scope + ":" + b.ID + ":" + b.Period
+	k := ref.Tenant + ":" + ref.Account + ":" + b.Scope + ":" + budgetResource(b) + ":" + b.Period
 	if !start.IsZero() {
 		k += ":" + strconv.FormatInt(start.Unix(), 10)
 	}
@@ -112,12 +112,21 @@ type spentEntry struct {
 	end   time.Time
 }
 
-// budgets returns the account's budgets of a scope (and campaign) in their periods holding t, with their spend.
-func (c *Credit) budgets(ctx context.Context, ref contract.AccountRef, a *account, scope, id string,
+// budgetResource is the Key of the resource a budget limits; "" for an org budget.
+func budgetResource(b contract.Budget) string {
+	if b.Scope != contract.ScopeResource {
+		return ""
+	}
+	return contract.Resource{Kind: b.Kind, ID: b.ID}.Key()
+}
+
+// budgets returns the account's budgets of a scope (and resource, by its Key) in their periods holding t, with their
+// spend.
+func (c *Credit) budgets(ctx context.Context, ref contract.AccountRef, a *account, scope, resource string,
 	t time.Time) ([]budgetUse, error) {
 	var out []budgetUse
 	for _, b := range a.settings.Budgets {
-		if b.Scope != scope || b.ID != id {
+		if b.Scope != scope || budgetResource(b) != resource {
 			continue
 		}
 		start, end, err := budgetWindow(b.Period, a.settings.TimeZone, a.settings.Anchor, t)
@@ -144,21 +153,31 @@ func (c *Credit) budgets(ctx context.Context, ref contract.AccountRef, a *accoun
 	return out, nil
 }
 
-// campaignsOf lists the campaigns the account holds budgets for.
-func campaignsOf(a *account) []string {
+// resourcesOf lists the Keys of the resources the account holds budgets for.
+func resourcesOf(a *account) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, b := range a.settings.Budgets {
-		if b.Scope == contract.ScopeCampaign && !seen[b.ID] {
-			seen[b.ID] = true
-			out = append(out, b.ID)
+		if k := budgetResource(b); k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
 		}
 	}
 	return out
 }
 
+// keysOf are the Keys of resources.
+func keysOf(rs []contract.Resource) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.Key()
+	}
+	return out
+}
+
 // OnCharge counts a charge taken from the account's credits against its budgets: an own charge against the org's
-// budgets and its campaign's, a wholesale charge (the parent paying for a child) against the parent's org budgets.
+// budgets and each of its resources', a wholesale charge (the parent paying for a child) against the parent's org
+// budgets.
 // A charge is counted once per budget period, also when it is applied again. Crossing a warning percentage tells the
 // account's owner.
 func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
@@ -180,12 +199,14 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 	if err != nil {
 		return err
 	}
-	if ch.Layer != contract.LayerWholesale && ch.CampaignID != "" {
-		camp, err := c.budgets(ctx, ref, a, contract.ScopeCampaign, ch.CampaignID, ch.OccurredAt)
-		if err != nil {
-			return err
+	if ch.Layer != contract.LayerWholesale {
+		for _, r := range ch.Resources {
+			res, err := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.OccurredAt)
+			if err != nil {
+				return err
+			}
+			uses = append(uses, res...)
 		}
-		uses = append(uses, camp...)
 	}
 	now := time.Now()
 	for _, u := range uses {
@@ -201,11 +222,15 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		if !added || u.amount <= 0 {
 			continue
 		}
+		var about *contract.Resource
+		if u.Scope == contract.ScopeResource {
+			about = &contract.Resource{Kind: u.Kind, ID: u.ID}
+		}
 		for _, pct := range u.WarnAt {
 			mark := u.amount * float64(pct) / 100
 			if total-cost < mark && total >= mark {
 				if err := c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-					Kind: contract.NoticeBudgetWarning, Scope: u.Scope, CampaignID: u.ID, Period: u.Period, Percent: pct,
+					Kind: contract.NoticeBudgetWarning, Scope: u.Scope, Resource: about, Period: u.Period, Percent: pct,
 					Budget: u.Amount, Spent: money(total), At: now}); err != nil {
 					return err
 				}

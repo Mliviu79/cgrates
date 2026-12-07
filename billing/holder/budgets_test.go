@@ -56,10 +56,10 @@ func (f *creditFixture) budgets(tenant, acc string, balance float64, budgets ...
 	}
 }
 
-func (f *creditFixture) answerIn(callID, campaign, rate string) {
+func (f *creditFixture) answerIn(callID string, rate string, resources ...contract.Resource) {
 	f.t.Helper()
 	if err := f.credit.OnAnswered(f.t.Context(), &contract.CallAnswered{V: 1, CallID: callID, Tenant: "platform",
-		Account: "a", OrgID: "o", CampaignID: campaign, CardVersion: "c", Rate: contract.Decimal(rate),
+		Account: "a", OrgID: "o", Resources: resources, CardVersion: "c", Rate: contract.Decimal(rate),
 		AnsweredAt: f.start}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -83,33 +83,55 @@ func TestAnOrgBudgetStopsTheAccountWithCreditLeft(t *testing.T) {
 	}
 }
 
-func TestACampaignBudgetStopsOnlyItsCampaign(t *testing.T) {
-	f := newCreditFixture(t)
-	f.budgets("platform", "a", 100, contract.Budget{Scope: contract.ScopeCampaign, ID: "x", Amount: "0.5",
-		Period: contract.PeriodDay})
-	f.answerIn("in-x", "x", "0.01")
-	f.answerIn("in-y", "y", "0.01")
-	if e := f.out.last["platform.a"]; e.CreditState != StateHealthy || e.Campaigns["x"] != StateLow {
-		t.Fatalf("entitlement %+v, want healthy with campaign x low (0.5 < 2 x 0.6)", e)
-	}
-	f.at(51)
-	e := f.out.last["platform.a"]
-	if e.CreditState != StateHealthy || e.Campaigns["x"] != StateExhausted {
-		t.Fatalf("entitlement %+v, want healthy with campaign x exhausted", e)
-	}
-	for _, c := range f.out.commands {
-		if c.callID == "in-y" {
-			t.Fatalf("the other campaign's call got %s", c.cmd)
+var (
+	campX  = contract.Resource{Kind: "campaign", ID: "x"}
+	campY  = contract.Resource{Kind: "campaign", ID: "y"}
+	agentA = contract.Resource{Kind: "assistant", ID: "x"}
+)
+
+func stateOf(e contract.Entitlement, r contract.Resource) string {
+	for _, s := range e.Resources {
+		if s.Resource == r {
+			return s.State
 		}
 	}
-	if last := f.out.commands[len(f.out.commands)-1]; last != (command{"in-x", CmdStop}) {
-		t.Fatalf("commands %v, want in-x stopped", f.out.commands)
+	return ""
+}
+
+// A resource's budget stops only the calls belonging to that resource; a call belonging to several resources is held
+// to the worst of them, and a resource of another kind with the same id is another resource.
+func TestAResourceBudgetStopsOnlyItsCalls(t *testing.T) {
+	f := newCreditFixture(t)
+	f.budgets("platform", "a", 100, contract.Budget{Scope: contract.ScopeResource, Kind: "campaign", ID: "x",
+		Amount: "0.5", Period: contract.PeriodDay})
+	f.answerIn("in-x", "0.01", campX)
+	f.answerIn("in-y", "0.01", campY)
+	f.answerIn("in-a", "0.01", agentA)
+	f.answerIn("in-ya", "0.01", agentA, campX)
+	// 0.5 < 3 x 0.6: low
+	if e := f.out.last["platform.a"]; e.CreditState != StateHealthy || stateOf(e, campX) != StateLow ||
+		len(e.Resources) != 1 {
+		t.Fatalf("entitlement %+v, want healthy with campaign x low", e)
 	}
-	var campaignNotice bool
+	f.at(26)
+	e := f.out.last["platform.a"]
+	if e.CreditState != StateHealthy || stateOf(e, campX) != StateExhausted {
+		t.Fatalf("entitlement %+v, want healthy with campaign x exhausted", e)
+	}
+	stopped := map[string]bool{}
+	for _, c := range f.out.commands {
+		if c.cmd == CmdStop {
+			stopped[c.callID] = true
+		}
+	}
+	if !stopped["in-x"] || !stopped["in-ya"] || stopped["in-y"] || stopped["in-a"] {
+		t.Fatalf("commands %v, want in-x and in-ya stopped only", f.out.commands)
+	}
+	var notice bool
 	for _, n := range f.out.notices {
-		campaignNotice = campaignNotice || (n.CampaignID == "x" && n.State == StateExhausted)
+		notice = notice || (n.Resource != nil && *n.Resource == campX && n.State == StateExhausted)
 	}
-	if !campaignNotice {
+	if !notice {
 		t.Fatalf("notices %+v, want campaign x exhausted", f.out.notices)
 	}
 }
@@ -118,37 +140,43 @@ func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 	f := newCreditFixture(t)
 	f.budgets("platform", "a", 100,
 		contract.Budget{Scope: contract.ScopeOrg, Amount: "10", Period: contract.PeriodCycle, WarnAt: []int{50, 90}},
-		contract.Budget{Scope: contract.ScopeCampaign, ID: "x", Amount: "4", Period: contract.PeriodOverall,
-			WarnAt: []int{50}})
-	charge := func(key, campaign, cost string) {
+		contract.Budget{Scope: contract.ScopeResource, Kind: "campaign", ID: "x", Amount: "4",
+			Period: contract.PeriodOverall, WarnAt: []int{50}})
+	charge := func(key, cost string, resources ...contract.Resource) {
 		t.Helper()
 		if err := f.credit.OnCharge(t.Context(), contract.Charge{V: 1, Key: key, Layer: contract.LayerOwn,
-			Tenant: "platform", Account: "a", CampaignID: campaign, OccurredAt: time.Now(), Billed: true,
+			Tenant: "platform", Account: "a", Resources: resources, OccurredAt: time.Now(), Billed: true,
 			Cost: contract.Decimal(cost)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	charge("k1", "x", "3")
-	charge("k1", "x", "3") // applied again after a crash
-	charge("k2", "", "3")
+	charge("k1", "3", campX)
+	charge("k1", "3", campX) // applied again after a crash
+	charge("k2", "3", agentA)
 	warnings := map[string]int{}
 	for _, n := range f.out.notices {
 		if n.Kind == contract.NoticeBudgetWarning {
-			warnings[n.Scope+"/"+n.CampaignID+"/"+n.Period+"/"+string(rune('0'+n.Percent/10))]++
+			about := ""
+			if n.Resource != nil {
+				about = n.Resource.Key()
+			}
+			warnings[n.Scope+"/"+about+"/"+n.Period+"/"+string(rune('0'+n.Percent/10))]++
 		}
 	}
-	if len(warnings) != 2 || warnings["campaign/x/overall/5"] != 1 || warnings["org//cycle/5"] != 1 {
+	if len(warnings) != 2 || warnings["resource/campaign/x/overall/5"] != 1 || warnings["org//cycle/5"] != 1 {
 		t.Fatalf("warnings %v, want campaign x at 50%% and the org at 50%%, once each", warnings)
 	}
 	// 6 of 10 spent: a call at 0.01/s has 4 left of the org budget, 1 of campaign x's
 	reply, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g", Tenant: "platform",
-		Account: "a", OrgID: "o", CampaignID: "x", CardVersion: "c", Rate: "0.01", WantSeconds: 300}, time.Now())
+		Account: "a", OrgID: "o", Resources: []contract.Resource{agentA, campX}, CardVersion: "c", Rate: "0.01",
+		WantSeconds: 300}, time.Now())
 	if err != nil || reply.GrantedSeconds != 100 || !reply.Final {
 		t.Fatalf("grant %+v (%v), want the 100 s campaign x's budget leaves", reply, err)
 	}
-	charge("k3", "x", "1")
+	charge("k3", "1", campX)
 	reply, err = f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g2", Tenant: "platform",
-		Account: "a", OrgID: "o", CampaignID: "x", CardVersion: "c", Rate: "0.01", WantSeconds: 60}, time.Now())
+		Account: "a", OrgID: "o", Resources: []contract.Resource{campX}, CardVersion: "c", Rate: "0.01",
+		WantSeconds: 60}, time.Now())
 	if err != nil || reply.Refused != contract.RefusedBudget {
 		t.Fatalf("grant %+v (%v), want refused: budget", reply, err)
 	}

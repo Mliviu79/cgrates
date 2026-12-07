@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -46,10 +47,10 @@ type CreditConfig struct {
 
 // Call is a running call as the credit states see it.
 type Call struct {
-	CallID     string              `json:"call_id"`
-	Account    contract.AccountRef `json:"account"`
-	CampaignID string              `json:"campaign_id,omitempty"`
-	Rate       float64             `json:"rate"` // per second, stamped at admission
+	CallID    string              `json:"call_id"`
+	Account   contract.AccountRef `json:"account"`
+	Resources []contract.Resource `json:"resources,omitempty"`
+	Rate      float64             `json:"rate"` // per second, stamped at admission
 	// WholesaleRate is what the call costs the account's parent per second, stamped at admission.
 	WholesaleRate float64   `json:"wholesale_rate,omitempty"`
 	AnsweredAt    time.Time `json:"answered_at,omitzero"` // zero while a granted call is not answered yet
@@ -110,11 +111,11 @@ type account struct {
 	credit   float64 // what the credits alone had left at the last evaluation
 	own      string  // the state from this account's own credit and org budgets
 	state    string  // the state pushed: the worse of its own and its parent's
-	// campOwn and camps are each budgeted campaign's own state and the state pushed for it.
-	campOwn map[string]string
-	camps   map[string]string
-	parent  *contract.AccountRef
-	calls   map[string]*Call
+	// resOwn and res are each budgeted resource's own state and the state pushed for it, by resource Key.
+	resOwn map[string]string
+	res    map[string]string
+	parent *contract.AccountRef
+	calls  map[string]*Call
 	// stopping holds the running calls the account's state would stop while a grant still covers them, with the
 	// reason: each is stopped once its grant runs out (Tick), unless the state recovers first.
 	stopping  map[string]string
@@ -160,7 +161,7 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a, ok := c.accounts[ref]; ok && a.loaded {
 		return a, nil
 	}
-	a := &account{calls: make(map[string]*Call), campOwn: map[string]string{}, stopping: map[string]string{}}
+	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]string{}}
 	settings, err := c.Store.Settings(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -254,7 +255,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		return fmt.Errorf("rate: %w", err)
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-	call := Call{CallID: m.CallID, Account: ref, CampaignID: m.CampaignID, Rate: rate, AnsweredAt: m.AnsweredAt}
+	call := Call{CallID: m.CallID, Account: ref, Resources: m.Resources, Rate: rate, AnsweredAt: m.AnsweredAt}
 	if m.WholesaleRate != "" {
 		if call.WholesaleRate, err = strconv.ParseFloat(string(m.WholesaleRate), 64); err != nil {
 			return fmt.Errorf("wholesale_rate: %w", err)
@@ -359,7 +360,8 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-// scope is what one scope (the account, or one of its budgeted campaigns) can still spend, and the calls drawing on it.
+// scope is what one scope (the account, or one of its budgeted resources) can still spend, and the calls drawing on
+// it.
 type scope struct {
 	avail    float64 // left of the credits and the scope's budgets once the calls' cost and grants are counted
 	lowAvail float64 // avail without the credit expiring within one grant window
@@ -367,17 +369,17 @@ type scope struct {
 	maxRate  float64
 }
 
-// evaluate derives what the account and each of its budgeted campaigns can still spend: its credits less its calls'
+// evaluate derives what the account and each of its budgeted resources can still spend: its credits less its calls'
 // estimated cost and the call time its grants hold (for a parent, also its children's calls at their wholesale rate),
-// capped by what is left of its org budgets; a campaign is capped further by what is left of its own budgets after its
-// own calls. It also returns what the credits alone have left.
+// capped by what is left of its org budgets; a resource is capped further by what is left of its own budgets after the
+// calls belonging to it. It also returns what the credits alone have left.
 func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (scope,
 	map[string]scope, float64, error) {
 	var org scope
 	var held float64
 	camp := map[string]*scope{}
 	campHeld := map[string]float64{}
-	for _, id := range campaignsOf(a) {
+	for _, id := range resourcesOf(a) {
 		camp[id] = &scope{}
 	}
 	for _, call := range a.calls {
@@ -389,10 +391,12 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		}
 		org.running += running
 		org.maxRate = max(org.maxRate, call.Rate)
-		if s, ok := camp[call.CampaignID]; ok && call.CampaignID != "" {
-			s.running += running
-			s.maxRate = max(s.maxRate, call.Rate)
-			campHeld[call.CampaignID] += h
+		for _, id := range keysOf(call.Resources) {
+			if s, ok := camp[id]; ok {
+				s.running += running
+				s.maxRate = max(s.maxRate, call.Rate)
+				campHeld[id] += h
+			}
 		}
 	}
 	for _, child := range c.accounts {
@@ -417,7 +421,7 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 	org.lowAvail = min(credit-a.soon, left)
 	out := make(map[string]scope, len(camp))
 	for id, s := range camp {
-		uses, err := c.budgets(ctx, ref, a, contract.ScopeCampaign, id, now)
+		uses, err := c.budgets(ctx, ref, a, contract.ScopeResource, id, now)
 		if err != nil {
 			return scope{}, nil, 0, err
 		}
@@ -473,14 +477,14 @@ func (c *Credit) judge(prev string, s scope, lastRate float64) string {
 	return StateLow
 }
 
-// ownState derives the account's own state and each budgeted campaign's own state (never better than the
+// ownState derives the account's own state and each budgeted resource's own state (never better than the
 // account's), and records them on the account.
 func (c *Credit) ownState(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (float64, error) {
-	camps := campaignsOf(a)
+	camps := resourcesOf(a)
 	if a.settings.Status != contract.AccountActive {
-		a.own, a.campOwn, a.credit = StateExhausted, map[string]string{}, 0
+		a.own, a.resOwn, a.credit = StateExhausted, map[string]string{}, 0
 		for _, id := range camps {
-			a.campOwn[id] = StateExhausted
+			a.resOwn[id] = StateExhausted
 		}
 		return 0, nil
 	}
@@ -491,9 +495,9 @@ func (c *Credit) ownState(ctx context.Context, ref contract.AccountRef, a *accou
 	a.own, a.credit = c.judge(a.own, org, a.lastRate), credit
 	next := make(map[string]string, len(campScopes))
 	for id, s := range campScopes {
-		next[id] = worse(c.judge(a.campOwn[id], s, a.lastRate), a.own)
+		next[id] = worse(c.judge(a.resOwn[id], s, a.lastRate), a.own)
 	}
-	a.campOwn = next
+	a.resOwn = next
 	return org.avail, nil
 }
 
@@ -560,28 +564,28 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 	return errors.Join(errs...)
 }
 
-// push writes the account's entitlement when its state or a campaign's changed, tells the owner, and sends the
+// push writes the account's entitlement when its state or a resource's changed, tells the owner, and sends the
 // running calls whose state got worse a command: stop when exhausted, grant-required when they turned low.
 func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, state string, avail float64,
 	now time.Time) error {
-	camps := make(map[string]string, len(a.campOwn))
-	for id, own := range a.campOwn {
+	camps := make(map[string]string, len(a.resOwn))
+	for id, own := range a.resOwn {
 		camps[id] = worse(own, state)
 	}
-	if a.published && state == a.state && maps.Equal(camps, a.camps) {
+	if a.published && state == a.state && maps.Equal(camps, a.res) {
 		return nil
 	}
-	prev, prevCamps := a.state, a.camps
-	var campaigns map[string]string
-	if len(camps) > 0 {
-		campaigns = camps
+	prev, prevCamps := a.state, a.res
+	var resources []contract.ResourceState
+	for _, id := range slices.Sorted(maps.Keys(camps)) {
+		resources = append(resources, contract.ResourceState{Resource: contract.ResourceOf(id), State: camps[id]})
 	}
 	if err := c.Out.Entitle(ctx, contract.Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Campaigns: campaigns,
+		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Resources: resources,
 		Options: a.settings.Options, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
-	a.state, a.camps, a.published = state, camps, true
+	a.state, a.res, a.published = state, camps, true
 	var errs []error
 	if prev != state {
 		errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
@@ -592,22 +596,27 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		if !listed {
 			was = prev
 		}
-		if st != was && (st != state || was != prev) { // the campaign's budget moved it, not only the account
+		if st != was && (st != state || was != prev) { // the resource's budget moved it, not only the account
+			r := contract.ResourceOf(id)
 			errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant,
-				Account: ref.Account, Kind: contract.NoticeCreditState, CampaignID: id, State: st, At: now}))
+				Account: ref.Account, Kind: contract.NoticeCreditState, Resource: &r, State: st, At: now}))
 		}
 	}
-	effective := func(states map[string]string, account, campaign string) string {
-		if st, ok := states[campaign]; ok && campaign != "" {
-			return st
+	// a call is held to the worst state of its budgeted resources, or the account's when it has none
+	effective := func(states map[string]string, account string, resources []contract.Resource) string {
+		out := account
+		for _, id := range keysOf(resources) {
+			if st, ok := states[id]; ok {
+				out = worse(out, st)
+			}
 		}
-		return account
+		return out
 	}
 	for id, call := range a.calls {
 		if !call.EndedAt.IsZero() {
 			continue
 		}
-		after, before := effective(camps, state, call.CampaignID), effective(prevCamps, prev, call.CampaignID)
+		after, before := effective(camps, state, call.Resources), effective(prevCamps, prev, call.Resources)
 		if after != StateExhausted {
 			delete(a.stopping, id)
 		}
@@ -618,7 +627,7 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		case after == StateExhausted:
 			reason := "credit_exhausted"
 			if state != StateExhausted || (a.own == StateExhausted && a.credit > 0 &&
-				a.settings.Status == contract.AccountActive) { // a campaign's budget, or the org's, is spent
+				a.settings.Status == contract.AccountActive) { // a resource's budget, or the org's, is spent
 				reason = "budget_exhausted"
 			}
 			if call.GrantedUntil.After(now) && a.settings.Status == contract.AccountActive {

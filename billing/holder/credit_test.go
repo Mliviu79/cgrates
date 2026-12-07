@@ -408,8 +408,14 @@ func TestADurationLineSettlesTheEndedCall(t *testing.T) {
 		t.Fatalf("state %s before the line, want low", got)
 	}
 	f.eng.balances["platform/a"] = 0.5 // charged 9.50
+	notices := len(f.out.notices)
 	if err := f.credit.OnSettled(t.Context(), "c1"); err != nil {
 		t.Fatal(err)
+	}
+	// judged on the balance before the charge it would flash healthy and go low again: two notices for one drop
+	if got := f.state("platform.a"); got != StateLow || len(f.out.notices) != notices {
+		t.Fatalf("state %s, notices %v once the call settled, want low and no new notice", got,
+			f.out.notices[notices:])
 	}
 	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); err != nil {
 		t.Fatal(err)

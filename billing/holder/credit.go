@@ -299,7 +299,8 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 }
 
 // OnSettled drops a call whose duration line was charged: the charge is in the balance now, so the call's estimate
-// no longer counts.
+// no longer counts. The balance is read again with it: judged on the balance before the charge, the account would
+// look healthy for a moment and go low again once the charge was read, telling its owner twice.
 func (c *Credit) OnSettled(ctx context.Context, callID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -311,6 +312,10 @@ func (c *Credit) OnSettled(ctx context.Context, callID string) error {
 			return err
 		}
 		delete(a.calls, callID)
+		var err error
+		if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
+			return err
+		}
 		return c.refresh(ctx, ref, time.Now())
 	}
 	return nil

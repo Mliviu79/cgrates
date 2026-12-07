@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"slices"
 	"strconv"
@@ -68,6 +69,8 @@ type state struct {
 	Cards Cards
 	// Sheets asks what a card charges for a model.
 	Sheets Sheets
+	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.
+	Log *slog.Logger
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -172,7 +175,12 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	out, err := chargeItem(ctx, pr, payers, m, m.LineID, contract.MethodUsage)
 	if errors.Is(err, errNoPrice) {
 		// a dimension the card does not price moves no money: providers report more of their usage than a card
-		// needs to price, and one unpriced dimension must not hold up every line behind it
+		// needs to price, and one unpriced dimension must not hold up every line behind it. It is told, so a model
+		// the catalogue lacks is not charged nothing unseen.
+		if st.Log != nil {
+			st.Log.Warn("usage line not priced", "line", m.LineID, "provider", m.Provider, "model", m.Model,
+				"dimension", m.Dimension, "key_owner", m.KeyOwner, "reason", err.Error())
+		}
 		out, err = nil, nil
 	}
 	if err != nil {

@@ -24,6 +24,7 @@ import (
 
 type config struct {
 	natsURL, natsCreds, stream, leaseBucket, name string
+	natsCA, natsCert, natsKey                     string
 	leaseTTL                                      time.Duration
 	engineAddr, engineCodec                       string
 	redisAddr, redisUser, redisPassword, prefix   string
@@ -39,6 +40,9 @@ func main() {
 	host, _ := os.Hostname()
 	flag.StringVar(&c.natsURL, "nats", nats.DefaultURL, "NATS server URL")
 	flag.StringVar(&c.natsCreds, "nats-creds", "", "NATS credentials file")
+	flag.StringVar(&c.natsCA, "nats-ca", "", "CA file the NATS server's certificate is checked against (default: the system's)")
+	flag.StringVar(&c.natsCert, "nats-cert", "", "client certificate for a NATS server that requires one (with -nats-key)")
+	flag.StringVar(&c.natsKey, "nats-key", "", "key of the -nats-cert client certificate")
 	flag.StringVar(&c.stream, "stream", "BILLING", "JetStream stream of billing messages")
 	flag.StringVar(&c.leaseBucket, "lease-bucket", "billing_holder", "key-value bucket of the holder lease")
 	flag.DurationVar(&c.leaseTTL, "lease-ttl", 15*time.Second, "lease lifetime")
@@ -70,9 +74,18 @@ func main() {
 }
 
 func run(ctx context.Context, c config, log *slog.Logger) error {
+	if (c.natsCert == "") != (c.natsKey == "") {
+		return errors.New("-nats-cert and -nats-key go together")
+	}
 	var opts []nats.Option
 	if c.natsCreds != "" {
 		opts = append(opts, nats.UserCredentials(c.natsCreds))
+	}
+	if c.natsCA != "" {
+		opts = append(opts, nats.RootCAs(c.natsCA))
+	}
+	if c.natsCert != "" {
+		opts = append(opts, nats.ClientCert(c.natsCert, c.natsKey))
 	}
 	nc, err := nats.Connect(c.natsURL, opts...)
 	if err != nil {

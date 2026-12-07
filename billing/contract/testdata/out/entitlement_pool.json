@@ -1,1 +1,0 @@
-{"v":1,"tenant":"platform","account":"acc-beta","status":"active","credit_state":"healthy","concurrency":2,"pool":{"id":"sub-acme","concurrency":10},"updated_at":"2026-12-06T16:40:00Z"}

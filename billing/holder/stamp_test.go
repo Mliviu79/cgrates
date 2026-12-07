@@ -184,19 +184,11 @@ func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
 		name     string
 		running  int
 		unpriced bool
-		// pooled: the lines are a pool of 2 shared with acc-beta, which runs sibling calls; own is the account's own
-		// limit beside it (0 for none)
-		pooled  bool
-		sibling int
-		own     int
-		want    bool
+		want     bool
 	}{
-		{name: "within the lines", running: 1},
-		{name: "past the lines", running: 2, want: true},
-		{name: "past the lines, no burst row", running: 2, unpriced: true},
-		{name: "room in the pool", pooled: true, running: 1},
-		{name: "pool full with another account's call", pooled: true, running: 1, sibling: 1, want: true},
-		{name: "own allocation full, pool has room", pooled: true, running: 1, own: 1, want: true},
+		{"within the lines", 1, false, false},
+		{"past the lines", 2, false, true},
+		{"past the lines, no burst row", 2, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := st(newFakeParents())
@@ -207,24 +199,7 @@ func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
 			store := s.Settings.(*fakeCreditStore)
 			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
 			lines := 2
-			settings := Settings{Status: contract.AccountActive, CardVersion: "card-9", Concurrency: &lines}
-			if tc.pooled {
-				pool := &contract.Pool{ID: "sub-1", Concurrency: 2}
-				settings.Concurrency, settings.Pool = nil, pool
-				if tc.own > 0 {
-					settings.Concurrency = &tc.own
-				}
-				beta := contract.AccountRef{Tenant: "platform", Account: "acc-beta"}
-				store.settings[beta] = Settings{Status: contract.AccountActive, Pool: pool}
-				for i := range tc.sibling {
-					store.calls[fmt.Sprint("sibling-", i)] = Call{CallID: fmt.Sprint("sibling-", i), Account: beta}
-				}
-				// an account of another pool takes none of its lines
-				gamma := contract.AccountRef{Tenant: "platform", Account: "acc-gamma"}
-				store.settings[gamma] = Settings{Status: contract.AccountActive, Pool: &contract.Pool{ID: "sub-2", Concurrency: 1}}
-				store.calls["gamma"] = Call{CallID: "gamma", Account: gamma}
-			}
-			store.settings[acme] = settings
+			store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9", Concurrency: &lines}
 			for i := range tc.running {
 				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme}
 			}

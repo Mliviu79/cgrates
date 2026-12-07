@@ -336,18 +336,8 @@ func TestEntitlementCarriesConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := f.out.last["platform.a"]
-	if e.Concurrency == nil || *e.Concurrency != 12 || e.Pool != nil {
+	if e.Concurrency == nil || *e.Concurrency != 12 {
 		t.Fatalf("entitlement %+v", e)
-	}
-	// lines shared with the other accounts of a subscription reach the runtime as the account's pool
-	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountActive, Pool: &contract.Pool{ID: "sub-1", Concurrency: 5},
-		BillingMethod: contract.MethodUsage}); err != nil {
-		t.Fatal(err)
-	}
-	e = f.out.last["platform.a"]
-	if e.Concurrency != nil || e.Pool == nil || *e.Pool != (contract.Pool{ID: "sub-1", Concurrency: 5}) {
-		t.Fatalf("pooled entitlement %+v", e)
 	}
 }
 

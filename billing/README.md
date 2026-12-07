@@ -4,6 +4,23 @@
 it. One holder is active at a time under a NATS key-value lease; every message is applied idempotently, so a
 replay or a short overlap of two holders charges nothing twice.
 
+## Foundation: billing independence
+
+This is the foundation of the billing engine, billing-api and billing-admin. Every
+change is checked against it.
+
+- Billing is an independent service for charging AI calls: minutes, tokens, models, concurrency and the
+  capabilities a call uses. It serves several platforms and resellers.
+- Billing knows the AI-call domain in full and knows nothing about how a consumer organises users, configuration or
+  screens around calls.
+- Nothing is added to Billing that only one consumer's application needs.
+- Admission boundary: Billing decides how many lines have been purchased; the consumer's runtime decides whether a
+  call is admitted. The engine charges burst seconds.
+- Concept admission test: a concept belongs in Billing if any platform selling AI calls on this engine would need it
+  and the engine or the invoice acts on it.
+
+Existing code is evidence of what exists, not of where a responsibility belongs.
+
 ## Engine requirements
 
 - DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.

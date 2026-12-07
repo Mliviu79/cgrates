@@ -193,9 +193,13 @@ type Account struct {
 	Parent *AccountRef `json:"parent,omitempty"`
 	// BillingMethod is MethodMinute or MethodUsage; empty means minute. The holder applies it to the account's lines.
 	BillingMethod string `json:"billing_method,omitempty"`
-	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
-	// sets no limit. The holder hands it to the runtime with the entitlement.
+	// Concurrency is how many calls the account may run at once on its own; nil when billing sets it no limit of its
+	// own. The holder hands it to the runtime with the entitlement.
 	Concurrency *int `json:"concurrency,omitempty"`
+	// Pool is the lines the account shares with the other accounts naming the same pool: the subscription covering
+	// them (its plan's lines plus extra lines). A call needs room in the pool and, when Concurrency is set, in the
+	// account's own limit. Nil when billing sets no pool.
+	Pool *Pool `json:"pool,omitempty"`
 	// CardVersion is the price card the account's calls are priced at from now on; a call keeps the card it was
 	// stamped with.
 	CardVersion string `json:"card_version,omitempty"`
@@ -553,7 +557,22 @@ func (m *Account) check() error {
 	if m.Concurrency != nil && *m.Concurrency < 0 {
 		return fmt.Errorf("concurrency %d is negative", *m.Concurrency)
 	}
+	if m.Pool != nil {
+		if !idPattern.MatchString(m.Pool.ID) {
+			return fmt.Errorf("pool id %q is not an id", m.Pool.ID)
+		}
+		if m.Pool.Concurrency < 0 {
+			return fmt.Errorf("pool concurrency %d is negative", m.Pool.Concurrency)
+		}
+	}
 	return nil
+}
+
+// Pool is lines several accounts of a tenant share: a call of any of them needs room in the pool. Usage, credit and
+// budgets stay each account's own.
+type Pool struct {
+	ID          string `json:"id"`
+	Concurrency int    `json:"concurrency"`
 }
 
 // Grant subjects: request/reply, answered by the active holder only.
@@ -730,8 +749,10 @@ type Entitlement struct {
 	Account     string `json:"account"`
 	Status      string `json:"status"`
 	CreditState string `json:"credit_state"`
-	// Concurrency is how many calls the account may run at once; nil when billing sets no limit.
+	// Concurrency is how many calls the account may run at once on its own; nil when billing sets it no limit.
 	Concurrency *int `json:"concurrency,omitempty"`
+	// Pool is the lines the account shares with every account naming the same pool id; nil when billing sets none.
+	Pool *Pool `json:"pool,omitempty"`
 	// Resources holds the credit state of each resource with a budget: the worse of the account's state and its
 	// budgets'. A resource not listed follows CreditState; a call is held to the worst of its resources' states.
 	Resources []ResourceState `json:"resources,omitempty"`

@@ -67,6 +67,7 @@ type Settings struct {
 	CardVersion   string            `json:"card_version,omitempty"`
 	BillingMethod string            `json:"billing_method,omitempty"`
 	Concurrency   *int              `json:"concurrency,omitempty"`
+	Pool          *contract.Pool    `json:"pool,omitempty"`
 	Budgets       []contract.Budget `json:"budgets,omitempty"`
 	TimeZone      string            `json:"time_zone,omitempty"`
 	Anchor        *time.Time        `json:"anchor,omitempty"`
@@ -211,7 +212,7 @@ func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64,
 func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	s := Settings{Status: m.Status, CardVersion: m.CardVersion, BillingMethod: m.BillingMethod, Concurrency: m.Concurrency,
-		Budgets: m.Budgets, TimeZone: m.TimeZone, Anchor: m.Anchor, Options: m.Options}
+		Pool: m.Pool, Budgets: m.Budgets, TimeZone: m.TimeZone, Anchor: m.Anchor, Options: m.Options}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
@@ -581,8 +582,9 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		resources = append(resources, contract.ResourceState{Resource: contract.ResourceOf(id), State: camps[id]})
 	}
 	if err := c.Out.Entitle(ctx, contract.Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Resources: resources,
-		Options: a.settings.Options, UpdatedAt: now}); err != nil {
+		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Pool: a.settings.Pool,
+		Resources: resources,
+		Options:   a.settings.Options, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	a.state, a.res, a.published = state, camps, true

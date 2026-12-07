@@ -1,0 +1,1 @@
+{"v":1,"tenant":"platform","account":"acc-beta","currency":"EUR","status":"active","budgets":[],"concurrency":2,"pool":{"id":"sub-acme","concurrency":10},"time_zone":"Europe/Bucharest","anchor":"2026-12-01T09:30:00Z"}

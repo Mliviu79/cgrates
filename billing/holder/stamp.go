@@ -95,27 +95,52 @@ func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, ac
 	return st.Cards.Stamp(ctx, callID, s)
 }
 
-// pastLines reports whether the account already has as many other calls under way as its concurrency allows, so the
-// call is one the runtime took past the plan's lines. An account billing sets no concurrency for has no burst.
+// pastLines reports whether the call is one the runtime took past the lines billing sold: the account already has as
+// many other calls under way as its own concurrency allows, or its pool (the lines it shares with the other accounts
+// of the same pool) is full. An account billing sets neither for has no burst.
 func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID string) (bool, error) {
 	s, err := st.Settings.Settings(ctx, ref)
 	if err != nil {
 		return false, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
-	if s == nil || s.Concurrency == nil {
+	if s == nil || (s.Concurrency == nil && s.Pool == nil) {
 		return false, nil
 	}
 	calls, err := st.Settings.Calls(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the calls under way: %w", err)
 	}
-	others := 0
+	own, pooled := 0, 0
+	pools := map[contract.AccountRef]string{}
 	for _, c := range calls {
-		if c.Account == ref && c.CallID != callID && c.EndedAt.IsZero() {
-			others++
+		if c.CallID == callID || !c.EndedAt.IsZero() {
+			continue
+		}
+		if c.Account == ref {
+			own++
+		}
+		if s.Pool == nil || c.Account.Tenant != ref.Tenant {
+			continue
+		}
+		pool, seen := pools[c.Account]
+		if !seen {
+			other, err := st.Settings.Settings(ctx, c.Account)
+			if err != nil {
+				return false, fmt.Errorf("read settings of %s/%s: %w", c.Account.Tenant, c.Account.Account, err)
+			}
+			if other != nil && other.Pool != nil {
+				pool = other.Pool.ID
+			}
+			pools[c.Account] = pool
+		}
+		if pool == s.Pool.ID {
+			pooled++
 		}
 	}
-	return others >= *s.Concurrency, nil
+	if s.Concurrency != nil && own >= *s.Concurrency {
+		return true, nil
+	}
+	return s.Pool != nil && pooled >= s.Pool.Concurrency, nil
 }
 
 // cardOf is the card the account is on; an account without one cannot be priced.

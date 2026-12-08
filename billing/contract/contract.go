@@ -737,8 +737,11 @@ type Charge struct {
 // Debit is what one charge took from one credit: Credit names it, or TopUps is set for the top-ups, which share one
 // balance.
 type Debit struct {
-	Credit string  `json:"credit,omitempty"`
-	TopUps bool    `json:"topups,omitempty"`
+	Credit string `json:"credit,omitempty"`
+	TopUps bool   `json:"topups,omitempty"`
+	// Owed is set on what a charge took past every credit (the engine's own balance, below zero): usage that
+	// happened beyond a limit is always charged, and is owed.
+	Owed   bool    `json:"owed,omitempty"`
 	Amount Decimal `json:"amount"`
 }
 

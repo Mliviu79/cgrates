@@ -632,3 +632,22 @@ func (e *noAccountEngine) Call(ctx context.Context, method string, args, reply a
 	}
 	return e.fakeEngine.Call(ctx, method, args, reply)
 }
+
+// What a charge took past every credit lands on the engine's own balance below zero: it is owed, not refused, so a
+// line the engine already debited is never lost (usage beyond a limit is always charged).
+func TestDebitsPastEveryCreditAreOwed(t *testing.T) {
+	ec := &engine.EventCost{AccountSummary: &engine.AccountSummary{BalanceSummaries: engine.BalanceSummaries{
+		{ID: creditPrefix + "plan-1", Type: utils.MetaMonetary, Initial: 0.02, Value: 0, Weight: 20},
+		{ID: mainBalance, Type: utils.MetaMonetary, Initial: 0.01, Value: 0, Weight: 10},
+		{ID: utils.MetaDefault, Type: utils.MetaMonetary, Initial: 0, Value: -0.05},
+	}}}
+	got, err := debitsOf(ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []contract.Debit{{Credit: "plan-1", Amount: "0.020000000"}, {TopUps: true, Amount: "0.010000000"},
+		{Owed: true, Amount: "0.050000000"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("debits %+v, want %+v", got, want)
+	}
+}

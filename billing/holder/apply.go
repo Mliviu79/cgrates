@@ -436,8 +436,8 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, s
 		if billed {
 			d, err := debitsOf(ev.Event[utils.CostDetails])
 			if err != nil {
-				// a balance that is no credit (the engine's *default, made when an account had none) cannot be
-				// told: asking again reads the same, so the line is refused and kept for an operator
+				// the cost details cannot be read: asking again reads the same, so the line is refused and kept
+				// for an operator
 				return contract.Charge{}, fmt.Errorf("%w: %s: debits: %v", errRefused, key, err)
 			}
 			debits = append(debits, d...)
@@ -487,7 +487,8 @@ func debitsOf(details any) ([]contract.Debit, error) {
 		case strings.HasPrefix(b.ID, creditPrefix):
 			d.Credit = strings.TrimPrefix(b.ID, creditPrefix)
 		default:
-			return nil, fmt.Errorf("balance %s is not a credit", b.ID)
+			// past every credit the engine debits a balance of its own (*default) below zero: owed
+			d.Owed = true
 		}
 		out = append(out, d)
 	}

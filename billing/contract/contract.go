@@ -23,6 +23,7 @@ const (
 	SubjectUsage        = "billing.in.usage"
 	SubjectCredit       = "billing.in.credit"
 	SubjectAccount      = "billing.in.account"
+	SubjectWithdrawal   = "billing.in.withdrawal"
 )
 
 var (
@@ -179,6 +180,19 @@ const (
 	SourceRefund      = "refund"
 	SourceFree        = "free"
 )
+
+// Withdrawal takes up to Amount back from an account's credit once per WithdrawalID: a payment disputed or refunded
+// after its credit was given. With CreditID it takes from that credit, without it from the account's top-ups. It never
+// takes a credit below zero: what was already spent stays spent.
+type Withdrawal struct {
+	V            int     `json:"v"`
+	WithdrawalID string  `json:"withdrawal_id"`
+	Tenant       string  `json:"tenant"`
+	Account      string  `json:"account"`
+	CreditID     string  `json:"credit_id,omitempty"`
+	Amount       Decimal `json:"amount"`
+	Currency     string  `json:"currency"`
+}
 
 // Account is the current state of a billing account.
 type Account struct {
@@ -382,6 +396,8 @@ func Decode(subject string, data []byte) (any, error) {
 		msg = new(Credit)
 	case SubjectAccount:
 		msg = new(Account)
+	case SubjectWithdrawal:
+		msg = new(Withdrawal)
 	default:
 		return nil, fmt.Errorf("%w: unknown subject %q", ErrInvalid, subject)
 	}
@@ -473,6 +489,20 @@ func (m *Credit) check() error {
 	case SourcePlan, SourcePromotional, SourceStaff, SourceGoodwill, SourceRefund, SourceFree:
 	default:
 		return fmt.Errorf("source %q is not plan, topup, promotional, staff, goodwill, refund or free", m.Source)
+	}
+	return nil
+}
+
+func (m *Withdrawal) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
+	if err := missing(map[string]string{"withdrawal_id": m.WithdrawalID, "tenant": m.Tenant, "account": m.Account,
+		"currency": m.Currency}); err != nil {
+		return err
+	}
+	if !m.Amount.positive() {
+		return fmt.Errorf("amount %q is not a positive decimal", m.Amount)
 	}
 	return nil
 }

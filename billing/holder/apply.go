@@ -91,6 +91,8 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 		return applyUsage(ctx, eng, st, m)
 	case *contract.Credit:
 		return nil, applyCredit(ctx, eng, m)
+	case *contract.Withdrawal:
+		return nil, applyWithdrawal(ctx, eng, m)
 	case *contract.Account:
 		return nil, applyAccount(ctx, eng, st.Parents, m)
 	case *contract.CallAnswered:
@@ -510,6 +512,22 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit) error {
 	}
 	var reply string
 	return eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &reply)
+}
+
+// applyWithdrawal takes a withdrawal back once per id from the top-ups' main balance, or from one credit's own
+// balance; the engine never takes a balance below zero.
+func applyWithdrawal(ctx context.Context, eng Engine, m *contract.Withdrawal) error {
+	value, err := strconv.ParseFloat(string(m.Amount), 64)
+	if err != nil {
+		return fmt.Errorf("amount: %w", err)
+	}
+	attr := &v1.AttrWithdrawOnce{Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value,
+		Key: m.WithdrawalID}
+	if m.CreditID != "" {
+		attr.BalanceID = creditPrefix + m.CreditID
+	}
+	var taken float64
+	return eng.Call(ctx, utils.APIerSv1WithdrawOnce, attr, &taken)
 }
 
 // creditPrefix starts the id of a balance holding one credit other than a top-up.

@@ -23,6 +23,7 @@ func TestMoneyWrite(t *testing.T) {
 	tests := map[string]func(*testing.T, string){
 		"ChangedAccountIsDebitedAgain":  testMoneyChangedAccountIsDebitedAgain,
 		"TopUpAppliesOncePerKey":        testMoneyTopUpAppliesOncePerKey,
+		"WithdrawalTakesOnceToZero":     testMoneyWithdrawalTakesOnceToZero,
 		"RepeatedDebitChargesOnce":      testMoneyRepeatedDebitChargesOnce,
 		"StaleAccountIsRefused":         testMoneyStaleAccountIsRefused,
 		"AccountsAndRecordAreOneWrite":  testMoneyAccountsAndRecordAreOneWrite,
@@ -284,6 +285,30 @@ func testMoneyChangedAccountIsDebitedAgain(t *testing.T, backend string) {
 	}
 	if got := moneyBalance(t, dmMoney); got != 109 {
 		t.Errorf("balance: want 109 (10 + 100 top-up - 1 debit), got %v", got)
+	}
+}
+
+// A withdrawal sent again takes its money once, and never takes a balance below zero.
+func testMoneyWithdrawalTakesOnceToZero(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	for i := 0; i < 3; i++ {
+		taken, err := WithdrawOnce("cgrates.org", "1001", "money", 4, "dispute-1")
+		if err != nil {
+			t.Fatalf("withdrawal %d: %v", i, err)
+		}
+		if want := map[bool]float64{true: 4, false: 0}[i == 0]; taken != want {
+			t.Errorf("withdrawal %d took %v, want %v", i, taken, want)
+		}
+	}
+	if taken, err := WithdrawOnce("cgrates.org", "1001", "money", 50, "dispute-2"); err != nil || taken != 6 {
+		t.Fatalf("second withdrawal took %v (%v), want the 6 left", taken, err)
+	}
+	if got := moneyBalance(t, dmMoney); got != 0 {
+		t.Errorf("balance: want 0, got %v", got)
+	}
+	if taken, err := WithdrawOnce("cgrates.org", "2002", "money", 5, "dispute-3"); err != nil || taken != 0 {
+		t.Fatalf("an account never made gave %v (%v), want nothing", taken, err)
 	}
 }
 

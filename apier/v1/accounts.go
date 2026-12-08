@@ -453,6 +453,36 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 	return nil
 }
 
+// AttrWithdrawOnce names a withdrawal that is applied once per Key, however often it is sent.
+type AttrWithdrawOnce struct {
+	Tenant    string
+	Account   string
+	BalanceID string
+	Value     float64
+	Key       string
+}
+
+// WithdrawOnce takes up to Value back from the account's monetary balance BalanceID once per Key, never below zero,
+// and replies what it took; it needs a DataDB that stores money records.
+func (apierSv1 *APIerSv1) WithdrawOnce(ctx *context.Context, attr *AttrWithdrawOnce, reply *float64) error {
+	if missing := utils.MissingStructFields(attr, []string{utils.AccountField, "BalanceID", "Key"}); len(missing) != 0 {
+		return utils.NewErrMandatoryIeMissing(missing...)
+	}
+	if attr.Value <= 0 {
+		return utils.NewErrMandatoryIeMissing(utils.Value)
+	}
+	tnt := attr.Tenant
+	if tnt == utils.EmptyString {
+		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
+	}
+	taken, err := engine.WithdrawOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key)
+	if err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = taken
+	return nil
+}
+
 func (apierSv1 *APIerSv1) DebitBalance(ctx *context.Context, attr *AttrAddBalance, reply *string) error {
 	return apierSv1.modifyBalance(utils.MetaDebit, attr, reply)
 }

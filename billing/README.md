@@ -102,6 +102,11 @@ Top-ups go to the main balance. Every other credit is a monetary balance of its 
 stops being spent after `expires_at` (judged at each line's time; the engine drops an expired balance when it next
 writes the account). No credit goes below zero.
 
+A payment disputed or refunded after its credit was given comes back on `billing.in.withdrawal`,
+`{withdrawal_id, amount, credit_id?}`: the engine takes up to `amount` once per id from the main balance of
+top-ups, or from `credit_<credit_id>` when named (`APIerSv1.WithdrawOnce`), never below zero; what was already
+spent stays spent.
+
 Usage is debited in a fixed order, set by the balances' weights: the plan's credit first, then credit by soonest
 expiry, then credit without expiry, and the top-ups last. Equal weights go by balance id, so the order never
 depends on how the balances were stored. The engine never splits one increment across two credits: a remainder

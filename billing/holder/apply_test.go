@@ -166,6 +166,23 @@ func TestCreditIsAppliedOncePerID(t *testing.T) {
 	}
 }
 
+func TestWithdrawalTakesFromTopUpsOrItsCredit(t *testing.T) {
+	for fixture, want := range map[string]v1.AttrWithdrawOnce{
+		"withdrawal_topups.json": {Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 20, Key: "dp_1"},
+		"withdrawal_credit.json": {Tenant: "r-acme", Account: "acc-1", BalanceID: creditPrefix + "plan-sub-1.3", Value: 5,
+			Key: "cn-7"},
+	} {
+		eng := &fakeEngine{}
+		if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectWithdrawal, fixture)); err != nil {
+			t.Fatal(err)
+		}
+		got := eng.calls[0]
+		if got.method != utils.APIerSv1WithdrawOnce || *got.args.(*v1.AttrWithdrawOnce) != want {
+			t.Fatalf("%s: call = %s %+v, want %+v", fixture, got.method, got.args, want)
+		}
+	}
+}
+
 // mustSheet is the fake system of record's sheet of a model at a card.
 func mustSheet(t *testing.T, card, provider, model string) *contract.Sheet {
 	t.Helper()

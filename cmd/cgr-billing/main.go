@@ -19,6 +19,7 @@ import (
 	"github.com/cgrates/cgrates/billing/holder"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 	"github.com/redis/rueidis"
 )
 
@@ -33,6 +34,7 @@ type config struct {
 	entitleBucket                                 string
 	credit                                        holder.CreditConfig
 	tickEvery                                     time.Duration
+	backendClaimKey                               string
 }
 
 func main() {
@@ -61,6 +63,7 @@ func main() {
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", 2*time.Minute, "how long an ended call's estimated cost counts")
 	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")
 	flag.DurationVar(&c.tickEvery, "tick", time.Second, "how often running calls are checked against their credit")
+	flag.StringVar(&c.backendClaimKey, "backend-claim-key", "", "public NKey the platform's backend signs campaign claims with")
 	flag.Parse()
 	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")
 
@@ -76,6 +79,9 @@ func main() {
 func run(ctx context.Context, c config, log *slog.Logger) error {
 	if (c.natsCert == "") != (c.natsKey == "") {
 		return errors.New("-nats-cert and -nats-key go together")
+	}
+	if !nkeys.IsValidPublicUserKey(c.backendClaimKey) {
+		return errors.New("-backend-claim-key must be the backend's public NKey: without it no call's account can be checked")
 	}
 	var opts []nats.Option
 	if c.natsCreds != "" {
@@ -143,6 +149,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		TickEvery:   c.tickEvery,
 		Lease:       &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
 		Log:         log,
+		Claims:      holder.CampaignClaims{Key: c.backendClaimKey},
 		CallTimeout: c.callTimeout,
 		MaxBackoff:  c.maxBackoff,
 	}

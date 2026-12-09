@@ -82,6 +82,17 @@ and records which sheet the call uses (`<prefix>sheets:<call id>`, kept as long 
 models cost the same share one loaded sheet. A dimension a sheet does not price moves no money. No answer is retried;
 an answer naming an error (an unknown card) refuses the line. A sheet the engine lost is loaded again.
 
+## Whose account a call is charged to
+
+A call's answer, its usage lines and its grant requests name the tenant, account and organization the call is charged
+to, and carry `campaign_claim`: the claim the platform's backend signed for the call's campaign (a compact JWS,
+EdDSA, `typ` `npathi+jwt`, `kid` the backend's public NKey, given to the holder as `-backend-claim-key`). The holder
+charges only what that claim names: it must verify under the backend's key, be a `campaign` claim the backend made with
+`billing` in its `aud`, be valid at the answer's or the line's time (a grant's: now), and name the same tenant, account
+and organization, and the campaign the message names as a resource. A message whose claim fails is refused and moves
+no money (a grant request gets `invalid`). A message with no claim is still applied and logged, for one release, while
+senders start carrying it.
+
 ## Stamps: which card prices a call
 
 A call keeps the cards it started with. The first of its messages the holder sees (its answer, a grant request or a

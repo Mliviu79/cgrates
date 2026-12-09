@@ -91,6 +91,9 @@ type CallAnswered struct {
 	// Models are the models the call uses with the platform's key, whose per-minute rows the estimate adds.
 	Models     []string  `json:"models,omitempty"`
 	AnsweredAt time.Time `json:"answered_at"`
+	// CampaignClaim is the claim the platform's backend signed for the call's campaign, which names the tenant, the
+	// account and the organization the call is charged to; the holder charges only what it names.
+	CampaignClaim string `json:"campaign_claim,omitempty"`
 }
 
 // CallEnded ends a call; the key is CallID.
@@ -122,6 +125,9 @@ type Usage struct {
 	// stamp (Stamp).
 	CardVersion          string `json:"card_version,omitempty"`
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
+	// CampaignClaim is the claim the platform's backend signed for the call's campaign (CallAnswered.CampaignClaim), which names the tenant, the
+	// account and the organization the call is charged to; the holder charges only what it names.
+	CampaignClaim string `json:"campaign_claim,omitempty"`
 }
 
 // Billing methods: how an account pays for its calls, kept by billing (Account.BillingMethod), never by the line.
@@ -616,6 +622,9 @@ type GrantRequest struct {
 	// Models and empty cards or rates work as on CallAnswered: the holder stamps the call.
 	Models      []string `json:"models,omitempty"`
 	WantSeconds int      `json:"want_seconds"`
+	// CampaignClaim is the claim the platform's backend signed for the call's campaign (CallAnswered.CampaignClaim), which names the tenant, the
+	// account and the organization the call is charged to; the holder charges only what it names.
+	CampaignClaim string `json:"campaign_claim,omitempty"`
 }
 
 // GrantReply grants call time, or refuses it.

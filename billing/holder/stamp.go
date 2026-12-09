@@ -186,6 +186,9 @@ func stampUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) er
 
 // stampGrant fills what a grant request left empty from its call's stamp.
 func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequest) error {
+	if err := checkClaim(st, m.CampaignClaim, time.Now(), m.CallID, m.Tenant, m.Account, m.OrgID, m.Resources); err != nil {
+		return err
+	}
 	s, err := stampOf(ctx, eng, st, time.Now(), m.Tenant, m.Account, m.CallID, m.CardVersion, "", m.Rate, m.WholesaleRate, m.Models)
 	if err != nil {
 		return err

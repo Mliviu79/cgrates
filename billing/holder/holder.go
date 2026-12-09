@@ -39,6 +39,8 @@ type Holder struct {
 	TickEvery time.Duration
 	Lease     *Lease
 	Log       *slog.Logger
+	// Claims checks the campaign claim of each message that names a call's account.
+	Claims CampaignClaims
 	// CallTimeout bounds the engine calls of one message.
 	CallTimeout time.Duration
 	// MaxBackoff bounds the wait between attempts at a message that failed.
@@ -208,7 +210,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 // state is what applying a message reads and keeps beside the engine.
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
-		Log: h.Log}
+		Log: h.Log, Claims: h.Claims}
 }
 
 // credit tells the credit states what a message changed.

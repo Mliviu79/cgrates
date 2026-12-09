@@ -71,6 +71,23 @@ type state struct {
 	Sheets Sheets
 	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.
 	Log *slog.Logger
+	// Claims checks that the account a message names is the one its campaign's claim names.
+	Claims CampaignClaims
+}
+
+// checkClaim refuses a message whose campaign claim does not name the tenant, account, organization and campaign
+// the message names. A message without one is applied and logged: senders that do not carry it yet are accepted for
+// one release.
+func checkClaim(st state, claim string, at time.Time, callID, tenant, account, org string, resources []contract.Resource) error {
+	err := st.Claims.Check(claim, at, tenant, account, org, resources)
+	if errors.Is(err, errClaimMissing) {
+		if st.Log != nil {
+			st.Log.Warn("message names its account without a campaign claim", "call_id", callID, "tenant", tenant,
+				"account", account)
+		}
+		return nil
+	}
+	return err
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -85,6 +102,9 @@ type SettingsReader interface {
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
+		if err := checkClaim(st, m.CampaignClaim, m.OccurredAt, m.CallID, m.Tenant, m.Account, m.OrgID, m.Resources); err != nil {
+			return nil, err
+		}
 		if err := stampUsage(ctx, eng, st, m); err != nil {
 			return nil, err
 		}
@@ -96,6 +116,9 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 	case *contract.Account:
 		return nil, applyAccount(ctx, eng, st.Parents, m)
 	case *contract.CallAnswered:
+		if err := checkClaim(st, m.CampaignClaim, m.AnsweredAt, m.CallID, m.Tenant, m.Account, m.OrgID, m.Resources); err != nil {
+			return nil, err
+		}
 		// the answer drives the credit state, which the usage lines settle; its stamp prices them
 		return nil, stampAnswered(ctx, eng, st, m)
 	case *contract.CallEnded:

@@ -231,6 +231,37 @@ func TestParentOutOfCreditStopsItsChildren(t *testing.T) {
 	}
 }
 
+func TestChildEntitlementCarriesItsParentsLines(t *testing.T) {
+	f := newCreditFixture(t)
+	reseller := contract.AccountRef{Tenant: "platform", Account: "r"}
+	lines := func(n int, options string) {
+		t.Helper()
+		if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "r",
+			Currency: "EUR", Status: contract.AccountActive, Concurrency: &n, Options: json.RawMessage(options)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.account("platform", "r", 100, nil)
+	f.account("r-x", "cust", 100, &reseller)
+	if got := f.out.last["r-x.cust"].Parent; got != nil {
+		t.Fatalf("parent lines %+v, want none while the reseller sets no limit", got)
+	}
+
+	lines(20, `{"burst":{"enabled":true,"max_lines":5}}`)
+	got := f.out.last["r-x.cust"].Parent
+	if got == nil || got.AccountRef != reseller || got.Concurrency != 20 || string(got.Options) != `{"burst":{"enabled":true,"max_lines":5}}` {
+		t.Fatalf("parent lines %+v, want the reseller's 20 lines and its options", got)
+	}
+	if f.out.last["platform.r"].Parent != nil {
+		t.Fatal("the reseller's own entitlement names a parent")
+	}
+
+	lines(30, `{"burst":{"enabled":true,"max_lines":5}}`)
+	if got := f.out.last["r-x.cust"].Parent; got == nil || got.Concurrency != 30 {
+		t.Fatalf("parent lines %+v, want the reseller's new 30 lines", got)
+	}
+}
+
 func TestSuspendedAccountIsExhausted(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100

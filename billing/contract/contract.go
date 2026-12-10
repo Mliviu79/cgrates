@@ -778,8 +778,20 @@ type Entitlement struct {
 	// budgets'. A resource not listed follows CreditState; a call is held to the worst of its resources' states.
 	Resources []ResourceState `json:"resources,omitempty"`
 	// Options are the account's plan options, as its last account message carried them.
-	Options   json.RawMessage `json:"options,omitempty"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	Options json.RawMessage `json:"options,omitempty"`
+	// Parent is the lines of the account's parent (a reseller's wholesale account) when the parent sets a limit: each
+	// call takes a slot of the parent's lines too, so all of a reseller's customers together never run more calls
+	// than the lines it bought.
+	Parent    *ParentLines `json:"parent,omitempty"`
+	UpdatedAt time.Time    `json:"updated_at"`
+}
+
+// ParentLines is a parent account's lines as the runtime counts them: its concurrency, and the burst lines its plan
+// options allow.
+type ParentLines struct {
+	AccountRef
+	Concurrency int             `json:"concurrency"`
+	Options     json.RawMessage `json:"options,omitempty"`
 }
 
 // ResourceState is one budgeted resource's credit state.

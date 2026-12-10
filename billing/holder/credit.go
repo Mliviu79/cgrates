@@ -3,6 +3,7 @@
 package holder
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -115,7 +116,9 @@ type account struct {
 	resOwn map[string]string
 	res    map[string]string
 	parent *contract.AccountRef
-	calls  map[string]*Call
+	// lines is the parent's lines last pushed with the entitlement.
+	lines *contract.ParentLines
+	calls map[string]*Call
 	// stopping holds the running calls the account's state would stop while a grant still covers them, with the
 	// reason: each is stopped once its grant runs out (Tick), unless the state recovers first.
 	stopping  map[string]string
@@ -231,7 +234,9 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
 		return err
 	}
-	return c.refresh(ctx, ref, time.Now())
+	now := time.Now()
+	// a parent's lines go out with each child's entitlement, so its children are pushed again too
+	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
 }
 
 // OnMoney reads an account's balance again after the engine charged or credited it.
@@ -245,7 +250,9 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef) error {
 	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
 		return err
 	}
-	return c.refresh(ctx, ref, time.Now())
+	now := time.Now()
+	// a parent's lines go out with each child's entitlement, so its children are pushed again too
+	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
 }
 
 // OnAnswered starts counting a call's cost against its account.
@@ -564,6 +571,28 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 	return errors.Join(errs...)
 }
 
+// parentLines is the lines of the account's parent, nil without a parent or when the parent sets no limit.
+func (c *Credit) parentLines(ctx context.Context, a *account) (*contract.ParentLines, error) {
+	if a.parent == nil {
+		return nil, nil
+	}
+	p, err := c.account(ctx, *a.parent)
+	if err != nil {
+		return nil, err
+	}
+	if p.settings.Concurrency == nil {
+		return nil, nil
+	}
+	return &contract.ParentLines{AccountRef: *a.parent, Concurrency: *p.settings.Concurrency, Options: p.settings.Options}, nil
+}
+
+func sameLines(x, y *contract.ParentLines) bool {
+	if x == nil || y == nil {
+		return x == y
+	}
+	return x.AccountRef == y.AccountRef && x.Concurrency == y.Concurrency && bytes.Equal(x.Options, y.Options)
+}
+
 // push writes the account's entitlement when its state or a resource's changed, tells the owner, and sends the
 // running calls whose state got worse a command: stop when exhausted, grant-required when they turned low.
 func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, state string, avail float64,
@@ -572,7 +601,11 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	for id, own := range a.resOwn {
 		camps[id] = worse(own, state)
 	}
-	if a.published && state == a.state && maps.Equal(camps, a.res) {
+	lines, err := c.parentLines(ctx, a)
+	if err != nil {
+		return err
+	}
+	if a.published && state == a.state && maps.Equal(camps, a.res) && sameLines(lines, a.lines) {
 		return nil
 	}
 	prev, prevCamps := a.state, a.res
@@ -582,10 +615,10 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	}
 	if err := c.Out.Entitle(ctx, contract.Entitlement{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
 		Status: a.settings.Status, CreditState: state, Concurrency: a.settings.Concurrency, Resources: resources,
-		Options: a.settings.Options, UpdatedAt: now}); err != nil {
+		Options: a.settings.Options, Parent: lines, UpdatedAt: now}); err != nil {
 		return fmt.Errorf("push entitlement of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
-	a.state, a.res, a.published = state, camps, true
+	a.state, a.res, a.lines, a.published = state, camps, lines, true
 	var errs []error
 	if prev != state {
 		errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,

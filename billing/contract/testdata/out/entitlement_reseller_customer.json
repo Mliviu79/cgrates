@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"org-01","status":"active","credit_state":"healthy","concurrency":2,"parent":{"tenant":"platform","account":"acc-reseller-acme","concurrency":20,"options":{"burst":{"enabled":true,"max_lines":5}}},"updated_at":"2026-12-10T09:00:00Z"}

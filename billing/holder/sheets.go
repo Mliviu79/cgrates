@@ -63,7 +63,11 @@ func sheetID(tenant string, s *contract.Sheet) string {
 			if r.From != nil {
 				from = r.From.UTC().Format(time.RFC3339Nano)
 			}
-			parts = append(parts, r.Dimension, string(r.Unit), string(r.UnitPrice), from)
+			parts = append(parts, r.Dimension, string(r.Unit), string(r.UnitPrice), from, r.ChargeModel, r.Accumulate)
+			for _, t := range r.Tiers {
+				parts = append(parts, string(t.UpTo), string(t.UnitPrice))
+			}
+			parts = append(parts, ";")
 		}
 		parts = append(parts, "|")
 	}
@@ -74,11 +78,6 @@ func sheetID(tenant string, s *contract.Sheet) string {
 type priced struct {
 	id    string
 	sheet *contract.Sheet
-}
-
-// has tells whether the sheet prices dimension.
-func (p priced) has(dimension string) bool {
-	return slices.ContainsFunc(p.sheet.Prices, func(r contract.SheetRow) bool { return r.Dimension == dimension })
 }
 
 // sheetFor returns the call's sheet of a model at a card. The first time a call needs it, it is asked of the system
@@ -146,6 +145,8 @@ func loadSheet(ctx context.Context, eng Engine, tenant, id string, s *contract.S
 	return nil
 }
 
+// loadRow loads a unit row as its price per unit units, rated in steps of one counted unit, and a tiered row as its
+// amount plan: one money unit per amountScale usage, so the engine takes the amount the holder rates (tiers.go).
 func loadRow(ctx context.Context, eng Engine, tpID, tenant, id string, row contract.SheetRow) error {
 	unit, err := scaled(row.Unit)
 	if err != nil {
@@ -154,6 +155,10 @@ func loadRow(ctx context.Context, eng Engine, tpID, tenant, id string, row contr
 	price, err := strconv.ParseFloat(string(row.UnitPrice), 64)
 	if err != nil {
 		return fmt.Errorf("unit_price: %w", err)
+	}
+	step := strconv.Itoa(unitScale) // one counted unit
+	if row.Tiered() {
+		unit, price, step = amountScale, 1, "1"
 	}
 	rowID := idOf(tenant, id, row.Dimension)
 	planID := "RP_" + rowID
@@ -165,7 +170,7 @@ func loadRow(ctx context.Context, eng Engine, tpID, tenant, id string, row contr
 		{utils.APIerSv1SetTPRate, &utils.TPRateRALs{TPid: tpID, ID: "RT_" + rowID, RateSlots: []*utils.RateSlot{{
 			Rate:               price,
 			RateUnit:           strconv.FormatInt(int64(unit), 10),
-			RateIncrement:      strconv.Itoa(unitScale), // one counted unit
+			RateIncrement:      step,
 			GroupIntervalStart: "0",
 		}}}},
 		{utils.APIerSv1SetTPDestinationRate, &utils.TPDestinationRate{TPid: tpID, ID: "DR_" + rowID,

@@ -220,7 +220,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 // state is what applying a message reads and keeps beside the engine.
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
-		Log: h.Log}
+		Log: h.Log, Now: time.Now}
 }
 
 // credit tells the credit states what a message changed.

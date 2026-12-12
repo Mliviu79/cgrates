@@ -104,7 +104,8 @@ func TestDecodeRefusesMissingVersion(t *testing.T) {
 // output subjects test against.
 func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 	for path, msg := range map[string]any{"out/charge.json": new(Charge), "out/charge_rated.json": new(Charge),
-		"out/charge_debits.json": new(Charge), "out/entitlement.json": new(Entitlement),
+		"out/charge_debits.json": new(Charge), "out/charge_adjustment.json": new(Charge),
+		"out/entitlement.json":         new(Entitlement),
 		"out/entitlement_options.json": new(Entitlement), "out/entitlement_reseller_customer.json": new(Entitlement),
 		"out/notice_credit_state.json": new(Notice), "out/notice_budget_warning.json": new(Notice),
 		"out/fill.json": new(Fill)} {
@@ -136,9 +137,10 @@ func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 
 func TestSheetFixturesDecodeAndEncodeUnchanged(t *testing.T) {
 	for path, decode := range map[string]func([]byte) (any, error){
-		"sheet/request.json":      func(b []byte) (any, error) { return DecodeSheetRequest(b) },
-		"sheet/sheet.json":        func(b []byte) (any, error) { return DecodeSheet(b) },
-		"sheet/unknown_card.json": func(b []byte) (any, error) { return DecodeSheet(b) },
+		"sheet/request.json":             func(b []byte) (any, error) { return DecodeSheetRequest(b) },
+		"sheet/sheet.json":               func(b []byte) (any, error) { return DecodeSheet(b) },
+		"sheet/sheet_charge_models.json": func(b []byte) (any, error) { return DecodeSheet(b) },
+		"sheet/unknown_card.json":        func(b []byte) (any, error) { return DecodeSheet(b) },
 	} {
 		t.Run(path, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("testdata", path))
@@ -162,6 +164,42 @@ func TestSheetFixturesDecodeAndEncodeUnchanged(t *testing.T) {
 			}
 			if !reflect.DeepEqual(want, got) {
 				t.Fatalf("encoded again as\n%s\nwant\n%s", again, data)
+			}
+		})
+	}
+}
+
+// A tiered row names what its usage is counted over and its tiers, rising, the last open; a unit or cost row has
+// neither.
+func TestASheetRowsChargeModelIsChecked(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "sheet", "sheet_charge_models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(s *Sheet){
+		"no accumulate":        func(s *Sheet) { s.Prices[0].Accumulate = "" },
+		"unknown model":        func(s *Sheet) { s.Prices[0].ChargeModel = "tiered" },
+		"package with tiers":   func(s *Sheet) { s.Prices[0].Tiers = s.Prices[1].Tiers },
+		"no tiers":             func(s *Sheet) { s.Prices[1].Tiers = nil },
+		"falling tiers":        func(s *Sheet) { s.Prices[1].Tiers[1].UpTo = "1000" },
+		"last tier bounded":    func(s *Sheet) { s.Prices[2].Tiers[1].UpTo = "9000000" },
+		"middle tier open":     func(s *Sheet) { s.Prices[1].Tiers[0].UpTo = "" },
+		"unit price not first": func(s *Sheet) { s.Prices[2].UnitPrice = "1" },
+		"unit row accumulates": func(s *Sheet) { s.Prices[0].ChargeModel, s.Prices[0].Accumulate = "unit", "call" },
+		"tiered cost":          func(s *Sheet) { s.Costs[0] = s.Prices[1] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var s Sheet
+			if err := json.Unmarshal(data, &s); err != nil {
+				t.Fatal(err)
+			}
+			change(&s)
+			b, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeSheet(b); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("DecodeSheet = %v, want ErrInvalid", err)
 			}
 		})
 	}

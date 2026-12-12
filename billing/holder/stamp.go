@@ -46,6 +46,7 @@ type Cards interface {
 	PutSheet(ctx context.Context, id string, s *contract.Sheet) error
 	// Sheet returns a kept sheet, nil when none.
 	Sheet(ctx context.Context, id string) (*contract.Sheet, error)
+	Accruals
 }
 
 // platformModel is the model of a card's row for the platform's own per-minute price, the call's base.

@@ -71,6 +71,8 @@ type state struct {
 	Sheets Sheets
 	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.
 	Log *slog.Logger
+	// Now is when a line is applied: a tiered row counts it in the billing cycle holding it.
+	Now func() time.Time
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -337,45 +339,76 @@ type pricing struct {
 	at     time.Time
 }
 
+// now is when the line is applied.
+func (pr pricing) now() time.Time {
+	if pr.st.Now == nil {
+		return time.Now()
+	}
+	return pr.st.Now()
+}
+
 // sheet is the call's sheet of the line's model at the payer's card.
 func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced, error) {
 	return sheetFor(ctx, pr.eng, pr.st, pr.callID, pr.at, p.tenant, p.card, m.Provider, m.Model)
 }
 
 // charge prices a line for a payer at the call's sheet of the line's model and, when bill is set and the line is paid
-// with our key, takes the price from the account; otherwise the line is only rated. A dimension the sheet has no
-// price for is errNoPrice. A sheet the engine lost is loaded again.
+// with our key, takes the price from the account; otherwise the line is only rated. A unit row rates the line's count;
+// a tiered row rates the amount its accumulation says the line adds (tiers.go). A dimension the sheet has no price
+// for is errNoPrice. A sheet the engine lost is loaded again.
 func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
 	bill bool) (contract.Charge, error) {
 	sheet, err := pr.sheet(ctx, p, m)
 	if err != nil {
 		return contract.Charge{}, err
 	}
-	if !sheet.has(m.Dimension) {
+	row, ok := sheet.rowOf(m.Dimension)
+	if !ok {
 		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
 			m.Dimension, m.Provider, m.Model)
 	}
-	c, err := rate(ctx, pr.eng, m, p.tenant, p.account, sheet.id, key, bill)
-	if errors.Is(err, errNoPrice) {
-		if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
+	billed := bill && m.KeyOwner == contract.KeyOwnerPlatform
+	var usage time.Duration
+	adjustment := new(big.Rat)
+	if row.Tiered() {
+		var amount *big.Rat
+		if amount, adjustment, err = accrue(ctx, pr, p, m, row, key, billed); err != nil {
 			return contract.Charge{}, err
 		}
-		c, err = rate(ctx, pr.eng, m, p.tenant, p.account, sheet.id, key, bill)
+		usage, err = amountUsage(amount)
+	} else {
+		usage, err = scaled(m.Count)
 	}
 	if err != nil {
-		return contract.Charge{}, err
+		return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+	}
+	var c contract.Charge
+	if usage == 0 && row.Tiered() {
+		// the line starts no block or tier price: nothing to rate or take
+		c = chargeOf(m, tenantAccount{p.tenant, p.account}, key, billed, 0, nil)
+	} else {
+		c, err = rate(ctx, pr.eng, m, usage, p.tenant, p.account, sheet.id, key, bill)
+		if errors.Is(err, errNoPrice) {
+			if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
+				return contract.Charge{}, err
+			}
+			c, err = rate(ctx, pr.eng, m, usage, p.tenant, p.account, sheet.id, key, bill)
+		}
+		if err != nil {
+			return contract.Charge{}, err
+		}
 	}
 	c.CardVersion = p.card
+	if adjustment.Sign() != 0 {
+		c.Adjustment = contract.Decimal(adjustment.FloatString(MinRoundingDecimals))
+	}
 	return c, nil
 }
 
 // rate prices a line at a sheet in the engine, debiting the account when billed.
-func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, sheetID, key string,
-	bill bool) (contract.Charge, error) {
-	usage, err := scaled(m.Count)
-	if err != nil {
-		return contract.Charge{}, fmt.Errorf("count: %w", err)
-	}
+// usage is what the engine rates: the line's count at a unit row, its amount at a tiered row's amount plan.
+func rate(ctx context.Context, eng Engine, m *contract.Usage, usage time.Duration, tenant, account, sheetID,
+	key string, bill bool) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerPlatform
 	reqType := utils.MetaRated
 	if billed {
@@ -442,11 +475,20 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, tenant, account, s
 			debits = append(debits, d...)
 		}
 	}
-	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: tenant,
-		Account: account, Resources: m.Resources, OccurredAt: m.OccurredAt, Role: m.Role,
+	return chargeOf(m, tenantAccount{tenant, account}, key, billed, total, debits), nil
+}
+
+// tenantAccount is the account a charge is made to.
+type tenantAccount struct{ tenant, account string }
+
+// chargeOf is the charge of a line to an account: what it cost and, when billed, the debits that took it.
+func chargeOf(m *contract.Usage, to tenantAccount, key string, billed bool, cost float64,
+	debits []contract.Debit) contract.Charge {
+	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: to.tenant,
+		Account: to.account, Resources: m.Resources, OccurredAt: m.OccurredAt, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
 		Billed: billed, Debits: debits,
-		Cost: contract.Decimal(strconv.FormatFloat(total, 'f', MinRoundingDecimals, 64))}, nil
+		Cost: contract.Decimal(strconv.FormatFloat(cost, 'f', MinRoundingDecimals, 64))}
 }
 
 // debitsOf reads what a debit took from each monetary balance from the event's cost details: each balance's value

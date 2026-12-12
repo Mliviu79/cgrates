@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strings"
 	"time"
@@ -359,11 +360,108 @@ type Sheet struct {
 }
 
 // SheetRow prices Unit units of a dimension at UnitPrice. A cost row says from when that cost applies (From).
+//
+// A price row's ChargeModel says how its usage is priced; empty is ChargeUnit. A package, graduated or volume row
+// counts its usage over Accumulate (no default): each call, the account's billing cycle, or the account across
+// cycles.
+//   - ChargeUnit: every Unit units at UnitPrice.
+//   - ChargePackage: each started block of Unit units at UnitPrice.
+//   - ChargeGraduated: each range of Tiers at its own price per Unit units.
+//   - ChargeVolume: all units at the price per Unit units of the tier the count reached.
+//
+// A tiered row's UnitPrice is its first tier's. Cost rows are unit rows.
 type SheetRow struct {
-	Dimension string     `json:"dimension"`
-	Unit      Decimal    `json:"unit"`
-	UnitPrice Decimal    `json:"unit_price"`
-	From      *time.Time `json:"from,omitempty"`
+	Dimension   string     `json:"dimension"`
+	Unit        Decimal    `json:"unit"`
+	UnitPrice   Decimal    `json:"unit_price"`
+	From        *time.Time `json:"from,omitempty"`
+	ChargeModel string     `json:"charge_model,omitempty"`
+	Accumulate  string     `json:"accumulate,omitempty"`
+	Tiers       []Tier     `json:"tiers,omitempty"`
+}
+
+// Tier is a range of a tiered row's count, from the previous tier's UpTo (0 for the first) up to UpTo, excluded;
+// the last tier has no UpTo. Its UnitPrice is per the row's Unit units.
+type Tier struct {
+	UpTo      Decimal `json:"up_to,omitempty"`
+	UnitPrice Decimal `json:"unit_price"`
+}
+
+// Charge models and what their usage is counted over.
+const (
+	ChargeUnit      = "unit"
+	ChargePackage   = "package"
+	ChargeGraduated = "graduated"
+	ChargeVolume    = "volume"
+
+	AccumulateCall    = "call"
+	AccumulateCycle   = "cycle"
+	AccumulateAccount = "account"
+)
+
+// Tiered reports whether the row's price depends on more than the line: package, graduated or volume.
+func (r SheetRow) Tiered() bool { return r.ChargeModel != "" && r.ChargeModel != ChargeUnit }
+
+// checkModel refuses a row whose charge model, accumulation or tiers do not go together; cost is a cost row.
+func (r SheetRow) checkModel(cost bool) error {
+	switch r.ChargeModel {
+	case "", ChargeUnit:
+		if r.Accumulate != "" || len(r.Tiers) > 0 {
+			return errors.New("a unit row has no accumulate or tiers")
+		}
+		return nil
+	case ChargePackage, ChargeGraduated, ChargeVolume:
+	default:
+		return fmt.Errorf("charge_model %q is not unit, package, graduated or volume", r.ChargeModel)
+	}
+	if cost {
+		return errors.New("a cost row is a unit row")
+	}
+	switch r.Accumulate {
+	case AccumulateCall, AccumulateCycle, AccumulateAccount:
+	default:
+		return fmt.Errorf("accumulate %q is not call, cycle or account", r.Accumulate)
+	}
+	if r.ChargeModel == ChargePackage {
+		if len(r.Tiers) > 0 {
+			return errors.New("a package row has no tiers")
+		}
+		return nil
+	}
+	if len(r.Tiers) == 0 {
+		return errors.New("a tiered row has tiers")
+	}
+	prev := new(big.Rat)
+	for i, t := range r.Tiers {
+		if !t.UnitPrice.valid() || t.UnitPrice[0] == '-' {
+			return fmt.Errorf("tiers[%d].unit_price %q is not a decimal of zero or more", i, t.UnitPrice)
+		}
+		last := i == len(r.Tiers)-1
+		switch {
+		case last && t.UpTo != "":
+			return fmt.Errorf("tiers[%d]: the last tier has no up_to", i)
+		case last:
+		case !t.UpTo.positive():
+			return fmt.Errorf("tiers[%d].up_to %q is not a positive decimal", i, t.UpTo)
+		default:
+			upTo, _ := new(big.Rat).SetString(string(t.UpTo))
+			if upTo.Cmp(prev) <= 0 {
+				return fmt.Errorf("tiers[%d].up_to %s is not above the tier before", i, t.UpTo)
+			}
+			prev = upTo
+		}
+	}
+	if !sameDecimal(r.UnitPrice, r.Tiers[0].UnitPrice) {
+		return fmt.Errorf("unit_price %s is not the first tier's %s", r.UnitPrice, r.Tiers[0].UnitPrice)
+	}
+	return nil
+}
+
+// sameDecimal reports whether two valid decimals are the same number.
+func sameDecimal(a, b Decimal) bool {
+	x, ok1 := new(big.Rat).SetString(string(a))
+	y, ok2 := new(big.Rat).SetString(string(b))
+	return ok1 && ok2 && x.Cmp(y) == 0
 }
 
 // DecodeSheetRequest reads a sheet request; errors wrap ErrUnknownVersion or ErrInvalid like Decode.
@@ -406,6 +504,9 @@ func DecodeSheet(data []byte) (*Sheet, error) {
 			case !r.UnitPrice.valid() || r.UnitPrice[0] == '-':
 				return nil, fmt.Errorf("%w: %s[%d].unit_price %q is not a decimal of zero or more", ErrInvalid, name, i,
 					r.UnitPrice)
+			}
+			if err := r.checkModel(name == "costs"); err != nil {
+				return nil, fmt.Errorf("%w: %s[%d]: %v", ErrInvalid, name, i, err)
 			}
 			seen[r.Dimension] = true
 		}
@@ -766,6 +867,10 @@ type Charge struct {
 	ProviderCost Decimal    `json:"provider_cost,omitempty"`
 	// Debits say which credits a billed charge was taken from, in the order spent.
 	Debits []Debit `json:"debits,omitempty"`
+	// Adjustment is what the line's volume tier change makes of the row's earlier lines in the same accumulation:
+	// positive is owed back to the account, negative is owed by it. Earlier lines are never charged again: the
+	// system of record posts it as a credit or a withdrawal. It moves money only when Billed.
+	Adjustment Decimal `json:"adjustment,omitempty"`
 }
 
 // Debit is what one charge took from one credit: Credit names it, or TopUps is set for the account's balance, which

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"testing"
 	"time"
 
@@ -16,10 +17,37 @@ type fakeCards struct {
 	stamps     map[string]Stamp
 	callSheets map[string]string
 	sheets     map[string]*contract.Sheet
+	accrued    map[string]Accrued
+	accruals   map[string]Accrual
+	kept       map[string]time.Duration
 }
 
 func newFakeCards() *fakeCards {
-	return &fakeCards{stamps: map[string]Stamp{}, callSheets: map[string]string{}, sheets: map[string]*contract.Sheet{}}
+	return &fakeCards{stamps: map[string]Stamp{}, callSheets: map[string]string{}, sheets: map[string]*contract.Sheet{},
+		accrued: map[string]Accrued{}, accruals: map[string]Accrual{}, kept: map[string]time.Duration{}}
+}
+
+func (f *fakeCards) Accrual(_ context.Context, chargeKey string) (*Accrual, error) {
+	if a, ok := f.accruals[chargeKey]; ok {
+		return &a, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeCards) Accrued(_ context.Context, key string) (Accrued, error) {
+	if a, ok := f.accrued[key]; ok {
+		return Accrued{Count: new(big.Rat).Set(a.Count), Amount: new(big.Rat).Set(a.Amount)}, nil
+	}
+	return Accrued{Count: new(big.Rat), Amount: new(big.Rat)}, nil
+}
+
+func (f *fakeCards) Accrue(_ context.Context, key, chargeKey string, total Accrued, a Accrual,
+	keep time.Duration) error {
+	if _, ok := f.accruals[chargeKey]; ok {
+		return nil
+	}
+	f.accruals[chargeKey], f.accrued[key], f.kept[key] = a, total, keep
+	return nil
 }
 
 func (f *fakeCards) Stamp(_ context.Context, callID string, s Stamp) (Stamp, error) {

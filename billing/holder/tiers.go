@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"strconv"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/redis/rueidis"
+)
+
+// A tiered row (package, graduated or volume) prices a line by what its accumulation counted before it. The holder
+// keeps, per payer, accumulation and row, the count and the amount charged so far, and charges each line the amount
+// it adds: the engine debits that amount at the row's amount plan (one money unit per amountScale usage).
+//
+//   - package: each started block of the row's unit, so a line pays the blocks it starts.
+//   - graduated: each range of the count at its tier's price, so a line pays the ranges it fills.
+//   - volume: a line pays its units at the tier the count reached. When that moves the tier, the earlier lines of the
+//     accumulation are owed the difference to the new tier's price: the charge's Adjustment, which the system of
+//     record posts. Earlier lines are never charged again.
+//
+// What a charge accrued is kept by its key, so a replay charges the same amount whatever was counted since.
+
+// amountScale is the engine usage of one money unit at a tiered row's amount plan: amounts keep nine decimals
+// (MinRoundingDecimals).
+const amountScale = 1_000_000_000
+
+// accrualSeenFor is how long what a charge accrued is kept for its replays; replays reach back seconds, never days.
+const accrualSeenFor = 7 * 24 * time.Hour
+
+// accrualKeepAfterCycle keeps a cycle's accumulation past the cycle's end for the lines that come late.
+const accrualKeepAfterCycle = 30 * 24 * time.Hour
+
+// Accrual is what one charge accrued at a tiered row: the amount it was charged and the adjustment it made.
+type Accrual struct {
+	Amount     string `json:"amount"`
+	Adjustment string `json:"adjustment,omitempty"`
+}
+
+// Accrued is what an accumulation of a tiered row counted and was charged so far.
+type Accrued struct {
+	Count, Amount *big.Rat
+}
+
+// Accruals keeps the accumulations of tiered rows.
+type Accruals interface {
+	// Accrual returns what a charge accrued, nil when it has not yet.
+	Accrual(ctx context.Context, chargeKey string) (*Accrual, error)
+	// Accrued returns what an accumulation counted and was charged so far; zero when nothing yet.
+	Accrued(ctx context.Context, key string) (Accrued, error)
+	// Accrue sets an accumulation to total and keeps what the charge accrued, once per charge; keep 0 keeps the
+	// accumulation for good.
+	Accrue(ctx context.Context, key, chargeKey string, total Accrued, a Accrual, keep time.Duration) error
+}
+
+// rowOf returns the sheet's price row of a dimension.
+func (p priced) rowOf(dimension string) (contract.SheetRow, bool) {
+	for _, r := range p.sheet.Prices {
+		if r.Dimension == dimension {
+			return r, true
+		}
+	}
+	return contract.SheetRow{}, false
+}
+
+// accrualKey names the accumulation a line of a tiered row counts in, and how long it is kept: per payer, row
+// (provider, model, dimension) and whether its lines take money, over the row's scope. A call's accumulation lasts
+// as long as its lines; a cycle's, until a while after the payer's cycle at now ends; an account's, for good.
+func accrualKey(ctx context.Context, pr pricing, p payer, m *contract.Usage, row contract.SheetRow, billed bool,
+	now time.Time) (string, time.Duration, error) {
+	base := p.tenant + "/" + p.account + "/" + m.Provider + "/" + m.Model + "/" + m.Dimension + "/" +
+		strconv.FormatBool(billed) + "/"
+	switch row.Accumulate {
+	case contract.AccumulateCall:
+		return base + "call/" + m.CallID, callLinesTTL, nil
+	case contract.AccumulateCycle:
+		s, err := pr.st.Settings.Settings(ctx, contract.AccountRef{Tenant: p.tenant, Account: p.account})
+		if err != nil {
+			return "", 0, fmt.Errorf("read settings of %s/%s: %w", p.tenant, p.account, err)
+		}
+		if s == nil {
+			s = &Settings{}
+		}
+		start, end, err := budgetWindow(contract.PeriodCycle, s.TimeZone, s.Anchor, s.Cycle, now)
+		if err != nil {
+			return "", 0, fmt.Errorf("cycle of %s/%s: %w", p.tenant, p.account, err)
+		}
+		return base + "cycle/" + strconv.FormatInt(start.Unix(), 10), end.Sub(now) + accrualKeepAfterCycle, nil
+	case contract.AccumulateAccount:
+		return base + "account", 0, nil
+	}
+	return "", 0, fmt.Errorf("%w: row %s accumulates over %q", errRefused, row.Dimension, row.Accumulate)
+}
+
+// accrue returns what a line of a tiered row is charged and the adjustment it makes, counting it in its
+// accumulation; a replay returns what the charge accrued the first time.
+func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row contract.SheetRow, key string,
+	billed bool) (*big.Rat, *big.Rat, error) {
+	done, err := pr.st.Cards.Accrual(ctx, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read what %s accrued: %w", key, err)
+	}
+	if done != nil {
+		return parseAccrual(*done)
+	}
+	if _, err := scaled(m.Count); err != nil {
+		return nil, nil, fmt.Errorf("count: %w", err)
+	}
+	count, _ := new(big.Rat).SetString(string(m.Count))
+	acc, keep, err := accrualKey(ctx, pr, p, m, row, billed, pr.now())
+	if err != nil {
+		return nil, nil, err
+	}
+	before, err := pr.st.Cards.Accrued(ctx, acc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
+	}
+	amount, adjustment, err := tieredCharge(row, before, count)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+	}
+	after := Accrued{Count: new(big.Rat).Add(before.Count, count), Amount: new(big.Rat).Add(before.Amount, amount)}
+	after.Amount.Sub(after.Amount, adjustment)
+	a := Accrual{Amount: amount.FloatString(MinRoundingDecimals)}
+	if adjustment.Sign() != 0 {
+		a.Adjustment = adjustment.FloatString(MinRoundingDecimals)
+	}
+	if err := pr.st.Cards.Accrue(ctx, acc, key, after, a, keep); err != nil {
+		return nil, nil, fmt.Errorf("count %s in %s: %w", key, acc, err)
+	}
+	return amount, adjustment, nil
+}
+
+func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
+	amount, ok := new(big.Rat).SetString(a.Amount)
+	if !ok {
+		return nil, nil, fmt.Errorf("accrued amount %q", a.Amount)
+	}
+	adjustment := new(big.Rat)
+	if a.Adjustment != "" {
+		if _, ok := adjustment.SetString(a.Adjustment); !ok {
+			return nil, nil, fmt.Errorf("accrued adjustment %q", a.Adjustment)
+		}
+	}
+	return amount, adjustment, nil
+}
+
+// tieredCharge is what count more units of a tiered row cost after before, and for a volume row the adjustment owed
+// to the accumulation's earlier lines (positive owed back, negative owed). Totals are rounded to nine decimals and a
+// line pays the difference of totals, so lines add up to the total of their count.
+func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.Rat, *big.Rat, error) {
+	unit, ok := new(big.Rat).SetString(string(row.Unit))
+	if !ok || unit.Sign() <= 0 {
+		return nil, nil, fmt.Errorf("unit %q", row.Unit)
+	}
+	q0 := before.Count
+	q1 := new(big.Rat).Add(q0, count)
+	switch row.ChargeModel {
+	case contract.ChargePackage:
+		price, ok := new(big.Rat).SetString(string(row.UnitPrice))
+		if !ok {
+			return nil, nil, fmt.Errorf("unit_price %q", row.UnitPrice)
+		}
+		total := func(q *big.Rat) *big.Rat { return rounded(new(big.Rat).Mul(blocks(q, unit), price)) }
+		return new(big.Rat).Sub(total(q1), total(q0)), new(big.Rat), nil
+	case contract.ChargeGraduated:
+		t0, err := graduated(row.Tiers, unit, q0)
+		if err != nil {
+			return nil, nil, err
+		}
+		t1, err := graduated(row.Tiers, unit, q1)
+		if err != nil {
+			return nil, nil, err
+		}
+		return new(big.Rat).Sub(t1, t0), new(big.Rat), nil
+	case contract.ChargeVolume:
+		price, err := volumePrice(row.Tiers, q1)
+		if err != nil {
+			return nil, nil, err
+		}
+		at := func(q *big.Rat) *big.Rat { return rounded(new(big.Rat).Quo(new(big.Rat).Mul(q, price), unit)) }
+		amount := new(big.Rat).Sub(at(q1), at(q0))
+		// the earlier lines were charged before.Amount; at this tier they come to at(q0)
+		return amount, new(big.Rat).Sub(before.Amount, at(q0)), nil
+	}
+	return nil, nil, fmt.Errorf("charge_model %q is not tiered", row.ChargeModel)
+}
+
+// blocks is how many blocks of unit q starts.
+func blocks(q, unit *big.Rat) *big.Rat {
+	n := new(big.Rat).Quo(q, unit)
+	i := new(big.Int).Quo(n.Num(), n.Denom())
+	if !n.IsInt() {
+		i.Add(i, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(i)
+}
+
+// graduated is the total of q units, each range at its tier's price per unit units, rounded to nine decimals.
+func graduated(tiers []contract.Tier, unit, q *big.Rat) (*big.Rat, error) {
+	total, lo := new(big.Rat), new(big.Rat)
+	for i, t := range tiers {
+		price, ok := new(big.Rat).SetString(string(t.UnitPrice))
+		if !ok {
+			return nil, fmt.Errorf("tiers[%d].unit_price %q", i, t.UnitPrice)
+		}
+		hi := q
+		if t.UpTo != "" {
+			upTo, ok := new(big.Rat).SetString(string(t.UpTo))
+			if !ok {
+				return nil, fmt.Errorf("tiers[%d].up_to %q", i, t.UpTo)
+			}
+			if upTo.Cmp(q) < 0 {
+				hi = upTo
+			}
+		}
+		if hi.Cmp(lo) > 0 {
+			span := new(big.Rat).Sub(hi, lo)
+			total.Add(total, span.Mul(span, price).Quo(span, unit))
+		}
+		if t.UpTo == "" || hi == q {
+			break
+		}
+		lo = hi
+	}
+	return rounded(total), nil
+}
+
+// volumePrice is the price per unit units of the tier q reached: a tier holds counts below its up_to.
+func volumePrice(tiers []contract.Tier, q *big.Rat) (*big.Rat, error) {
+	for i, t := range tiers {
+		if t.UpTo != "" {
+			upTo, ok := new(big.Rat).SetString(string(t.UpTo))
+			if !ok {
+				return nil, fmt.Errorf("tiers[%d].up_to %q", i, t.UpTo)
+			}
+			if q.Cmp(upTo) >= 0 {
+				continue
+			}
+		}
+		price, ok := new(big.Rat).SetString(string(t.UnitPrice))
+		if !ok {
+			return nil, fmt.Errorf("tiers[%d].unit_price %q", i, t.UnitPrice)
+		}
+		return price, nil
+	}
+	return nil, fmt.Errorf("no tier holds %s", q.FloatString(6))
+}
+
+// rounded is r to nine decimals, half away from zero.
+func rounded(r *big.Rat) *big.Rat {
+	out, _ := new(big.Rat).SetString(r.FloatString(MinRoundingDecimals))
+	return out
+}
+
+// amountUsage is the engine usage that debits amount at a tiered row's amount plan.
+func amountUsage(amount *big.Rat) (time.Duration, error) {
+	r := new(big.Rat).Mul(amount, new(big.Rat).SetInt64(amountScale))
+	if !r.IsInt() || !r.Num().IsInt64() {
+		return 0, fmt.Errorf("amount %s does not fit the engine", amount.FloatString(12))
+	}
+	return time.Duration(r.Num().Int64()), nil
+}
+
+func (r *RedisCards) accruedKey(key string) string { return r.Prefix + "accrued:" + key }
+
+func (r *RedisCards) accrualKey(chargeKey string) string { return r.Prefix + "accrual:" + chargeKey }
+
+// Accrual implements Accruals.
+func (r *RedisCards) Accrual(ctx context.Context, chargeKey string) (*Accrual, error) {
+	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.accrualKey(chargeKey)).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var a Accrual
+	if err := json.Unmarshal([]byte(s), &a); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// Accrued implements Accruals.
+func (r *RedisCards) Accrued(ctx context.Context, key string) (Accrued, error) {
+	m, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.accruedKey(key)).Build()).AsStrMap()
+	if err != nil {
+		return Accrued{}, err
+	}
+	out := Accrued{Count: new(big.Rat), Amount: new(big.Rat)}
+	for field, v := range map[string]*big.Rat{"count": out.Count, "amount": out.Amount} {
+		if s, ok := m[field]; ok {
+			if _, ok := v.SetString(s); !ok {
+				return Accrued{}, fmt.Errorf("accumulation %s %s %q", key, field, s)
+			}
+		}
+	}
+	return out, nil
+}
+
+// accrueScript keeps what the charge KEYS[2] accrued (ARGV[1]) for ARGV[2] seconds and, the first time only, sets
+// the accumulation KEYS[1] to count ARGV[3] and amount ARGV[4], kept ARGV[5] seconds (0: for good).
+var accrueScript = rueidis.NewLuaScript(`
+if redis.call('SET', KEYS[2], ARGV[1], 'NX', 'EX', ARGV[2]) then
+  redis.call('HSET', KEYS[1], 'count', ARGV[3], 'amount', ARGV[4])
+  if tonumber(ARGV[5]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[5]) else redis.call('PERSIST', KEYS[1]) end
+end
+return 1`)
+
+// Accrue implements Accruals.
+func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey string, total Accrued, a Accrual,
+	keep time.Duration) error {
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return accrueScript.Exec(ctx, r.Client, []string{r.accruedKey(key), r.accrualKey(chargeKey)},
+		[]string{string(b), strconv.Itoa(int(accrualSeenFor.Seconds())), total.Count.FloatString(6),
+			total.Amount.FloatString(MinRoundingDecimals), strconv.Itoa(int(keep.Seconds()))}).Error()
+}

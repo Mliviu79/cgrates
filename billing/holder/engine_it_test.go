@@ -315,3 +315,44 @@ func applyAsHolder(t *testing.T, eng Engine, s state, msg any) ([]contract.Charg
 	}
 	return apply(t.Context(), eng, s, msg)
 }
+
+// TestEngineDebitsATieredLinesAmount: a graduated row's lines take what each adds, to nine decimals.
+func TestEngineDebitsATieredLinesAmount(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	state := st(newFakeParents())
+	acc := "acc-tiers-" + run
+	state.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: acc}] =
+		Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+	state.Sheets.(*fakeSheets).prices["*/gpt-4o-mini"] = []contract.SheetRow{{Dimension: "text_in",
+		Unit: "1000000", UnitPrice: "0.3", ChargeModel: contract.ChargeGraduated,
+		Accumulate: contract.AccumulateAccount,
+		Tiers:      []contract.Tier{{UpTo: "1000", UnitPrice: "0.3"}, {UnitPrice: "0.123456"}}}}
+	line := func(id, count string) *contract.Usage {
+		u := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+		u.Account, u.CallID, u.LineID, u.Count = acc, run, run+"/"+id, contract.Decimal(count)
+		return u
+	}
+	for i, msg := range []any{
+		&contract.Account{V: 1, Tenant: "r-acme", Account: acc, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		&contract.Credit{V: 1, CreditID: run, Tenant: "r-acme", Account: acc, Amount: "10",
+			Source: contract.SourceTopUp},
+		line("1", "700"), // 700 at 0.3 per million: 0.00021
+		line("2", "700"), // 300 at 0.3, 400 at 0.123456: 0.00009 + 0.0000493824 = 0.000139382 (to nine decimals)
+		line("2", "700"), // repeated: charged once
+		line("3", "0.5"), // the total moves from 0.000349382 to 0.000349444
+	} {
+		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	want := 10 - 0.000349444
+	if got := balanceIn(t, eng, "r-acme", acc); math.Abs(got-want) > 1e-12 {
+		t.Fatalf("balance %.12f, want %.12f", got, want)
+	}
+}

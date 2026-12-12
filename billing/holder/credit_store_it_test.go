@@ -83,3 +83,37 @@ func TestRedisKeepsTheFirstStampAndACallsSheets(t *testing.T) {
 		t.Fatalf("unknown sheet %+v (%v)", got, err)
 	}
 }
+
+// An accumulation is set once per charge, and what the charge accrued is kept for its replays.
+func TestRedisAccruesAChargeOnce(t *testing.T) {
+	ctx := t.Context()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	cards := &RedisCards{Client: rc, Prefix: "accrual_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
+	if a, err := cards.Accrued(ctx, "acc"); err != nil || a.Count.Sign() != 0 || a.Amount.Sign() != 0 {
+		t.Fatalf("accrued before %+v (%v)", a, err)
+	}
+	if a, err := cards.Accrual(ctx, "k1"); err != nil || a != nil {
+		t.Fatalf("accrual before %+v (%v)", a, err)
+	}
+	total := Accrued{Count: rat(t, "1500.5"), Amount: rat(t, "0.000000123")}
+	first := Accrual{Amount: "0.000000123", Adjustment: "-0.5"}
+	if err := cards.Accrue(ctx, "acc", "k1", total, first, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := cards.Accrue(ctx, "acc", "k1", Accrued{Count: rat(t, "9"), Amount: rat(t, "9")}, Accrual{Amount: "9"},
+		time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	a, err := cards.Accrued(ctx, "acc")
+	if err != nil || a.Count.Cmp(total.Count) != 0 || a.Amount.Cmp(total.Amount) != 0 {
+		t.Fatalf("accrued %s/%s (%v), want the first charge's", a.Count.FloatString(6), a.Amount.FloatString(9), err)
+	}
+	if got, err := cards.Accrual(ctx, "k1"); err != nil || *got != first {
+		t.Fatalf("accrual %+v (%v), want %+v", got, err, first)
+	}
+}

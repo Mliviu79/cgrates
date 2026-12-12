@@ -141,7 +141,7 @@ func (f *creditFixture) account(tenant, acc string, balance float64, parent *con
 func (f *creditFixture) answer(callID, tenant, acc, rate string) {
 	f.t.Helper()
 	if err := f.credit.OnAnswered(f.t.Context(), &contract.CallAnswered{V: 1, CallID: callID, Tenant: tenant,
-		Account: acc, OrgID: "o", CardVersion: "c", Rate: contract.Decimal(rate), AnsweredAt: f.start}); err != nil {
+		Account: acc, CardVersion: "c", Rate: contract.Decimal(rate), AnsweredAt: f.start}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -280,7 +280,7 @@ func TestChildCallsDrainTheParentAtTheWholesaleRate(t *testing.T) {
 	f.account("platform", "r", 5, nil)
 	f.account("r-x", "cust", 100, reseller)
 	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "c1", Tenant: "r-x",
-		Account: "cust", OrgID: "o", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01",
+		Account: "cust", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01",
 		AnsweredAt: f.start}); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestChildCallsDrainTheParentAtTheWholesaleRate(t *testing.T) {
 }
 
 func grantRequest(seq, want int) *contract.GrantRequest {
-	return &contract.GrantRequest{V: 1, CallID: "g1", Seq: seq, Tenant: "platform", Account: "a", OrgID: "o",
+	return &contract.GrantRequest{V: 1, CallID: "g1", Seq: seq, Tenant: "platform", Account: "a",
 		CardVersion: "c", Rate: "0.01", WantSeconds: want}
 }
 

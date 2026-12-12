@@ -59,7 +59,7 @@ func (f *creditFixture) budgets(tenant, acc string, balance float64, budgets ...
 func (f *creditFixture) answerIn(callID string, rate string, resources ...contract.Resource) {
 	f.t.Helper()
 	if err := f.credit.OnAnswered(f.t.Context(), &contract.CallAnswered{V: 1, CallID: callID, Tenant: "platform",
-		Account: "a", OrgID: "o", Resources: resources, CardVersion: "c", Rate: contract.Decimal(rate),
+		Account: "a", Resources: resources, CardVersion: "c", Rate: contract.Decimal(rate),
 		AnsweredAt: f.start}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -168,14 +168,14 @@ func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 	}
 	// 6 of 10 spent: a call at 0.01/s has 4 left of the org budget, 1 of campaign x's
 	reply, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g", Tenant: "platform",
-		Account: "a", OrgID: "o", Resources: []contract.Resource{agentA, campX}, CardVersion: "c", Rate: "0.01",
+		Account: "a", Resources: []contract.Resource{agentA, campX}, CardVersion: "c", Rate: "0.01",
 		WantSeconds: 300}, time.Now())
 	if err != nil || reply.GrantedSeconds != 100 || !reply.Final {
 		t.Fatalf("grant %+v (%v), want the 100 s campaign x's budget leaves", reply, err)
 	}
 	charge("k3", "1", campX)
 	reply, err = f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g2", Tenant: "platform",
-		Account: "a", OrgID: "o", Resources: []contract.Resource{campX}, CardVersion: "c", Rate: "0.01",
+		Account: "a", Resources: []contract.Resource{campX}, CardVersion: "c", Rate: "0.01",
 		WantSeconds: 60}, time.Now())
 	if err != nil || reply.Refused != contract.RefusedBudget {
 		t.Fatalf("grant %+v (%v), want refused: budget", reply, err)

@@ -84,14 +84,10 @@ an answer naming an error (an unknown card) refuses the line. A sheet the engine
 
 ## Whose account a call is charged to
 
-A call's answer, its usage lines and its grant requests name the tenant, account and organization the call is charged
-to, and carry `campaign_claim`: the claim the platform's backend signed for the call's campaign (a compact JWS,
-EdDSA, `typ` `npathi+jwt`, `kid` the backend's public NKey, given to the holder as `-backend-claim-key`). The holder
-charges only what that claim names: it must verify under the backend's key, be a `campaign` claim the backend made with
-`billing` in its `aud`, be valid at the answer's or the line's time (a grant's: now), and name the same tenant, account
-and organization, and the campaign the message names as a resource. A message whose claim fails is refused and moves
-no money (a grant request gets `invalid`). A message with no claim is still applied and logged, for one release, while
-senders start carrying it.
+The input stream is billing's own: only the system of record (billing-api) writes to it. Producers of usage never
+reach the stream; they send their events to billing-api, which checks each one (the tenant's API key, the account,
+the tenant every id belongs to) before it is written here. The holder therefore applies what the stream carries and
+checks no producer credential of its own. Call and line ids reach the holder already made unique across tenants.
 
 ## Stamps: which card prices a call
 
@@ -162,7 +158,7 @@ is exhausted, its calls stop and grants for it are refused with `budget_exhauste
 ## Charge feed
 
 Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,
-tenant, account, org, resources, model, dimension, count, card version, cost, billed, provider cost, and for a billed charge its debits: what it took from each credit, or from the top-ups,
+tenant, account, resources, model, dimension, count, card version, cost, billed, provider cost, and for a billed charge its debits: what it took from each credit, or from the top-ups,
 in the order spent). The key is the message id, so the
 stream drops a resend within its duplicate window; a reader keeps one charge per key for any later replay. This is
 the usage history: the holder stores no CDRs.

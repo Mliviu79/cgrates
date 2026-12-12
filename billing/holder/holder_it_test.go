@@ -174,7 +174,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 		waitApplied(name, last, done)
 		// the active holder answers grants
 		req, err := json.Marshal(contract.GrantRequest{V: 1, CallID: "grant-" + name + run, Tenant: "r-acme",
-			Account: account, OrgID: "o", CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
+			Account: account, CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
 		if err != nil {
 			cancel()
 			t.Fatal(err)

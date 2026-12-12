@@ -75,10 +75,8 @@ type CallAnswered struct {
 	CallID  string `json:"call_id"`
 	Tenant  string `json:"tenant"`
 	Account string `json:"account"`
-	OrgID   string `json:"org_id"`
 	// Resources are the consumer's resources the call belongs to, which budgets may limit.
 	Resources []Resource `json:"resources,omitempty"`
-	IngressID string     `json:"ingress_id,omitempty"`
 	// CardVersion and WholesaleCardVersion price the call's lines for the account and its parent. A sender that
 	// leaves them empty gets the cards the accounts are on when the holder first sees the call (Stamp).
 	CardVersion          string `json:"card_version,omitempty"`
@@ -91,9 +89,6 @@ type CallAnswered struct {
 	// Models are the models the call uses with the platform's key, whose per-minute rows the estimate adds.
 	Models     []string  `json:"models,omitempty"`
 	AnsweredAt time.Time `json:"answered_at"`
-	// CampaignClaim is the claim the platform's backend signed for the call's campaign, which names the tenant, the
-	// account and the organization the call is charged to; the holder charges only what it names.
-	CampaignClaim string `json:"campaign_claim,omitempty"`
 }
 
 // CallEnded ends a call; the key is CallID.
@@ -111,7 +106,6 @@ type Usage struct {
 	CallID  string `json:"call_id"`
 	Tenant  string `json:"tenant"`
 	Account string `json:"account"`
-	OrgID   string `json:"org_id"`
 	// Resources are the call's resources (CallAnswered.Resources).
 	Resources  []Resource `json:"resources,omitempty"`
 	OccurredAt time.Time  `json:"occurred_at"`
@@ -125,9 +119,6 @@ type Usage struct {
 	// stamp (Stamp).
 	CardVersion          string `json:"card_version,omitempty"`
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
-	// CampaignClaim is the claim the platform's backend signed for the call's campaign (CallAnswered.CampaignClaim), which names the tenant, the
-	// account and the organization the call is charged to; the holder charges only what it names.
-	CampaignClaim string `json:"campaign_claim,omitempty"`
 }
 
 // Billing methods: how an account pays for its calls, kept by billing (Account.BillingMethod), never by the line.
@@ -429,8 +420,7 @@ func (m *CallAnswered) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
 	}
-	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
-		"org_id": m.OrgID}); err != nil {
+	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account}); err != nil {
 		return err
 	}
 	if m.Rate != "" && (!m.Rate.valid() || m.Rate[0] == '-') {
@@ -460,7 +450,7 @@ func (m *Usage) check() error {
 		return err
 	}
 	if err := missing(map[string]string{"line_id": m.LineID, "call_id": m.CallID, "tenant": m.Tenant,
-		"account": m.Account, "org_id": m.OrgID, "role": m.Role, "provider": m.Provider, "model": m.Model,
+		"account": m.Account, "role": m.Role, "provider": m.Provider, "model": m.Model,
 		"dimension": m.Dimension}); err != nil {
 		return err
 	}
@@ -613,7 +603,6 @@ type GrantRequest struct {
 	Seq         int        `json:"seq"`
 	Tenant      string     `json:"tenant"`
 	Account     string     `json:"account"`
-	OrgID       string     `json:"org_id"`
 	Resources   []Resource `json:"resources,omitempty"`
 	CardVersion string     `json:"card_version,omitempty"`
 	Rate        Decimal    `json:"rate,omitempty"`
@@ -622,9 +611,6 @@ type GrantRequest struct {
 	// Models and empty cards or rates work as on CallAnswered: the holder stamps the call.
 	Models      []string `json:"models,omitempty"`
 	WantSeconds int      `json:"want_seconds"`
-	// CampaignClaim is the claim the platform's backend signed for the call's campaign (CallAnswered.CampaignClaim), which names the tenant, the
-	// account and the organization the call is charged to; the holder charges only what it names.
-	CampaignClaim string `json:"campaign_claim,omitempty"`
 }
 
 // GrantReply grants call time, or refuses it.
@@ -653,8 +639,7 @@ func DecodeGrantRequest(data []byte) (*GrantRequest, error) {
 	if err := decodeVersioned(data, &m); err != nil {
 		return nil, err
 	}
-	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account,
-		"org_id": m.OrgID}); err != nil {
+	if err := missing(map[string]string{"call_id": m.CallID, "tenant": m.Tenant, "account": m.Account}); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
@@ -721,7 +706,6 @@ type Charge struct {
 	CallID      string     `json:"call_id"`
 	Tenant      string     `json:"tenant"`
 	Account     string     `json:"account"`
-	OrgID       string     `json:"org_id"`
 	Resources   []Resource `json:"resources,omitempty"`
 	OccurredAt  time.Time  `json:"occurred_at"`
 	Role        string     `json:"role"`

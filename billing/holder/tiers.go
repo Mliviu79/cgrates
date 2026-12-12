@@ -20,9 +20,10 @@ import (
 //
 //   - package: each started block of the row's unit, so a line pays the blocks it starts.
 //   - graduated: each range of the count at its tier's price, so a line pays the ranges it fills.
-//   - volume: a line pays its units at the tier the count reached. When that moves the tier, the earlier lines of the
-//     accumulation are owed the difference to the new tier's price: the charge's Adjustment, which the system of
-//     record posts. Earlier lines are never charged again.
+//   - volume: a line pays its units at the tier the count reached. When that moves the tier to a lower price, the
+//     earlier lines of the accumulation are owed the difference: the charge's Adjustment, which the system of record
+//     posts as a credit. A higher price has the line pay the earlier lines' difference in its own amount. Earlier
+//     lines are never charged again.
 //
 // What a charge accrued is kept by its key, so a replay charges the same amount whatever was counted since.
 
@@ -151,7 +152,7 @@ func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
 }
 
 // tieredCharge is what count more units of a tiered row cost after before, and for a volume row the adjustment owed
-// to the accumulation's earlier lines (positive owed back, negative owed). Totals are rounded to nine decimals and a
+// back to the accumulation's earlier lines. Totals are rounded to nine decimals and a
 // line pays the difference of totals, so lines add up to the total of their count.
 func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.Rat, *big.Rat, error) {
 	unit, ok := new(big.Rat).SetString(string(row.Unit))
@@ -185,8 +186,13 @@ func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.R
 		}
 		at := func(q *big.Rat) *big.Rat { return rounded(new(big.Rat).Quo(new(big.Rat).Mul(q, price), unit)) }
 		amount := new(big.Rat).Sub(at(q1), at(q0))
-		// the earlier lines were charged before.Amount; at this tier they come to at(q0)
-		return amount, new(big.Rat).Sub(before.Amount, at(q0)), nil
+		// the earlier lines were charged before.Amount; at this tier they come to at(q0): what they paid above it is
+		// owed back, what they paid below it this line pays
+		owed := new(big.Rat).Sub(before.Amount, at(q0))
+		if owed.Sign() < 0 {
+			return amount.Sub(amount, owed), new(big.Rat), nil
+		}
+		return amount, owed, nil
 	}
 	return nil, nil, fmt.Errorf("charge_model %q is not tiered", row.ChargeModel)
 }

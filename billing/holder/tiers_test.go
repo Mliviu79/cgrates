@@ -56,6 +56,10 @@ func TestTieredRowsChargeWhatEachLineAdds(t *testing.T) {
 		{"volume moves a tier", vol, "500", "1.5", "1000", "2", "0.5"},
 		{"volume within a later tier", vol, "1500", "3", "500", "1", "0"},
 		{"volume to the last tier from its boundary", vol, "2000", "4", "1000", "1", "2"}, // 3000 at 1: 3, was 4
+		// a tier priced higher: 1500 at 4 is 6, the earlier 500 paid 1.5 of it, so the line pays 4.5 and none is owed
+		{"volume moves to a higher price", contract.SheetRow{Dimension: "x", Unit: "1000", UnitPrice: "3",
+			ChargeModel: contract.ChargeVolume, Accumulate: contract.AccumulateCall,
+			Tiers: tiers("1000", "3", "", "4")}, "500", "1.5", "1000", "4.5", "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			amount, adj, err := tieredCharge(tc.row, Accrued{Count: rat(t, tc.before), Amount: rat(t, tc.beforeAmt)},

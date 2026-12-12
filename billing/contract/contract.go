@@ -176,6 +176,8 @@ const (
 	SourceGoodwill    = "goodwill"
 	SourceRefund      = "refund"
 	SourceFree        = "free"
+	// SourceAdjustment gives back what earlier lines paid above their volume tier (Charge.Adjustment).
+	SourceAdjustment = "adjustment"
 )
 
 // Withdrawal takes up to Amount back from an account's credit once per WithdrawalID: a payment disputed or refunded
@@ -617,9 +619,10 @@ func (m *Credit) check() error {
 		if m.ExpiresAt != nil {
 			return errors.New("a top-up never expires")
 		}
-	case SourcePlan, SourcePromotional, SourceStaff, SourceGoodwill, SourceRefund, SourceFree:
+	case SourcePlan, SourcePromotional, SourceStaff, SourceGoodwill, SourceRefund, SourceFree, SourceAdjustment:
 	default:
-		return fmt.Errorf("source %q is not plan, topup, promotional, staff, goodwill, refund or free", m.Source)
+		return fmt.Errorf("source %q is not plan, topup, promotional, staff, goodwill, refund, free or adjustment",
+			m.Source)
 	}
 	return nil
 }
@@ -867,9 +870,10 @@ type Charge struct {
 	ProviderCost Decimal    `json:"provider_cost,omitempty"`
 	// Debits say which credits a billed charge was taken from, in the order spent.
 	Debits []Debit `json:"debits,omitempty"`
-	// Adjustment is what the line's volume tier change makes of the row's earlier lines in the same accumulation:
-	// positive is owed back to the account, negative is owed by it. Earlier lines are never charged again: the
-	// system of record posts it as a credit or a withdrawal. It moves money only when Billed.
+	// Adjustment is what the row's earlier lines in the same accumulation paid above the volume tier this line
+	// reached: owed back to the account, which the system of record posts as a credit (source adjustment). Earlier
+	// lines are never charged again; a tier priced higher than the one before has the line pay the difference in its
+	// own cost. It moves money only when Billed.
 	Adjustment Decimal `json:"adjustment,omitempty"`
 }
 

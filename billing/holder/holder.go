@@ -13,8 +13,11 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // InputSubjects are the stream subjects the holder applies.
@@ -150,7 +153,14 @@ func (h *Holder) consume(ctx context.Context) error {
 			return fmt.Errorf("read message metadata: %w", err)
 		}
 		seq := meta.Sequence.Stream
-		if err := h.handle(ctx, applied, seq, msg.Subject(), msg.Data()); err != nil {
+		msgCtx, span := telemetry.Received(ctx, "apply "+msg.Subject(), msg.Headers(),
+			attribute.Int64("messaging.nats.stream.sequence", int64(seq)))
+		start := time.Now()
+		err = h.handle(msgCtx, applied, seq, msg.Subject(), msg.Data())
+		telemetry.Fail(span, err)
+		span.End()
+		applyTime.Record(ctx, time.Since(start).Seconds())
+		if err != nil {
 			return err
 		}
 		applied = seq
@@ -162,7 +172,8 @@ func (h *Holder) consume(ctx context.Context) error {
 func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
 	log := h.Log.With("seq", seq, "subject", subject)
 	refuse := func(reason error) error {
-		log.Error("message refused", "error", reason)
+		log.ErrorContext(ctx, "message refused", "error", reason)
+		messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "refused")))
 		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
 			return h.Positions.Refuse(ctx, prev, Refused{Seq: seq, Subject: subject, Data: string(data),
 				Reason: reason.Error(), At: time.Now().UTC()})
@@ -212,10 +223,24 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 	if refused != nil {
 		return refuse(refused)
 	}
+	messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "applied")))
 	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
 		return h.Positions.Advance(ctx, prev, seq)
 	})
 }
+
+var (
+	// messages counts the stream's messages by result: applied or refused.
+	messages, _ = telemetry.Meter().Int64Counter("billing.holder.messages",
+		metric.WithDescription("Billing stream messages, by result: applied or refused."), metric.WithUnit("{message}"))
+	// applyTime is how long a message took to apply, its retries included.
+	applyTime, _ = telemetry.Meter().Float64Histogram("billing.holder.apply.duration",
+		metric.WithDescription("Time to apply one stream message, retries included."), metric.WithUnit("s"))
+	// grants counts grant requests by result: granted, refused or unanswered.
+	grants, _ = telemetry.Meter().Int64Counter("billing.holder.grants",
+		metric.WithDescription("Grant requests, by result: granted, refused or unanswered."),
+		metric.WithUnit("{request}"))
+)
 
 // state is what applying a message reads and keeps beside the engine.
 func (h *Holder) state() state {
@@ -255,7 +280,9 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 
 // answerGrants answers grant requests and reports until the subscriptions are closed.
 func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error) {
-	grants, err := h.Conn.Subscribe(contract.SubjectGrant, func(m *nats.Msg) {
+	grantSub, err := h.Conn.Subscribe(contract.SubjectGrant, func(m *nats.Msg) {
+		ctx, span := telemetry.Received(ctx, "grant", m.Header)
+		defer span.End()
 		reply := contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}
 		req, err := contract.DecodeGrantRequest(m.Data)
 		if err == nil {
@@ -268,17 +295,26 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			cancel()
 		}
 		if err != nil {
-			h.Log.Error("grant request failed", "error", err)
+			telemetry.Fail(span, err)
+			h.Log.ErrorContext(ctx, "grant request failed", "error", err)
 			if reply.GrantedSeconds == 0 && reply.Refused == "" {
+				grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "unanswered")))
 				return // no answer: the caller retries the same request
 			}
 		}
+		result := "granted"
+		if reply.Refused != "" {
+			result = "refused"
+		}
+		grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 		h.respond(m, reply)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("answer grants: %w", err)
 	}
 	reports, err := h.Conn.Subscribe(contract.SubjectGrantReport, func(m *nats.Msg) {
+		ctx, span := telemetry.Received(ctx, "grant report", m.Header)
+		defer span.End()
 		rep, err := contract.DecodeGrantReport(m.Data)
 		if err == nil {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
@@ -298,9 +334,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
 	})
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grants.Unsubscribe())
+		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grantSub.Unsubscribe())
 	}
-	return []*nats.Subscription{grants, reports}, nil
+	return []*nats.Subscription{grantSub, reports}, nil
 }
 
 func (h *Holder) respond(m *nats.Msg, body any) {

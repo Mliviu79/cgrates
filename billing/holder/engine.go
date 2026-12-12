@@ -13,6 +13,9 @@ import (
 	"github.com/cgrates/birpc"
 	birpcctx "github.com/cgrates/birpc/context"
 	"github.com/cgrates/birpc/jsonrpc"
+	"github.com/cgrates/cgrates/billing/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Engine is the rating engine the holder drives.
@@ -45,7 +48,13 @@ func NewRPCEngine(address, codec string) (*RPCEngine, error) {
 }
 
 // Call calls method once; a call on a broken connection fails and the next call dials again.
-func (e *RPCEngine) Call(ctx context.Context, method string, args, reply any) error {
+func (e *RPCEngine) Call(ctx context.Context, method string, args, reply any) (err error) {
+	ctx, span := telemetry.Tracer().Start(ctx, method, trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("rpc.system", "cgrates"), attribute.String("rpc.method", method)))
+	defer func() {
+		telemetry.Fail(span, err)
+		span.End()
+	}()
 	client, err := e.connected(ctx)
 	if err != nil {
 		return err

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -51,7 +52,7 @@ func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.JS.Publish(ctx, NoticeSubject, b)
+	_, err = p.JS.PublishMsg(ctx, traced(ctx, NoticeSubject, b))
 	return err
 }
 
@@ -62,7 +63,7 @@ func (p *NATSPublisher) Charged(ctx context.Context, c contract.Charge) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.JS.Publish(ctx, contract.SubjectCharge, b, jetstream.WithMsgID(c.Key))
+	_, err = p.JS.PublishMsg(ctx, traced(ctx, contract.SubjectCharge, b), jetstream.WithMsgID(c.Key))
 	return err
 }
 
@@ -72,8 +73,16 @@ func (p *NATSPublisher) Filled(ctx context.Context, f contract.Fill) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.JS.Publish(ctx, contract.SubjectFill, b, jetstream.WithMsgID(f.Key))
+	_, err = p.JS.PublishMsg(ctx, traced(ctx, contract.SubjectFill, b), jetstream.WithMsgID(f.Key))
 	return err
+}
+
+// traced is a message carrying the trace of ctx, so its reader continues the trace that caused it.
+func traced(ctx context.Context, subject string, data []byte) *nats.Msg {
+	msg := nats.NewMsg(subject)
+	msg.Data = data
+	telemetry.Inject(ctx, msg.Header)
+	return msg
 }
 
 // Command implements Publisher.

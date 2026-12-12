@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/cgrates/cgrates/apier/v1"
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/cgrates/cgrates/utils"
 	"github.com/nats-io/nats.go"
 	"github.com/redis/rueidis"
@@ -36,7 +37,10 @@ func (n *NATSSheets) Sheet(ctx context.Context, req contract.SheetRequest) (*con
 	if err != nil {
 		return nil, err
 	}
-	reply, err := n.Conn.RequestWithContext(ctx, contract.SubjectSheet, data)
+	msg := nats.NewMsg(contract.SubjectSheet)
+	msg.Data = data
+	telemetry.Inject(ctx, msg.Header)
+	reply, err := n.Conn.RequestMsgWithContext(ctx, msg)
 	if err != nil {
 		return nil, fmt.Errorf("ask the prices of %s %s/%s at card %s: %w", req.Tenant, req.Provider, req.Model,
 			req.CardVersion, err)

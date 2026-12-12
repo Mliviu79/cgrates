@@ -17,6 +17,7 @@ import (
 	_ "time/tzdata" // accounts name their time zone; the image carries no zoneinfo
 
 	"github.com/cgrates/cgrates/billing/holder"
+	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/redis/rueidis"
@@ -66,8 +67,20 @@ func main() {
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, c, log); err != nil && !errors.Is(err, context.Canceled) {
+	stopTelemetry, err := telemetry.Start(ctx, "cgr-billing")
+	if err != nil {
+		log.Error("telemetry not started", "error", err)
+		os.Exit(1)
+	}
+	log = telemetry.Logger(log.Handler())
+	err = run(ctx, c, log)
+	stop()
+	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if flushErr := stopTelemetry(flushCtx); flushErr != nil {
+		log.Warn("telemetry not flushed", "error", flushErr)
+	}
+	cancel()
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("holder stopped", "error", err)
 		os.Exit(1)
 	}

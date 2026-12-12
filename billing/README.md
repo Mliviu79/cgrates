@@ -185,6 +185,17 @@ Created by the operator, not by the holder: stream `BILLING` with subjects `bill
 replicas in production), key-value bucket `billing_holder` with TTL equal to `-lease-ttl`, key-value bucket `entitle`, and a stream
 capturing `billing.out.>` (state notices and charges).
 
+## Telemetry
+
+`cgr-billing` sends traces, metrics and logs over OpenTelemetry, set only by the standard `OTEL_*` variables
+(`OTEL_SDK_DISABLED=true` sends nothing; `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER`:
+`otlp` by default, `console` or `none`; `OTEL_EXPORTER_OTLP_ENDPOINT`; `OTEL_SERVICE_NAME`, default `cgr-billing`).
+Each stream message is applied in a span continuing the `traceparent` header it came with; engine calls, price sheet
+requests, grants and grant reports are spans too, and charges, fills and notices go out with the trace they were made
+in. Metrics: `billing.holder.messages` (applied or refused), `billing.holder.apply.duration`, `billing.holder.grants`
+(granted, refused or unanswered) and the Go runtime. Logs keep going to stderr as JSON and also to the logs
+exporter.
+
 ## Tests
 
 `go test ./billing/...`; with `-tags integration` also against a running engine (`BILLING_ENGINE`, gob on

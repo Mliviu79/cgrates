@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"acc-1","status":"active","budgets":[{"scope":"account","amount":"30","period":"cycle","warn_at":[80]}],"time_zone":"Europe/Bucharest","anchor":"2026-02-10T13:30:00Z","cycle":{"unit":"week","count":2,"billing_time":"calendar"}}

@@ -208,12 +208,50 @@ type Account struct {
 	// stamped with.
 	CardVersion string `json:"card_version,omitempty"`
 	// TimeZone (IANA) and Anchor are the plan subscription's: budgets' days and weeks start at the Anchor's time of
-	// day in TimeZone, cycles at its anniversaries. Absent without a subscription.
+	// day in TimeZone, and its billing cycles run from the Anchor by Cycle. Absent without a subscription.
 	TimeZone string     `json:"time_zone,omitempty"`
 	Anchor   *time.Time `json:"anchor,omitempty"`
+	// Cycle is the subscription's billing cycle; absent, a cycle is a month from the Anchor's anniversaries.
+	Cycle *Cycle `json:"cycle,omitempty"`
 	// Options are what the account's plan includes (recording, burst lines, events, add-ons, ...), as billing's
 	// operator defines them. The holder does not read them: it hands them to the runtime with the entitlement.
 	Options json.RawMessage `json:"options,omitempty"`
+}
+
+// Cycle is a billing cycle: every Count Units (CycleUnits), with periods that run from the anchor (anniversary) or
+// are aligned to the unit's boundaries in the account's time zone (calendar: top of the hour, midnight, Monday, the
+// 1st of the month, quarter or year), the first one then ending at the first boundary after the anchor.
+type Cycle struct {
+	Unit        string `json:"unit"`
+	Count       int    `json:"count"`
+	BillingTime string `json:"billing_time"`
+}
+
+// Cycle units and billing times.
+const (
+	UnitHour           = "hour"
+	UnitDay            = "day"
+	UnitWeek           = "week"
+	UnitMonth          = "month"
+	UnitQuarter        = "quarter"
+	UnitYear           = "year"
+	BillingAnniversary = "anniversary"
+	BillingCalendar    = "calendar"
+)
+
+func (c *Cycle) check() error {
+	switch c.Unit {
+	case UnitHour, UnitDay, UnitWeek, UnitMonth, UnitQuarter, UnitYear:
+	default:
+		return fmt.Errorf("cycle unit %q", c.Unit)
+	}
+	if c.Count < 1 {
+		return fmt.Errorf("cycle count %d", c.Count)
+	}
+	if c.BillingTime != BillingAnniversary && c.BillingTime != BillingCalendar {
+		return fmt.Errorf("cycle billing_time %q", c.BillingTime)
+	}
+	return nil
 }
 
 // AccountRef names an account in a tenant.
@@ -570,6 +608,14 @@ func (m *Account) check() error {
 	}
 	if (m.TimeZone == "") != (m.Anchor == nil) {
 		return errors.New("time_zone and anchor come together")
+	}
+	if m.Cycle != nil {
+		if m.Anchor == nil {
+			return errors.New("a cycle comes with its anchor")
+		}
+		if err := m.Cycle.check(); err != nil {
+			return err
+		}
 	}
 	if m.Concurrency != nil && *m.Concurrency < 0 {
 		return fmt.Errorf("concurrency %d is negative", *m.Concurrency)

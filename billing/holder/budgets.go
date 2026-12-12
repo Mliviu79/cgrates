@@ -17,10 +17,11 @@ import (
 const spentSeenFor = 7 * 24 * time.Hour
 
 // budgetWindow is the period of a budget holding t: a day or a week starting at the anchor's time of day in the
-// zone (weeks on the anchor's weekday), the billing cycle between two of the anchor's monthly anniversaries, or
+// zone (weeks on the anchor's weekday), the billing cycle holding t (cycle, monthly from the anchor when nil), or
 // overall (zero start and end). Without a subscription the zone is UTC and the anchor midnight, so cycles are
 // calendar months.
-func budgetWindow(period, zone string, anchor *time.Time, t time.Time) (time.Time, time.Time, error) {
+func budgetWindow(period, zone string, anchor *time.Time, cycle *contract.Cycle, t time.Time) (time.Time, time.Time,
+	error) {
 	if period == contract.PeriodOverall {
 		return time.Time{}, time.Time{}, nil
 	}
@@ -64,14 +65,12 @@ func budgetWindow(period, zone string, anchor *time.Time, t time.Time) (time.Tim
 		sy, sm, sd := start.Date()
 		return start, at(sy, sm, sd+7), nil
 	case contract.PeriodCycle:
-		n := (local.Year()-anc.Year())*12 + int(local.Month()-anc.Month())
-		for monthsAfter(anc, n).After(t) {
-			n--
+		c := monthly
+		if cycle != nil {
+			c = *cycle
 		}
-		for !monthsAfter(anc, n+1).After(t) {
-			n++
-		}
-		return monthsAfter(anc, n), monthsAfter(anc, n+1), nil
+		start, end := cycleWindow(anc, c, t)
+		return start, end, nil
 	}
 	return time.Time{}, time.Time{}, fmt.Errorf("budget period %q", period)
 }
@@ -129,7 +128,7 @@ func (c *Credit) budgets(ctx context.Context, ref contract.AccountRef, a *accoun
 		if b.Scope != scope || budgetResource(b) != resource {
 			continue
 		}
-		start, end, err := budgetWindow(b.Period, a.settings.TimeZone, a.settings.Anchor, t)
+		start, end, err := budgetWindow(b.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle, t)
 		if err != nil {
 			return nil, err
 		}

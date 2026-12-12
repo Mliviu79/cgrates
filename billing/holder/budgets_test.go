@@ -30,17 +30,17 @@ func TestBudgetWindowsFollowTheAnchorInItsTimeZone(t *testing.T) {
 		{contract.PeriodCycle, at(2026, 2, 28, 11, 0), at(2026, 1, 31, 11, 30), at(2026, 2, 28, 11, 30)},
 	}
 	for _, c := range cases {
-		start, end, err := budgetWindow(c.period, zone, &anchor, c.t)
+		start, end, err := budgetWindow(c.period, zone, &anchor, nil, c.t)
 		if err != nil || !start.Equal(c.start) || !end.Equal(c.end) {
 			t.Errorf("%s at %s: %s..%s (%v), want %s..%s", c.period, c.t, start, end, err, c.start, c.end)
 		}
 	}
-	if start, end, err := budgetWindow(contract.PeriodOverall, zone, &anchor, at(2026, 3, 10, 0, 0)); err != nil ||
+	if start, end, err := budgetWindow(contract.PeriodOverall, zone, &anchor, nil, at(2026, 3, 10, 0, 0)); err != nil ||
 		!start.IsZero() || !end.IsZero() {
 		t.Errorf("overall: %s..%s (%v)", start, end, err)
 	}
 	// without a subscription days start at midnight UTC and cycles are calendar months
-	start, end, _ := budgetWindow(contract.PeriodCycle, "", nil, time.Date(2026, 3, 10, 5, 0, 0, 0, time.UTC))
+	start, end, _ := budgetWindow(contract.PeriodCycle, "", nil, nil, time.Date(2026, 3, 10, 5, 0, 0, 0, time.UTC))
 	if !start.Equal(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)) || !end.Equal(time.Date(2026, 4, 1, 0, 0, 0, 0,
 		time.UTC)) {
 		t.Errorf("cycle without a subscription: %s..%s", start, end)
@@ -198,5 +198,37 @@ func TestAnAccountWithNoCallIsLowAtTheIdleRate(t *testing.T) {
 	f.account("platform", "a", 0.5, nil) // under 1 x 0.01 x 60
 	if got := f.state("platform.a"); got != StateLow {
 		t.Fatalf("state %s, want low", got)
+	}
+}
+
+// A cycle budget follows the account's billing cycle: every Count units from the anchor, or on the calendar from the
+// first boundary after it, the part before that boundary a cycle of its own.
+func TestCycleBudgetsFollowTheAccountsCycle(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Bucharest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := time.Date(2026, 2, 10, 15, 30, 0, 0, loc)
+	at := func(mo time.Month, d, h, mi int) time.Time { return time.Date(2026, mo, d, h, mi, 0, 0, loc) }
+	for _, c := range []struct {
+		cycle      contract.Cycle
+		t          time.Time
+		start, end time.Time
+	}{
+		{contract.Cycle{Unit: contract.UnitHour, Count: 6, BillingTime: contract.BillingAnniversary},
+			at(2, 11, 4, 0), at(2, 11, 3, 30), at(2, 11, 9, 30)},
+		{contract.Cycle{Unit: contract.UnitWeek, Count: 2, BillingTime: contract.BillingCalendar},
+			at(2, 12, 0, 0), anchor, at(2, 16, 0, 0)},
+		{contract.Cycle{Unit: contract.UnitWeek, Count: 2, BillingTime: contract.BillingCalendar},
+			at(3, 2, 0, 0), at(3, 2, 0, 0), at(3, 16, 0, 0)},
+		{contract.Cycle{Unit: contract.UnitQuarter, Count: 1, BillingTime: contract.BillingCalendar},
+			at(5, 20, 0, 0), at(4, 1, 0, 0), at(7, 1, 0, 0)},
+		{contract.Cycle{Unit: contract.UnitMonth, Count: 1, BillingTime: contract.BillingAnniversary},
+			at(1, 20, 0, 0), at(1, 10, 15, 30), anchor},
+	} {
+		start, end, err := budgetWindow(contract.PeriodCycle, "Europe/Bucharest", &anchor, &c.cycle, c.t)
+		if err != nil || !start.Equal(c.start) || !end.Equal(c.end) {
+			t.Errorf("%+v at %s: %s .. %s %v, want %s .. %s", c.cycle, c.t, start, end, err, c.start, c.end)
+		}
 	}
 }

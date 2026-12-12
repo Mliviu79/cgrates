@@ -66,6 +66,16 @@ func (p *NATSPublisher) Charged(ctx context.Context, c contract.Charge) error {
 	return err
 }
 
+// Filled implements Publisher: the fill key is the message id, as for charges.
+func (p *NATSPublisher) Filled(ctx context.Context, f contract.Fill) error {
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	_, err = p.JS.Publish(ctx, contract.SubjectFill, b, jetstream.WithMsgID(f.Key))
+	return err
+}
+
 // Command implements Publisher.
 func (p *NATSPublisher) Command(_ context.Context, callID, cmd, reason string) error {
 	b, err := json.Marshal(CallCommand{V: 1, Cmd: cmd, Reason: reason})

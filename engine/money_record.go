@@ -14,8 +14,10 @@ import (
 // It is written in the same transaction as the accounts the request changed, so a request repeated after a
 // crash finds its record and is answered from it instead of being charged again.
 type MoneyRecord struct {
-	Key       string    `bson:"_id"`
-	CallCost  *CallCost // the reply of a debit; nil for a refund
+	Key      string    `bson:"_id"`
+	CallCost *CallCost // the reply of a debit; nil for a refund
+	// Filled is what a top-up put into the account's negative default balance before the balance it named.
+	Filled    float64 `json:",omitempty"`
 	CreatedAt time.Time
 }
 
@@ -61,9 +63,14 @@ func (dm *DataManager) GetMoneyRecord(key string) (*MoneyRecord, error) {
 // setAccountsForRequest stores the accounts one charging request changed. With a MoneyWriter DataDB they are
 // stored together with the request's record, in one transaction; otherwise each account is stored on its own.
 func (dm *DataManager) setAccountsForRequest(accs []*Account, key string, cc *CallCost) error {
-	if mw, ok := dm.moneyWriter(); ok && key != utils.EmptyString {
-		if err := mw.SetAccountsWithRecordDrv(accs,
-			&MoneyRecord{Key: key, CallCost: cc, CreatedAt: time.Now()}); err != nil {
+	return dm.setAccountsWithRecord(accs, &MoneyRecord{Key: key, CallCost: cc, CreatedAt: time.Now()})
+}
+
+// setAccountsWithRecord stores accs together with rec, in one transaction, when the DataDB is a MoneyWriter and rec
+// has a key; otherwise each account on its own.
+func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) error {
+	if mw, ok := dm.moneyWriter(); ok && rec.Key != utils.EmptyString {
+		if err := mw.SetAccountsWithRecordDrv(accs, rec); err != nil {
 			return err
 		}
 		itm := config.CgrConfig().DataDbCfg().Items[utils.MetaAccounts]

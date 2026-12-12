@@ -727,16 +727,32 @@ type Charge struct {
 	Debits []Debit `json:"debits,omitempty"`
 }
 
-// Debit is what one charge took from one credit: Credit names it, or TopUps is set for the top-ups, which share one
-// balance.
+// Debit is what one charge took from one credit: Credit names it, or TopUps is set for the account's balance, which
+// holds the top-ups and is the one that goes below zero when a charge takes past every credit.
 type Debit struct {
-	Credit string `json:"credit,omitempty"`
-	TopUps bool   `json:"topups,omitempty"`
-	// Owed is set on what a charge took past every credit (the engine's own balance, below zero): usage that
-	// happened beyond a limit is always charged, and is owed.
-	Owed   bool    `json:"owed,omitempty"`
+	Credit string  `json:"credit,omitempty"`
+	TopUps bool    `json:"topups,omitempty"`
 	Amount Decimal `json:"amount"`
 }
+
+// SubjectFill carries what a credit other than a top-up put into its account's balance below zero before its own:
+// every credit fills the negative first.
+const SubjectFill = "billing.out.fill"
+
+// Fill is what credit CreditID put into its account's balance below zero, once per credit; Key is "fill:" and the
+// credit id, so a reader that sees one twice keeps one.
+type Fill struct {
+	V        int       `json:"v"`
+	Key      string    `json:"key"`
+	CreditID string    `json:"credit_id"`
+	Tenant   string    `json:"tenant"`
+	Account  string    `json:"account"`
+	Amount   Decimal   `json:"amount"`
+	At       time.Time `json:"at"`
+}
+
+// FillKey is the key of credit's fill.
+func FillKey(credit string) string { return "fill:" + credit }
 
 // SubjectNotice carries the holder's notices for accounts' owners: credit-state changes and budget warnings.
 const SubjectNotice = "billing.out.state"

@@ -99,6 +99,8 @@ type Publisher interface {
 	Command(ctx context.Context, callID, cmd, reason string) error
 	// Charged publishes a charge the holder applied.
 	Charged(ctx context.Context, c contract.Charge) error
+	// Filled publishes what a credit filled of its account's balance below zero.
+	Filled(ctx context.Context, f contract.Fill) error
 }
 
 type account struct {

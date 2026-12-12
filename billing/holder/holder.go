@@ -177,6 +177,18 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		if err != nil { // a newer contract version: wait for a holder that reads it
 			return err
 		}
+		if c, ok := msg.(*contract.Credit); ok {
+			fill, err := applyCredit(ctx, h.Engine, c, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if fill != nil {
+				if err := h.Credit.Out.Filled(ctx, *fill); err != nil {
+					return fmt.Errorf("publish fill %s: %w", fill.Key, err)
+				}
+			}
+			return h.credit(ctx, msg)
+		}
 		charges, applyErr := apply(ctx, h.Engine, h.state(), msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr

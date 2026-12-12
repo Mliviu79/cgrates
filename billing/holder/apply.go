@@ -81,7 +81,8 @@ type SettingsReader interface {
 }
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.
-// It returns the charges a usage line made, to be published once the message is applied.
+// It returns the charges a usage line made, to be published once the message is applied. A credit goes through
+// applyCredit, which returns what it filled.
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
@@ -89,8 +90,6 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 			return nil, err
 		}
 		return applyUsage(ctx, eng, st, m)
-	case *contract.Credit:
-		return nil, applyCredit(ctx, eng, m)
 	case *contract.Withdrawal:
 		return nil, applyWithdrawal(ctx, eng, m)
 	case *contract.Account:
@@ -482,26 +481,28 @@ func debitsOf(details any) ([]contract.Debit, error) {
 		d := contract.Debit{Amount: contract.Decimal(strconv.FormatFloat(b.Initial-b.Value, 'f',
 			MinRoundingDecimals, 64))}
 		switch {
-		case b.ID == mainBalance:
-			d.TopUps = true
 		case strings.HasPrefix(b.ID, creditPrefix):
 			d.Credit = strings.TrimPrefix(b.ID, creditPrefix)
 		default:
-			// past every credit the engine debits a balance of its own (*default) below zero: owed
-			d.Owed = true
+			// the top-ups' main balance, and past every credit the engine's own (*default), below zero: to billing
+			// one balance, which the next credit in fills first
+			d.TopUps = true
 		}
 		out = append(out, d)
 	}
 	return out, nil
 }
 
-// applyCredit adds a credit once per id. Top-ups go to the main balance, which never expires and is spent last;
-// every other credit is a balance of its own (creditPrefix + credit id), ending at its expiry, weighted by
-// spendWeight so the engine debits in the set order.
-func applyCredit(ctx context.Context, eng Engine, m *contract.Credit) error {
+// applyCredit adds a credit once per id, first filling the account's balance below zero (the engine fills its
+// default balance, where charges past every credit go, before the credit's own). Top-ups go to the main balance,
+// which never expires and is spent last; every other credit is a balance of its own (creditPrefix + credit id),
+// ending at its expiry, weighted by spendWeight so the engine debits in the set order. For a credit other than a
+// top-up that filled anything it returns the fill, to publish: to billing the top-ups and the negative are one
+// balance, so a top-up's fill moves nothing it keeps apart.
+func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Time) (*contract.Fill, error) {
 	value, err := strconv.ParseFloat(string(m.Amount), 64)
 	if err != nil {
-		return fmt.Errorf("amount: %w", err)
+		return nil, fmt.Errorf("amount: %w", err)
 	}
 	attr := &v1.AttrTopUpOnce{Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value,
 		Key: m.CreditID}
@@ -511,8 +512,16 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit) error {
 			attr.ExpiryTime = *m.ExpiresAt
 		}
 	}
-	var reply string
-	return eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &reply)
+	var filled float64
+	if err := eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &filled); err != nil {
+		return nil, err
+	}
+	if filled <= 0 || m.Source == contract.SourceTopUp {
+		return nil, nil
+	}
+	return &contract.Fill{V: contract.Version, Key: contract.FillKey(m.CreditID), CreditID: m.CreditID,
+		Tenant: m.Tenant, Account: m.Account, At: at,
+		Amount: contract.Decimal(strconv.FormatFloat(filled, 'f', MinRoundingDecimals, 64))}, nil
 }
 
 // applyWithdrawal takes a withdrawal back once per id from the top-ups' main balance, or from one credit's own

@@ -33,6 +33,8 @@ type fakeEngine struct {
 	soon map[string]float64
 	// lost subjects answer ProcessEvent as rating plans the engine no longer has, until loaded again
 	lost map[string]bool
+	// filled is what each top-up answers it filled of a balance below zero
+	filled float64
 }
 
 // charges are the ProcessEvent calls: what the holder debited or rated, apart from provider-cost lookups.
@@ -54,6 +56,10 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 	switch r := reply.(type) {
 	case *string:
 		*r = utils.OK
+	case *float64:
+		if method == utils.APIerSv1TopUpOnce {
+			*r = f.filled
+		}
 	case *engine.Account:
 		a := args.(*utils.AttrGetAccount)
 		v, ok := f.balances[a.Tenant+"/"+a.Account]
@@ -156,7 +162,8 @@ func TestUsageTheCardDoesNotPriceMovesNoMoney(t *testing.T) {
 
 func TestCreditIsAppliedOncePerID(t *testing.T) {
 	eng := &fakeEngine{}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectCredit, "credit_topup.json")); err != nil {
+	if _, err := applyCredit(t.Context(), eng, decodeFixture(t, contract.SubjectCredit, "credit_topup.json").(*contract.Credit),
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got := eng.calls[0]
@@ -557,7 +564,8 @@ func st(p Parents) state {
 func TestCreditIsItsOwnBalanceAndTopUpsGoToMain(t *testing.T) {
 	eng := &fakeEngine{}
 	for _, f := range []string{"credit_plan.json", "credit_topup.json"} {
-		if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectCredit, f)); err != nil {
+		if _, err := applyCredit(t.Context(), eng, decodeFixture(t, contract.SubjectCredit, f).(*contract.Credit),
+			time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -633,9 +641,9 @@ func (e *noAccountEngine) Call(ctx context.Context, method string, args, reply a
 	return e.fakeEngine.Call(ctx, method, args, reply)
 }
 
-// What a charge took past every credit lands on the engine's own balance below zero: it is owed, not refused, so a
-// line the engine already debited is never lost (usage beyond a limit is always charged).
-func TestDebitsPastEveryCreditAreOwed(t *testing.T) {
+// What a charge took past every credit lands on the engine's own balance below zero: to billing that is the
+// account's one balance, with the top-ups, never refused, so a line the engine already debited is never lost.
+func TestDebitsPastEveryCreditAreTheBalanceGoingBelowZero(t *testing.T) {
 	ec := &engine.EventCost{AccountSummary: &engine.AccountSummary{BalanceSummaries: engine.BalanceSummaries{
 		{ID: creditPrefix + "plan-1", Type: utils.MetaMonetary, Initial: 0.02, Value: 0, Weight: 20},
 		{ID: mainBalance, Type: utils.MetaMonetary, Initial: 0.01, Value: 0, Weight: 10},
@@ -646,8 +654,33 @@ func TestDebitsPastEveryCreditAreOwed(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []contract.Debit{{Credit: "plan-1", Amount: "0.020000000"}, {TopUps: true, Amount: "0.010000000"},
-		{Owed: true, Amount: "0.050000000"}}
+		{TopUps: true, Amount: "0.050000000"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("debits %+v, want %+v", got, want)
+	}
+}
+
+// A credit fills the balance below zero first; a credit other than a top-up says what it filled, once per credit.
+func TestACreditSaysWhatItFilledOfTheNegative(t *testing.T) {
+	at := time.Date(2027, 1, 5, 0, 0, 3, 0, time.UTC)
+	eng := &fakeEngine{filled: 0.012}
+	plan := decodeFixture(t, contract.SubjectCredit, "credit_plan.json").(*contract.Credit)
+	fill, err := applyCredit(t.Context(), eng, plan, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &contract.Fill{V: contract.Version, Key: "fill:" + plan.CreditID, CreditID: plan.CreditID,
+		Tenant: plan.Tenant, Account: plan.Account, Amount: "0.012000000", At: at}
+	if !reflect.DeepEqual(fill, want) {
+		t.Fatalf("fill %+v, want %+v", fill, want)
+	}
+	// a top-up fills the same balance billing keeps: nothing to tell
+	if fill, err := applyCredit(t.Context(), eng, decodeFixture(t, contract.SubjectCredit,
+		"credit_topup.json").(*contract.Credit), at); err != nil || fill != nil {
+		t.Fatalf("top-up fill %+v (%v), want none", fill, err)
+	}
+	eng.filled = 0
+	if fill, err := applyCredit(t.Context(), eng, plan, at); err != nil || fill != nil {
+		t.Fatalf("fill %+v (%v), want none when nothing is below zero", fill, err)
 	}
 }

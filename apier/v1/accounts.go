@@ -432,9 +432,10 @@ type AttrTopUpOnce struct {
 	ExpiryTime time.Time
 }
 
-// TopUpOnce adds Value to the account's monetary balance BalanceID once per Key; it needs a DataDB that stores
+// TopUpOnce adds Value to the account once per Key: first to its default balance while that is below zero, the
+// rest to the monetary balance BalanceID. It replies what went to the default balance; it needs a DataDB that stores
 // money records.
-func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, reply *string) error {
+func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, reply *float64) error {
 	if missing := utils.MissingStructFields(attr, []string{utils.AccountField, "BalanceID", "Key"}); len(missing) != 0 {
 		return utils.NewErrMandatoryIeMissing(missing...)
 	}
@@ -445,11 +446,12 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 	if tnt == utils.EmptyString {
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
-	if _, err := engine.TopUpOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key,
-		engine.NewBalance{Weight: attr.Weight, ExpiryTime: attr.ExpiryTime}); err != nil {
+	filled, err := engine.TopUpOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key,
+		engine.NewBalance{Weight: attr.Weight, ExpiryTime: attr.ExpiryTime})
+	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
-	*reply = utils.OK
+	*reply = filled
 	return nil
 }
 

@@ -309,5 +309,9 @@ func applyAsHolder(t *testing.T, eng Engine, s state, msg any) ([]contract.Charg
 		s.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: a.Tenant, Account: a.Account}] =
 			Settings{Status: a.Status, BillingMethod: a.BillingMethod}
 	}
+	if c, ok := msg.(*contract.Credit); ok {
+		_, err := applyCredit(t.Context(), eng, c, time.Now())
+		return nil, err
+	}
 	return apply(t.Context(), eng, s, msg)
 }

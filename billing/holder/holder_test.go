@@ -142,3 +142,18 @@ func TestHandleStopsWhenThePositionMovedBack(t *testing.T) {
 		t.Fatalf("applied %d, want the recovered 3 kept", pos.applied)
 	}
 }
+
+// A credit that filled its account's balance below zero has the fill published before the message counts as applied.
+func TestHandlePublishesWhatACreditFilled(t *testing.T) {
+	eng := &fakeEngine{filled: 0.5}
+	pos := &fakePositions{}
+	h := newTestHolder(eng, pos)
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectCredit, readFixture(t, "credit_plan.json")); err != nil {
+		t.Fatal(err)
+	}
+	fills := h.Credit.Out.(*fakePublisher).fills
+	if len(fills) != 1 || fills[0].Amount != "0.500000000" || fills[0].Key != contract.FillKey(fills[0].CreditID) ||
+		pos.applied != 1 {
+		t.Fatalf("fills %+v, applied %d", fills, pos.applied)
+	}
+}

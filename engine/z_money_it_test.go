@@ -23,6 +23,7 @@ func TestMoneyWrite(t *testing.T) {
 	tests := map[string]func(*testing.T, string){
 		"ChangedAccountIsDebitedAgain":  testMoneyChangedAccountIsDebitedAgain,
 		"TopUpAppliesOncePerKey":        testMoneyTopUpAppliesOncePerKey,
+		"TopUpFillsTheNegativeFirst":    testMoneyTopUpFillsTheNegativeFirst,
 		"WithdrawalTakesOnceToZero":     testMoneyWithdrawalTakesOnceToZero,
 		"RepeatedDebitChargesOnce":      testMoneyRepeatedDebitChargesOnce,
 		"StaleAccountIsRefused":         testMoneyStaleAccountIsRefused,
@@ -332,5 +333,37 @@ func testMoneyTopUpAppliesOncePerKey(t *testing.T, backend string) {
 	}
 	if got := moneyBalanceID(t, dmMoney, "2002"); got != 7 {
 		t.Errorf("new account: want 7, got %v", got)
+	}
+}
+
+// A top-up first fills the default balance while it is below zero, once, and a repeat answers what the first filled.
+func testMoneyTopUpFillsTheNegativeFirst(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	if err := dmMoney.SetAccount(&Account{ID: "cgrates.org:1001", BalanceMap: map[string]Balances{
+		utils.MetaMonetary: {&Balance{Uuid: "def", ID: utils.MetaDefault, Value: -3}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		filled, err := TopUpOnce("cgrates.org", "1001", "credit_x", 5, "credit-1", NewBalance{Weight: 20})
+		if err != nil || filled != 3 {
+			t.Fatalf("top-up %d filled %v (%v), want 3", i, filled, err)
+		}
+	}
+	acc, err := dmMoney.GetAccount("cgrates.org:1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		if want := map[string]float64{utils.MetaDefault: 0, "credit_x": 2}[b.ID]; b.GetValue() != want {
+			t.Errorf("balance %s = %v, want %v", b.ID, b.GetValue(), want)
+		}
+	}
+	// nothing below zero: all goes to the balance named
+	if filled, err := TopUpOnce("cgrates.org", "1001", "credit_x", 4, "credit-2", NewBalance{}); err != nil ||
+		filled != 0 {
+		t.Fatalf("filled %v (%v), want 0", filled, err)
+	}
+	if got := moneyBalance(t, dmMoney); got != 6 {
+		t.Errorf("total %v, want 6", got)
 	}
 }

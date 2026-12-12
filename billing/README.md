@@ -107,7 +107,15 @@ An account's credits arrive one by one on `billing.in.credit`, each `{credit_id,
 Source is plan, topup, promotional, staff, goodwill, refund or free; a top-up never expires, every other source may.
 Top-ups go to the main balance. Every other credit is a monetary balance of its own, `credit_<credit_id>`, that
 stops being spent after `expires_at` (judged at each line's time; the engine drops an expired balance when it next
-writes the account). No credit goes below zero.
+writes the account).
+
+An account has one balance that may go below zero: work stops at zero credits, so only usage reported after that
+(a late line the engine still charges) takes past every credit, into the engine's default balance. To billing that is
+the top-ups' balance going negative (a charge's debit says `topups`); there is no separate amount owed. Every credit
+in fills the negative first (`APIerSv1.TopUpOnce`, in the same write): a top-up's fill stays inside that balance; any
+other credit's fill is published on `billing.out.fill` as `{key: "fill:<credit_id>", credit_id, amount, at}`, once per
+credit (a repeat answers what the first one filled), so the system of record moves it from that credit to the
+balance.
 
 A payment disputed or refunded after its credit was given comes back on `billing.in.withdrawal`,
 `{withdrawal_id, amount, credit_id?}`: the engine takes up to `amount` once per id from the main balance of
@@ -129,7 +137,7 @@ the call time its grants hold, capped by what is left of its org budgets after t
 would not cover one more `-grant-window` for each running call and one new call, at the highest running rate (with
 no call running, the highest rate the account has seen, else `-idle-rate`); credit expiring within one grant window
 does not count towards staying healthy; healthy again at `-recovery` times the threshold. Exhausted: nothing left, or
-the account is not active. No balance goes below zero: an account spends only the credit it has. A child's state is
+the account is not active. An account spends only the credit it has; only a late line takes it below zero. A child's state is
 the worse of its own and its parent's, and a child's calls also drain its parent at the `wholesale_rate` stamped at
 admission. A call is never stopped while a grant it holds covers it, also when that grant took the
 last credit: it runs the grant out, is refused the next one, and is stopped if it still runs once the grant is over.

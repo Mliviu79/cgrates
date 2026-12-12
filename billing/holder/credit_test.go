@@ -77,6 +77,12 @@ type fakePublisher struct {
 	notices  []contract.Notice
 	commands []command
 	charges  []contract.Charge
+	fills    []contract.Fill
+}
+
+func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
+	p.fills = append(p.fills, f)
+	return nil
 }
 
 func (p *fakePublisher) Charged(_ context.Context, c contract.Charge) error {

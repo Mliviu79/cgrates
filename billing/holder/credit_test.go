@@ -139,7 +139,7 @@ func (f *creditFixture) account(tenant, acc string, balance float64, parent *con
 		f.parents[contract.AccountRef{Tenant: tenant, Account: acc}] = *parent
 	}
 	if err := f.credit.OnAccount(f.t.Context(), &contract.Account{V: 1, Tenant: tenant, Account: acc,
-		Currency: "EUR", Status: contract.AccountActive, Parent: parent}); err != nil {
+		Status: contract.AccountActive, Parent: parent}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -243,7 +243,7 @@ func TestChildEntitlementCarriesItsParentsLines(t *testing.T) {
 	lines := func(n int, options string) {
 		t.Helper()
 		if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "r",
-			Currency: "EUR", Status: contract.AccountActive, Concurrency: &n, Options: json.RawMessage(options)}); err != nil {
+			Status: contract.AccountActive, Concurrency: &n, Options: json.RawMessage(options)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,7 +272,7 @@ func TestSuspendedAccountIsExhausted(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountSuspended}); err != nil {
+		Status: contract.AccountSuspended}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state("platform.a"); got != StateExhausted {
@@ -363,7 +363,7 @@ func TestSuspendedAccountGetsNoGrant(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountSuspended}); err != nil {
+		Status: contract.AccountSuspended}); err != nil {
 		t.Fatal(err)
 	}
 	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
@@ -377,7 +377,7 @@ func TestEntitlementCarriesConcurrency(t *testing.T) {
 	f.eng.balances["platform/a"] = 100
 	lines := 12
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-		Currency: "EUR", Status: contract.AccountActive, Concurrency: &lines,
+		Status: contract.AccountActive, Concurrency: &lines,
 		BillingMethod: contract.MethodUsage}); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestANewPlanReachesTheEntitlementThoughTheStateStays(t *testing.T) {
 	send := func(lines int, options string) {
 		t.Helper()
 		if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
-			Currency: "EUR", Status: contract.AccountActive, Concurrency: &lines,
+			Status: contract.AccountActive, Concurrency: &lines,
 			Options: json.RawMessage(options)}); err != nil {
 			t.Fatal(err)
 		}

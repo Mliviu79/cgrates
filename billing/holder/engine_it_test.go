@@ -128,7 +128,7 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 	parents := &RedisParents{Client: rc, Prefix: "billing_it_" + run + ":"}
 	reseller, customer := "acc-acme-"+run, "cust-"+run
 	account := func(tenant, acc string, parent *contract.AccountRef) *contract.Account {
-		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Currency: "EUR", Status: contract.AccountActive,
+		return &contract.Account{V: 1, Tenant: tenant, Account: acc, Status: contract.AccountActive,
 			Parent: parent, BillingMethod: contract.MethodUsage}
 	}
 	state := st(parents)
@@ -139,7 +139,7 @@ func TestEngineChargesAResellerCustomerAndTheReseller(t *testing.T) {
 	usage.Account, usage.LineID = customer, run+"/"+usage.LineID
 	topUp := func(tenant, acc string) *contract.Credit {
 		return &contract.Credit{V: 1, CreditID: run + tenant, Tenant: tenant, Account: acc, Amount: "10",
-			Currency: "EUR", Source: contract.SourceTopUp}
+			Source: contract.SourceTopUp}
 	}
 	for i, msg := range []any{
 		account("platform", reseller, nil), account("r-acme", customer, &contract.AccountRef{Tenant: "platform", Account: reseller}),
@@ -190,7 +190,7 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	account := "acc-" + run
 	topUp := func(id, amount string, expires *time.Time) *contract.Credit {
 		m := &contract.Credit{V: 1, CreditID: run + id, Tenant: "r-acme", Account: account, Amount: contract.Decimal(amount),
-			Currency: "EUR", Source: contract.SourceTopUp, ExpiresAt: expires}
+			Source: contract.SourceTopUp, ExpiresAt: expires}
 		if expires != nil {
 			m.Source = contract.SourcePlan
 		}
@@ -201,7 +201,7 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now() // credit is judged at the line's time
 	state := st(newFakeParents())
 	for i, m := range []any{
-		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
+		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Status: contract.AccountActive,
 			BillingMethod: contract.MethodUsage},
 		topUp("money", "10", nil),
 		topUp("old", "1", &past),
@@ -254,13 +254,13 @@ func debitsInSpendOrder(t *testing.T, addr, codec string) {
 	in := func(h time.Duration) *time.Time { x := time.Now().Add(h).Truncate(time.Second); return &x }
 	credit := func(id, source, amount string, expires *time.Time) *contract.Credit {
 		return &contract.Credit{V: 1, CreditID: run + id, Tenant: "r-acme", Account: account,
-			Amount: contract.Decimal(amount), Currency: "EUR", Source: source, ExpiresAt: expires}
+			Amount: contract.Decimal(amount), Source: source, ExpiresAt: expires}
 	}
 	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage) // 68 s at 0.024 per 60 s
 	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now()
 	state := st(newFakeParents())
 	for i, m := range []any{
-		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Currency: "EUR", Status: contract.AccountActive,
+		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Status: contract.AccountActive,
 			BillingMethod: contract.MethodUsage},
 		credit("topup", contract.SourceTopUp, "10", nil),
 		credit("goodwill", contract.SourceGoodwill, "0.01", nil),

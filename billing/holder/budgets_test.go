@@ -51,7 +51,7 @@ func (f *creditFixture) budgets(tenant, acc string, balance float64, budgets ...
 	f.t.Helper()
 	f.eng.balances[tenant+"/"+acc] = balance
 	if err := f.credit.OnAccount(f.t.Context(), &contract.Account{V: 1, Tenant: tenant, Account: acc,
-		Currency: "EUR", Status: contract.AccountActive, Budgets: budgets}); err != nil {
+		Status: contract.AccountActive, Budgets: budgets}); err != nil {
 		f.t.Fatal(err)
 	}
 }

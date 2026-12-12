@@ -162,7 +162,6 @@ type Credit struct {
 	Tenant    string     `json:"tenant"`
 	Account   string     `json:"account"`
 	Amount    Decimal    `json:"amount"`
-	Currency  string     `json:"currency"`
 	Source    string     `json:"source"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
@@ -188,17 +187,15 @@ type Withdrawal struct {
 	Account      string  `json:"account"`
 	CreditID     string  `json:"credit_id,omitempty"`
 	Amount       Decimal `json:"amount"`
-	Currency     string  `json:"currency"`
 }
 
 // Account is the current state of a billing account.
 type Account struct {
-	V        int      `json:"v"`
-	Tenant   string   `json:"tenant"`
-	Account  string   `json:"account"`
-	Currency string   `json:"currency"`
-	Status   string   `json:"status"`
-	Budgets  []Budget `json:"budgets"`
+	V       int      `json:"v"`
+	Tenant  string   `json:"tenant"`
+	Account string   `json:"account"`
+	Status  string   `json:"status"`
+	Budgets []Budget `json:"budgets"`
 	// Parent is the account charged a second time for this account's usage, at its own card: a reseller's account
 	// for its customers. A parent has no parent.
 	Parent *AccountRef `json:"parent,omitempty"`
@@ -470,8 +467,7 @@ func (m *Credit) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
 	}
-	if err := missing(map[string]string{"credit_id": m.CreditID, "tenant": m.Tenant, "account": m.Account,
-		"currency": m.Currency, "source": m.Source}); err != nil {
+	if err := missing(map[string]string{"credit_id": m.CreditID, "tenant": m.Tenant, "account": m.Account, "source": m.Source}); err != nil {
 		return err
 	}
 	if !m.Amount.positive() {
@@ -493,8 +489,8 @@ func (m *Withdrawal) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
 	}
-	if err := missing(map[string]string{"withdrawal_id": m.WithdrawalID, "tenant": m.Tenant, "account": m.Account,
-		"currency": m.Currency}); err != nil {
+	if err := missing(map[string]string{"withdrawal_id": m.WithdrawalID, "tenant": m.Tenant,
+		"account": m.Account}); err != nil {
 		return err
 	}
 	if !m.Amount.positive() {
@@ -540,8 +536,7 @@ func (m *Account) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
 	}
-	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account,
-		"currency": m.Currency}); err != nil {
+	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account}); err != nil {
 		return err
 	}
 	if m.Parent != nil {

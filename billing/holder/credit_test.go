@@ -342,6 +342,15 @@ func TestFinalReportReleasesTheRestOfAGrant(t *testing.T) {
 	if err != nil || reply.GrantedSeconds != 50 {
 		t.Fatalf("grant after release %+v (%v), want 50 s", reply, err)
 	}
+	// call ids reach the holder under their tenant ("<tenant>/<id>"): a grant id is the call id, then its seq
+	if err := f.credit.Report(t.Context(), &contract.GrantReport{V: 1, GrantID: "platform/g3/0",
+		CallID: "platform/g3", Final: true}, f.start); err != nil {
+		t.Fatalf("a call id holding '/': %v", err)
+	}
+	if err := f.credit.Report(t.Context(), &contract.GrantReport{V: 1, GrantID: "platform/g3/0",
+		CallID: "platform", Final: true}, f.start); err == nil {
+		t.Fatal("a grant reported for another call")
+	}
 }
 
 func TestSuspendedAccountGetsNoGrant(t *testing.T) {

@@ -109,7 +109,11 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	if !rep.Final {
 		return nil // the call keeps its grant; its usage lines settle what it used
 	}
-	callID, _, _ := strings.Cut(rep.GrantID, "/")
+	// a grant id is its call's id, which may itself hold '/', then "/<seq>"
+	callID := rep.GrantID
+	if i := strings.LastIndex(rep.GrantID, "/"); i >= 0 {
+		callID = rep.GrantID[:i]
+	}
 	if callID != rep.CallID {
 		return fmt.Errorf("%w: grant %s is not of call %s", contract.ErrInvalid, rep.GrantID, rep.CallID)
 	}

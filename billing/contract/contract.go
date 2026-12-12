@@ -269,7 +269,7 @@ func checkResources(rs []Resource) error {
 	return nil
 }
 
-// Budget caps what the account (ScopeOrg, no Kind or ID) or one of its resources (ScopeResource, its Kind and ID)
+// Budget caps what the account (ScopeAccount, no Kind or ID) or one of its resources (ScopeResource, its Kind and ID)
 // spends from its credits in a period: a day or a week (in the account's TimeZone, starting at its Anchor's time of
 // day), the billing cycle (from the Anchor's anniversaries) or overall. A resource holds at most one budget per
 // period. At 0 the work it covers stops. WarnAt lists the percentages of the budget at which the user is warned; empty
@@ -285,7 +285,7 @@ type Budget struct {
 
 // Budget scopes and periods.
 const (
-	ScopeOrg      = "org"
+	ScopeAccount  = "account"
 	ScopeResource = "resource"
 
 	PeriodDay     = "day"
@@ -507,12 +507,12 @@ func checkBudgets(budgets []Budget) error {
 	seen := map[[4]string]bool{}
 	for i, b := range budgets {
 		switch {
-		case b.Scope == ScopeOrg && (b.Kind != "" || b.ID != ""):
-			return fmt.Errorf("budgets[%d]: an org budget covers the account and names no resource", i)
+		case b.Scope == ScopeAccount && (b.Kind != "" || b.ID != ""):
+			return fmt.Errorf("budgets[%d]: an account budget covers the account and names no resource", i)
 		case b.Scope == ScopeResource && (!kindPattern.MatchString(b.Kind) || b.ID == ""):
 			return fmt.Errorf("budgets[%d]: a resource budget names its resource's kind (a lower-case name) and id", i)
-		case b.Scope != ScopeOrg && b.Scope != ScopeResource:
-			return fmt.Errorf("budgets[%d].scope %q is neither org nor resource", i, b.Scope)
+		case b.Scope != ScopeAccount && b.Scope != ScopeResource:
+			return fmt.Errorf("budgets[%d].scope %q is neither account nor resource", i, b.Scope)
 		}
 		switch b.Period {
 		case PeriodDay, PeriodWeek, PeriodCycle, PeriodOverall:

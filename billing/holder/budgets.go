@@ -112,7 +112,7 @@ type spentEntry struct {
 	end   time.Time
 }
 
-// budgetResource is the Key of the resource a budget limits; "" for an org budget.
+// budgetResource is the Key of the resource a budget limits; "" for an account budget.
 func budgetResource(b contract.Budget) string {
 	if b.Scope != contract.ScopeResource {
 		return ""
@@ -175,8 +175,8 @@ func keysOf(rs []contract.Resource) []string {
 	return out
 }
 
-// OnCharge counts a charge taken from the account's credits against its budgets: an own charge against the org's
-// budgets and each of its resources', a wholesale charge (the parent paying for a child) against the parent's org
+// OnCharge counts a charge taken from the account's credits against its budgets: an own charge against the account's
+// budgets and each of its resources', a wholesale charge (the parent paying for a child) against the parent's account
 // budgets.
 // A charge is counted once per budget period, also when it is applied again. Crossing a warning percentage tells the
 // account's owner.
@@ -195,7 +195,7 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 	if err != nil {
 		return err
 	}
-	uses, err := c.budgets(ctx, ref, a, contract.ScopeOrg, "", ch.OccurredAt)
+	uses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.OccurredAt)
 	if err != nil {
 		return err
 	}

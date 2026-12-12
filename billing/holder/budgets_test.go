@@ -67,7 +67,7 @@ func (f *creditFixture) answerIn(callID string, rate string, resources ...contra
 
 func TestAnOrgBudgetStopsTheAccountWithCreditLeft(t *testing.T) {
 	f := newCreditFixture(t)
-	f.budgets("platform", "a", 100, contract.Budget{Scope: contract.ScopeOrg, Amount: "1",
+	f.budgets("platform", "a", 100, contract.Budget{Scope: contract.ScopeAccount, Amount: "1",
 		Period: contract.PeriodOverall})
 	f.answer("c1", "platform", "a", "0.01")
 	f.at(50)
@@ -139,7 +139,7 @@ func TestAResourceBudgetStopsOnlyItsCalls(t *testing.T) {
 func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 	f := newCreditFixture(t)
 	f.budgets("platform", "a", 100,
-		contract.Budget{Scope: contract.ScopeOrg, Amount: "10", Period: contract.PeriodCycle, WarnAt: []int{50, 90}},
+		contract.Budget{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodCycle, WarnAt: []int{50, 90}},
 		contract.Budget{Scope: contract.ScopeResource, Kind: "campaign", ID: "x", Amount: "4",
 			Period: contract.PeriodOverall, WarnAt: []int{50}})
 	charge := func(key, cost string, resources ...contract.Resource) {
@@ -163,10 +163,10 @@ func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 			warnings[n.Scope+"/"+about+"/"+n.Period+"/"+string(rune('0'+n.Percent/10))]++
 		}
 	}
-	if len(warnings) != 2 || warnings["resource/campaign/x/overall/5"] != 1 || warnings["org//cycle/5"] != 1 {
-		t.Fatalf("warnings %v, want campaign x at 50%% and the org at 50%%, once each", warnings)
+	if len(warnings) != 2 || warnings["resource/campaign/x/overall/5"] != 1 || warnings["account//cycle/5"] != 1 {
+		t.Fatalf("warnings %v, want campaign x at 50%% and the account at 50%%, once each", warnings)
 	}
-	// 6 of 10 spent: a call at 0.01/s has 4 left of the org budget, 1 of campaign x's
+	// 6 of 10 spent: a call at 0.01/s has 4 left of the account budget, 1 of campaign x's
 	reply, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g", Tenant: "platform",
 		Account: "a", Resources: []contract.Resource{agentA, campX}, CardVersion: "c", Rate: "0.01",
 		WantSeconds: 300}, time.Now())

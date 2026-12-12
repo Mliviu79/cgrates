@@ -110,7 +110,7 @@ type account struct {
 	// lastRate is the highest rate of a call seen on the account, for the low threshold with no call running.
 	lastRate float64
 	credit   float64 // what the credits alone had left at the last evaluation
-	own      string  // the state from this account's own credit and org budgets
+	own      string  // the state from this account's own credit and account budgets
 	state    string  // the state pushed: the worse of its own and its parent's
 	// resOwn and res are each budgeted resource's own state and the state pushed for it, by resource Key.
 	resOwn map[string]string
@@ -378,11 +378,11 @@ type scope struct {
 
 // evaluate derives what the account and each of its budgeted resources can still spend: its credits less its calls'
 // estimated cost and the call time its grants hold (for a parent, also its children's calls at their wholesale rate),
-// capped by what is left of its org budgets; a resource is capped further by what is left of its own budgets after the
+// capped by what is left of its account budgets; a resource is capped further by what is left of its own budgets after the
 // calls belonging to it. It also returns what the credits alone have left.
 func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (scope,
 	map[string]scope, float64, error) {
-	var org scope
+	var acct scope
 	var held float64
 	camp := map[string]*scope{}
 	campHeld := map[string]float64{}
@@ -396,8 +396,8 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		if call.EndedAt.IsZero() {
 			running = 1
 		}
-		org.running += running
-		org.maxRate = max(org.maxRate, call.Rate)
+		acct.running += running
+		acct.maxRate = max(acct.maxRate, call.Rate)
 		for _, id := range keysOf(call.Resources) {
 			if s, ok := camp[id]; ok {
 				s.running += running
@@ -412,20 +412,20 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		}
 		for _, call := range child.calls {
 			if call.EndedAt.IsZero() {
-				org.running++
+				acct.running++
 			}
 			held += call.WholesaleRate * call.heldSeconds(now)
-			org.maxRate = max(org.maxRate, call.WholesaleRate)
+			acct.maxRate = max(acct.maxRate, call.WholesaleRate)
 		}
 	}
 	credit := a.balance - held
-	orgUses, err := c.budgets(ctx, ref, a, contract.ScopeOrg, "", now)
+	accountUses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", now)
 	if err != nil {
 		return scope{}, nil, 0, err
 	}
-	left := within(orgUses, held)
-	org.avail = min(credit, left)
-	org.lowAvail = min(credit-a.soon, left)
+	left := within(accountUses, held)
+	acct.avail = min(credit, left)
+	acct.lowAvail = min(credit-a.soon, left)
 	out := make(map[string]scope, len(camp))
 	for id, s := range camp {
 		uses, err := c.budgets(ctx, ref, a, contract.ScopeResource, id, now)
@@ -433,11 +433,11 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 			return scope{}, nil, 0, err
 		}
 		left := within(uses, campHeld[id])
-		s.avail = min(org.avail, left)
-		s.lowAvail = min(org.lowAvail, left)
+		s.avail = min(acct.avail, left)
+		s.lowAvail = min(acct.lowAvail, left)
 		out[id] = *s
 	}
-	return org, out, credit, nil
+	return acct, out, credit, nil
 }
 
 // heldSeconds is the call time counted against its account: spent since answer, and granted but not yet spent.
@@ -495,17 +495,17 @@ func (c *Credit) ownState(ctx context.Context, ref contract.AccountRef, a *accou
 		}
 		return 0, nil
 	}
-	org, campScopes, credit, err := c.evaluate(ctx, ref, a, now)
+	acct, campScopes, credit, err := c.evaluate(ctx, ref, a, now)
 	if err != nil {
 		return 0, err
 	}
-	a.own, a.credit = c.judge(a.own, org, a.lastRate), credit
+	a.own, a.credit = c.judge(a.own, acct, a.lastRate), credit
 	next := make(map[string]string, len(campScopes))
 	for id, s := range campScopes {
 		next[id] = worse(c.judge(a.resOwn[id], s, a.lastRate), a.own)
 	}
 	a.resOwn = next
-	return org.avail, nil
+	return acct.avail, nil
 }
 
 // refresh derives the account's state and pushes it when it changed. A child's state is the worse of its own and
@@ -561,12 +561,12 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 			continue
 		}
 		child := c.accounts[childRef]
-		org, _, _, err := c.evaluate(ctx, childRef, child, now)
+		acct, _, _, err := c.evaluate(ctx, childRef, child, now)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, c.push(ctx, childRef, child, worse(child.own, parentOwn), org.avail, now))
+		errs = append(errs, c.push(ctx, childRef, child, worse(child.own, parentOwn), acct.avail, now))
 	}
 	return errors.Join(errs...)
 }
@@ -660,7 +660,7 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		case after == StateExhausted:
 			reason := "credit_exhausted"
 			if state != StateExhausted || (a.own == StateExhausted && a.credit > 0 &&
-				a.settings.Status == contract.AccountActive) { // a resource's budget, or the org's, is spent
+				a.settings.Status == contract.AccountActive) { // a resource's budget, or the account's, is spent
 				reason = "budget_exhausted"
 			}
 			if call.GrantedUntil.After(now) && a.settings.Status == contract.AccountActive {

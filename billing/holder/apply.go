@@ -47,6 +47,10 @@ var errRating = errors.New("usage line not rated")
 // errNoPrice is a line whose card has no row for its model and dimension.
 var errNoPrice = fmt.Errorf("%w: no price on the card", errRating)
 
+// errOtherDimensions is an errNoPrice whose model the card does price, on other dimensions: the provider reports more
+// of its usage than the card chooses to charge.
+var errOtherDimensions = fmt.Errorf("%w: the model is priced on other dimensions", errNoPrice)
+
 // noAccount tells whether the engine's answer says the line's account does not exist: no account message created it.
 // Retrying cannot help and would hold up every message behind the line, so the line is refused and kept.
 func noAccount(v any) bool {
@@ -178,11 +182,16 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	out, err := chargeItem(ctx, pr, payers, m, m.LineID, contract.MethodUsage)
 	if errors.Is(err, errNoPrice) {
 		// a dimension the card does not price moves no money: providers report more of their usage than a card
-		// needs to price, and one unpriced dimension must not hold up every line behind it. It is told, so a model
-		// the catalogue lacks is not charged nothing unseen.
+		// needs to price, and one unpriced dimension must not hold up every line behind it. A model the card prices
+		// on none of its dimensions is warned of, so a model the catalogue lacks is not charged nothing unseen; a
+		// dimension the card leaves out of a priced model is its choice.
 		if st.Log != nil {
-			st.Log.Warn("usage line not priced", "line", m.LineID, "provider", m.Provider, "model", m.Model,
-				"dimension", m.Dimension, "key_owner", m.KeyOwner, "reason", err.Error())
+			level := slog.LevelWarn
+			if errors.Is(err, errOtherDimensions) {
+				level = slog.LevelDebug
+			}
+			st.Log.Log(ctx, level, "usage line not priced", "line", m.LineID, "provider", m.Provider, "model",
+				m.Model, "dimension", m.Dimension, "key_owner", m.KeyOwner, "reason", err.Error())
 		}
 		out, err = nil, nil
 	}
@@ -364,7 +373,11 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	}
 	row, ok := sheet.rowOf(m.Dimension)
 	if !ok {
-		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
+		missing := errNoPrice
+		if len(sheet.sheet.Prices) > 0 {
+			missing = errOtherDimensions
+		}
+		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", missing, key, p.card,
 			m.Dimension, m.Provider, m.Model)
 	}
 	billed := bill && m.KeyOwner == contract.KeyOwnerPlatform

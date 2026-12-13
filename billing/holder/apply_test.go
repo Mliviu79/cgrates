@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
 	"slices"
@@ -147,16 +148,47 @@ func TestUnratedUsageFails(t *testing.T) {
 	}
 }
 
+// levels records the level of each log record.
+type levels struct{ seen []slog.Level }
+
+func (l *levels) Enabled(context.Context, slog.Level) bool { return true }
+func (l *levels) Handle(_ context.Context, r slog.Record) error {
+	l.seen = append(l.seen, r.Level)
+	return nil
+}
+func (l *levels) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *levels) WithGroup(string) slog.Handler      { return l }
+
+// A dimension the card leaves out moves no money. It is told at debug when the card prices the model on other
+// dimensions, and warned of when the card prices the model on none.
 func TestUsageTheCardDoesNotPriceMovesNoMoney(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375}
-	s := stMethod(contract.MethodUsage)
-	s.Sheets.(*fakeSheets).unpriced["card-7/gpt-4o-mini|text_in"] = true
-	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
-	if err != nil {
-		t.Fatalf("apply error = %v, want the line taken with no charge", err)
-	}
-	if len(charges) != 0 {
-		t.Fatalf("charges = %+v, want none", charges)
+	for _, tc := range []struct {
+		name     string
+		unpriced []string
+		want     slog.Level
+	}{
+		{"other dimensions priced", []string{"text_in"}, slog.LevelDebug},
+		{"model not priced", []string{"text_in", "text_out", contract.DimensionCallSeconds}, slog.LevelWarn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &fakeEngine{cost: 0.000375}
+			s := stMethod(contract.MethodUsage)
+			for _, d := range tc.unpriced {
+				s.Sheets.(*fakeSheets).unpriced["card-7/gpt-4o-mini|"+d] = true
+			}
+			logged := &levels{}
+			s.Log = slog.New(logged)
+			charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+			if err != nil {
+				t.Fatalf("apply error = %v, want the line taken with no charge", err)
+			}
+			if len(charges) != 0 {
+				t.Fatalf("charges = %+v, want none", charges)
+			}
+			if !slices.Equal(logged.seen, []slog.Level{tc.want}) {
+				t.Fatalf("logged at %v, want %v", logged.seen, tc.want)
+			}
+		})
 	}
 }
 

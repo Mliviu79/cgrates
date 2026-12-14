@@ -99,6 +99,9 @@ func row(dimension, unit, price string) contract.SheetRow {
 	return contract.SheetRow{Dimension: dimension, Unit: contract.Decimal(unit), UnitPrice: contract.Decimal(price)}
 }
 
+// ownModel is the model the tests' seller names its own items (role base) by.
+const ownModel = "platform"
+
 func newFakeSheets() *fakeSheets {
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	cost := func(dimension, unit, price string) contract.SheetRow {
@@ -113,7 +116,7 @@ func newFakeSheets() *fakeSheets {
 			"*/gpt-4.1":           {row(contract.DimensionCallSeconds, "60", "0.10")},
 			"*/eleven_flash_v2_5": {row("characters", "1000", "0.15"), row("seconds", "60", "0.01")},
 			"*/outbound":          {row("seconds", "60", "0.024")},
-			"*/" + platformModel: {row(contract.DimensionCallSeconds, "60", "0.05"),
+			"*/" + ownModel: {row(contract.DimensionCallSeconds, "60", "0.05"),
 				row(contract.DimensionTransfer, "1", "0.10"), row(contract.DimensionBurstSeconds, "60", "0.02")},
 		},
 		costs: map[string][]contract.SheetRow{
@@ -153,11 +156,11 @@ func TestAnUnstampedCallTakesTheAccountsCardAndEstimatedRate(t *testing.T) {
 	store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9"}
 
 	answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered_unstamped.json").(*contract.CallAnswered)
-	answered.Models = []string{"gpt-4o-mini", "gpt-4o-mini", "unpriced-model"}
+	answered.Models = []string{ownModel, "gpt-4o-mini", "gpt-4o-mini", "unpriced-model"}
 	if _, err := apply(t.Context(), eng, s, answered); err != nil {
 		t.Fatal(err)
 	}
-	// 0.05/60 for the platform + 0.08/60 for the model, counted once; a model without a per-minute row adds nothing
+	// 0.05/60 for the seller's own model + 0.08/60 for the model, counted once; a model without a per-minute row adds nothing
 	if answered.CardVersion != "card-9" || answered.Rate != "0.002166666667" {
 		t.Fatalf("answer stamped %q at %q, want card-9 at 0.13/60", answered.CardVersion, answered.Rate)
 	}
@@ -192,8 +195,8 @@ func TestAResellersCustomersCallIsStampedWithBothCards(t *testing.T) {
 	store.settings[customer] = Settings{Status: contract.AccountActive, CardVersion: "retail"}
 	store.settings[reseller] = Settings{Status: contract.AccountActive, CardVersion: "wholesale"}
 	sheets := s.Sheets.(*fakeSheets)
-	sheets.prices["retail/"+platformModel] = []contract.SheetRow{row(contract.DimensionCallSeconds, "1", "0.002")}
-	sheets.prices["wholesale/"+platformModel] = []contract.SheetRow{row(contract.DimensionCallSeconds, "1", "0.001")}
+	sheets.prices["retail/"+ownModel] = []contract.SheetRow{row(contract.DimensionCallSeconds, "1", "0.002")}
+	sheets.prices["wholesale/"+ownModel] = []contract.SheetRow{row(contract.DimensionCallSeconds, "1", "0.001")}
 
 	answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered_unstamped.json").(*contract.CallAnswered)
 	if _, err := apply(t.Context(), &fakeEngine{}, s, answered); err != nil {

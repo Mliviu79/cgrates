@@ -46,12 +46,12 @@ its card and to the parent at `wholesale_card_version`, each with its own key. P
 
 ## Billing methods and provider cost
 
-A call reports its duration once (dimension `call_seconds`, role `base`, model `platform`) and its usage per model
+A call reports its duration once (dimension `call_seconds`, role `base`, at the seller's own model, named as the
+seller likes) and its usage per model
 (tokens, characters, audio seconds, in whatever unit each provider bills). A model's card rows hold its usage prices
 and its per-minute price (dimension `call_seconds`). The account's `billing_method`, kept by the holder from the
-account message (`minute`, the default, or `usage`), decides what takes money. The duration at the platform's
-per-minute price is the call's base and is taken under either method, and so is every other line of model
-`platform`: a transfer that reached its destination (`transfer`, count 1) and the length of the call's stored
+account message (`minute`, the default, or `usage`), decides what takes money. The duration at the seller's own
+per-minute price is the call's base and is taken under either method, and so is every other line of role `base`: a transfer that reached its destination (`transfer`, count 1) and the length of the call's stored
 recording (`recording_seconds`), each at the card's row for it (none: nothing taken). On top of the base:
 
 - minute: the duration at the per-minute price of each model the call's usage names (key
@@ -60,14 +60,14 @@ recording (`recording_seconds`), each at the card's row for it (none: nothing ta
 - usage: each usage line at its usage price; the models' per-minute items are only priced.
 
 Both are priced either way, so switching methods needs no new data and both can be compared on real calls. A model
-the card has no per-minute row for (a carrier's seconds, say) adds nothing per minute. Only lines paid with our key
-(`key_owner` platform) take money; a reseller's customer's lines are charged to the parent at its own method.
+the card has no per-minute row for (a carrier's seconds, say) adds nothing per minute. Only lines paid with the seller's
+key (`key_owner` seller) take money; a child tenant's customer's lines are charged to the parent at its own method.
 
-Provider cost: a usage line paid with our key carries what the provider bills us for it: the base price of the
+Provider cost: a usage line paid with the seller's key carries what the provider bills the seller for it: the base price of the
 provider's model on the call's sheet (below), from the system of record's model catalogue, nothing debited. The charge
 names when that base price took effect (`cost_from`). A dimension with no base price has no provider cost. The cost
-goes as `provider_cost` on the charge to the account that pays us: the account's own charge, or for a reseller's
-customer the reseller's wholesale charge, so a reseller's tenant never carries our cost. What was charged less the
+goes as `provider_cost` on the charge to the topmost payer: the account's own charge, or for a child tenant's
+customer the parent's wholesale charge, so a child tenant never carries its parent's cost. What was charged less the
 provider cost is the call's profit or loss.
 
 ## Sheets: a call's prices, asked for when needed
@@ -96,8 +96,8 @@ usage line) fixes its stamp (`<prefix>stamp:<call id>`, kept as long as the call
 for a reseller's customer, the parent's, with the per-second rates its credit states count. A sender may name them
 (`card_version`, `wholesale_card_version`, `rate`, `wholesale_rate`); what it leaves empty comes from the card each
 account is on (the account message's `card_version`) and, for a rate, from that card's per-minute prices (dimension
-`call_seconds`): the platform's row plus the row of each model in the answer's or grant's `models` (the models the
-call uses with our key), each from its sheet. The runtime names none of them: prices stay in billing. A call of an
+`call_seconds`): the row of each model in the answer's or grant's `models` (the models the call uses, the seller's
+own model of its base items among them), each from its sheet. The producer names no price: prices stay in billing. A call of an
 account on no card is refused. The stamp also keeps when the call was answered (else when the holder first saw it):
 the time its sheets are asked for.
 

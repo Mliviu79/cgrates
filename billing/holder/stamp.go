@@ -18,8 +18,8 @@ import (
 // Stamp is what a call is priced with for its whole life: the account's card and its parent's, the time the cards'
 // prices are read at, and the per-second rates its credit states count. The first message of a call that the holder
 // sees fixes it: a sender may name the cards and rates itself; what it leaves empty comes from the card each account
-// is on (its account message's card_version) and, for a rate, from the card's per-minute prices of the platform and
-// of the call's models.
+// is on (its account message's card_version) and, for a rate, from the card's per-minute prices of the call's models
+// (the seller's own model of its base items among them).
 type Stamp struct {
 	// At is when the call was answered (else when the holder first saw it): its prices are the cards' prices then.
 	At            time.Time        `json:"at,omitzero"`
@@ -48,9 +48,6 @@ type Cards interface {
 	Sheet(ctx context.Context, id string) (*contract.Sheet, error)
 	Accruals
 }
-
-// platformModel is the model of a card's row for the platform's own per-minute price, the call's base.
-const platformModel = contract.ModelPlatform
 
 // stampOf returns the call's stamp: the stored one, else one made from what the message names and the accounts'
 // cards, stored for the call's later messages.
@@ -131,11 +128,11 @@ func cardOf(ctx context.Context, st state, ref contract.AccountRef) (string, err
 	return s.CardVersion, nil
 }
 
-// estimate is what a call costs per second at the card: the per-minute prices of the platform and of each model.
+// estimate is what a call costs per second at the card: the per-minute prices of each of its models.
 func estimate(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card string,
 	models []string) (contract.Decimal, error) {
 	sum := new(big.Rat)
-	for _, m := range slices.Compact(slices.Sorted(slices.Values(append([]string{platformModel}, models...)))) {
+	for _, m := range slices.Compact(slices.Sorted(slices.Values(models))) {
 		p, err := sheetFor(ctx, eng, st, callID, at, tenant, card, "", m)
 		if err != nil {
 			return "", err

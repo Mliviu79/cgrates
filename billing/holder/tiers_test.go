@@ -180,7 +180,7 @@ func TestLinesThatTakeNoMoneyCountApart(t *testing.T) {
 	s := tieredState(t, contract.AccumulateAccount)
 	paid := usageLine(t, "c1/llm/text_in/1", "2000")
 	own := usageLine(t, "c1/llm/text_in/2", "2000")
-	own.KeyOwner = contract.KeyOwnerTenant
+	own.KeyOwner = contract.KeyOwnerCustomer
 	for _, m := range []*contract.Usage{paid, own} {
 		if _, err := apply(t.Context(), eng, s, m); err != nil {
 			t.Fatal(err)

@@ -125,13 +125,13 @@ type payer struct {
 }
 
 // applyUsage prices a call's line for the account and, when it has one, its parent, and takes money as each one's
-// billing method says. A call reports its duration once (dimension call_seconds, priced at the platform's
-// per-minute row) and its usage per model. The duration at the platform's row is the base and is charged under
-// either method. Per minute, the duration is also charged at the per-minute row of each model the call used (key
+// billing method says. A call reports its duration once (dimension call_seconds, priced at the per-minute row of the
+// seller's own model) and its usage per model. The duration at that row is the base and is charged under either
+// method. Per minute, the duration is also charged at the per-minute row of each model the call used (key
 // <duration line>/<role>/<model>), and the usage is only priced; per usage, the usage is charged and the models'
 // per-minute items only priced. Either way both are priced, so the methods can be compared on real calls. Only
-// lines paid with our key take money. The platform's other items (contract.ModelPlatform) are charged under either
-// method too.
+// lines paid with the seller's key take money. The seller's other own items (contract.RoleBase) are charged under
+// either method too.
 func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
 	payers, err := payersOf(ctx, st, m)
 	if err != nil {
@@ -172,8 +172,8 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		}
 		return out, nil
 	}
-	if m.Model == contract.ModelPlatform {
-		return platformItem(ctx, pr, payers, m)
+	if m.Role == contract.RoleBase {
+		return baseItem(ctx, pr, payers, m)
 	}
 	out, err := chargeItem(ctx, pr, payers, m, m.LineID, contract.MethodUsage)
 	if errors.Is(err, errNoPrice) {
@@ -189,10 +189,11 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	if err != nil {
 		return nil, err
 	}
-	if m.KeyOwner == contract.KeyOwnerPlatform && len(out) > 0 {
-		// the provider cost goes on the charge to the account that pays us: the platform's margin is read there, and
-		// a reseller's own tenant never carries what the line cost us; a dimension with no base price has no known
-		// cost. The base price is the same at every card, so the sheet of the account that pays us tells it.
+	if m.KeyOwner == contract.KeyOwnerSeller && len(out) > 0 {
+		// the provider cost goes on the charge to the topmost payer, the account of the tenant whose key paid the
+		// provider: its margin is read there, and a child tenant never carries what the line cost its parent; a
+		// dimension with no base price has no known cost. The catalogue's cost is the same at every card, so that
+		// payer's sheet tells it.
 		p, err := pr.sheet(ctx, payers[len(payers)-1], m)
 		if err != nil {
 			return nil, err
@@ -216,10 +217,10 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	return out, nil
 }
 
-// platformItem charges one of the platform's own items other than the call's duration, a transfer or a stored
+// baseItem charges one of the seller's own items (RoleBase) other than the call's duration, a transfer or a stored
 // recording's seconds, under either billing method. It is no model's usage, so it adds no per-minute item, and has no
 // provider cost. A card with no row for it moves no money.
-func platformItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage) ([]contract.Charge, error) {
+func baseItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage) ([]contract.Charge, error) {
 	out, err := chargeItem(ctx, pr, payers, m, m.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		return nil, nil
@@ -289,7 +290,7 @@ func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, e
 	return s.BillingMethod, nil
 }
 
-// anyMethod marks an item every billing method takes money for: the platform's own items.
+// anyMethod marks an item every billing method takes money for: the seller's own items (contract.RoleBase).
 const anyMethod = ""
 
 // chargeItem prices one item for every payer, taking money from those whose method is the item's.
@@ -353,7 +354,7 @@ func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced
 }
 
 // charge prices a line for a payer at the call's sheet of the line's model and, when bill is set and the line is paid
-// with our key, takes the price from the account; otherwise the line is only rated. A unit row rates the line's count;
+// with the seller's key, takes the price from the account; otherwise the line is only rated. A unit row rates the line's count;
 // a tiered row rates the amount its accumulation says the line adds (tiers.go). A dimension the sheet has no price
 // for is errNoPrice. A sheet the engine lost is loaded again.
 func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
@@ -367,7 +368,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
 			m.Dimension, m.Provider, m.Model)
 	}
-	billed := bill && m.KeyOwner == contract.KeyOwnerPlatform
+	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	var usage time.Duration
 	adjustment := new(big.Rat)
 	if row.Tiered() {
@@ -409,7 +410,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 // usage is what the engine rates: the line's count at a unit row, its amount at a tiered row's amount plan.
 func rate(ctx context.Context, eng Engine, m *contract.Usage, usage time.Duration, tenant, account, sheetID,
 	key string, bill bool) (contract.Charge, error) {
-	billed := bill && m.KeyOwner == contract.KeyOwnerPlatform
+	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	reqType := utils.MetaRated
 	if billed {
 		reqType = utils.MetaPostpaid

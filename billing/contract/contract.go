@@ -64,10 +64,10 @@ func checkIDs(tenant, account string) error {
 type KeyOwner string
 
 const (
-	// KeyOwnerPlatform is our key: the line moves money.
-	KeyOwnerPlatform KeyOwner = "platform"
-	// KeyOwnerTenant is the tenant's own key: the line is rated and moves no money.
-	KeyOwnerTenant KeyOwner = "tenant"
+	// KeyOwnerSeller is the seller's key (the tenant's): the line moves money.
+	KeyOwnerSeller KeyOwner = "seller"
+	// KeyOwnerCustomer is the customer's own key (the account's): the line is rated and moves no money.
+	KeyOwnerCustomer KeyOwner = "customer"
 )
 
 // CallAnswered starts a call's connected time; the key is CallID.
@@ -83,11 +83,12 @@ type CallAnswered struct {
 	CardVersion          string `json:"card_version,omitempty"`
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
 	// Rate is what the call costs the account per second, for the credit states. Empty: the holder estimates it
-	// from the card's per-minute rows of the platform and of Models.
+	// from the card's per-minute rows of Models.
 	Rate Decimal `json:"rate,omitempty"`
 	// WholesaleRate is what the call costs the account's parent per second; estimated like Rate when empty.
 	WholesaleRate Decimal `json:"wholesale_rate,omitempty"`
-	// Models are the models the call uses with the platform's key, whose per-minute rows the estimate adds.
+	// Models are the models the call uses, the seller's own model of its base items (RoleBase) included, whose
+	// per-minute rows the estimate adds.
 	Models     []string  `json:"models,omitempty"`
 	AnsweredAt time.Time `json:"answered_at"`
 }
@@ -123,10 +124,10 @@ type Usage struct {
 }
 
 // Billing methods: how an account pays for its calls, kept by billing (Account.BillingMethod), never by the line.
-// A call reports its duration once (dimension DimensionCallSeconds, role base, model platform: the platform's
+// A call reports its duration once (dimension DimensionCallSeconds, role RoleBase, at the seller's own model: its
 // per-minute item) and its usage per model (tokens, characters, audio seconds, in whatever unit each provider
 // bills); each model's card row has a usage price and a per-minute price. Per minute, the call's duration is charged
-// at the platform's per-minute price and at the per-minute price of each model the call's usage names; per usage,
+// at the seller's per-minute price and at the per-minute price of each model the call's usage names; per usage,
 // each usage line is charged at its usage price. The other method is still priced, so either can be switched on with
 // the data already recorded. The usage priced at the provider's base price (Charge.ProviderCost) against what was
 // charged is the call's profit or loss.
@@ -138,11 +139,12 @@ const (
 // DimensionCallSeconds is the dimension of a call's duration line, sent once per call.
 const DimensionCallSeconds = "call_seconds"
 
-// ModelPlatform is the model of the platform's own items: the call's duration (DimensionCallSeconds), its burst
-// seconds and every other line a call reports at role base and provider npathi, such as a transfer (DimensionTransfer)
-// or the seconds of its stored recording (DimensionRecordingSeconds). A platform item is charged under either billing
-// method at the card's row for it; a card with no row for its dimension moves no money for it.
-const ModelPlatform = "platform"
+// RoleBase is the role of a seller's own items of a call: its duration (DimensionCallSeconds), its burst seconds and
+// every other line it reports that no provider's model serves, such as a transfer (DimensionTransfer) or the seconds
+// of its stored recording (DimensionRecordingSeconds). The seller names their provider and model as it likes; billing
+// prices them at the card's rows for that model. A base item is charged under either billing method, adds no
+// per-minute item and has no provider cost; a card with no row for its dimension moves no money for it.
+const RoleBase = "base"
 
 // DimensionTransfer counts a call's transfers that reached their destination, one line per transfer.
 const DimensionTransfer = "transfer"
@@ -348,7 +350,7 @@ type SheetRequest struct {
 }
 
 // Sheet answers a SheetRequest: Prices are what the card charges per dimension, Costs what the provider bills the
-// platform for them (the base prices). Error says why there is no sheet, such as a card the system does not know.
+// seller for them (the base prices). Error says why there is no sheet, such as a card the system does not know.
 type Sheet struct {
 	V           int        `json:"v"`
 	Tenant      string     `json:"tenant"`
@@ -598,8 +600,8 @@ func (m *Usage) check() error {
 	if !m.Count.valid() || m.Count[0] == '-' {
 		return fmt.Errorf("count %q is not a decimal of zero or more", m.Count)
 	}
-	if m.KeyOwner != KeyOwnerPlatform && m.KeyOwner != KeyOwnerTenant {
-		return fmt.Errorf("key_owner %q is neither platform nor tenant", m.KeyOwner)
+	if m.KeyOwner != KeyOwnerSeller && m.KeyOwner != KeyOwnerCustomer {
+		return fmt.Errorf("key_owner %q is neither seller nor customer", m.KeyOwner)
 	}
 	return checkResources(m.Resources)
 }
@@ -863,9 +865,9 @@ type Charge struct {
 	Cost        Decimal    `json:"cost"` // the price at CardVersion; it moved money only when Billed
 	// Billed is whether Cost was taken from the account.
 	Billed bool `json:"billed"`
-	// ProviderCost is what the line costs us: the base price of the provider's model in effect when the call was
-	// answered, which applies from CostFrom. It is on the charge to the account that pays the platform, for lines paid
-	// with the platform's key whose dimension has a base price.
+	// ProviderCost is what the line costs the seller whose key paid the provider: the base price of the provider's
+	// model in effect when the call was answered, which applies from CostFrom. It is on the charge to the topmost
+	// payer, for lines paid with the seller's key whose dimension has a base price.
 	CostFrom     *time.Time `json:"cost_from,omitempty"`
 	ProviderCost Decimal    `json:"provider_cost,omitempty"`
 	// Debits say which credits a billed charge was taken from, in the order spent.

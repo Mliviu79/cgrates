@@ -217,7 +217,7 @@ func perSecond(s *contract.Sheet) (*big.Rat, error) {
 	return new(big.Rat), nil
 }
 
-// costOf is what the provider bills the platform for count units of a dimension at a sheet, and from when that cost
+// costOf is what the provider bills the seller for count units of a dimension at a sheet, and from when that cost
 // applies; empty for a dimension the sheet has no cost for.
 func costOf(s *contract.Sheet, dimension string, count contract.Decimal) (contract.Decimal, *time.Time, error) {
 	for _, r := range s.Costs {

@@ -206,7 +206,7 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
 	s := stMethod(contract.MethodUsage)
 	answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered.json").(*contract.CallAnswered)
-	answered.Rate = ""
+	answered.Rate, answered.Models = "", []string{ownModel}
 	if _, err := apply(t.Context(), eng, s, answered); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 		}
 	}
 	if !reflect.DeepEqual(asked, []string{"/platform", "openai/gpt-4o-mini"}) {
-		t.Fatalf("asked for %v, want the platform's per-minute prices, then the model once", asked)
+		t.Fatalf("asked for %v, want the seller's own per-minute prices, then the model once", asked)
 	}
 	var profiles []*utils.AttrSetRatingProfile
 	for _, c := range eng.calls {
@@ -232,7 +232,7 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 			profiles = append(profiles, p)
 		}
 	}
-	// the platform's three prices, then the model's three
+	// the seller's own three prices, then the model's three
 	if len(profiles) != 6 {
 		t.Fatalf("%d rating profiles, want 6", len(profiles))
 	}

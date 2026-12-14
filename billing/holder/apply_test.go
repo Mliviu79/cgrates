@@ -167,7 +167,8 @@ func TestCreditIsAppliedOncePerID(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := eng.calls[0]
-	want := &v1.AttrTopUpOnce{Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 50, Key: "tu-42"}
+	want := &v1.AttrTopUpOnce{Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 50,
+		Key: "r-acme/acc-1/tu-42"}
 	if got.method != utils.APIerSv1TopUpOnce || *got.args.(*v1.AttrTopUpOnce) != *want {
 		t.Fatalf("call = %s %+v, want %s %+v", got.method, got.args, utils.APIerSv1TopUpOnce, want)
 	}
@@ -175,9 +176,10 @@ func TestCreditIsAppliedOncePerID(t *testing.T) {
 
 func TestWithdrawalTakesFromTopUpsOrItsCredit(t *testing.T) {
 	for fixture, want := range map[string]v1.AttrWithdrawOnce{
-		"withdrawal_topups.json": {Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 20, Key: "dp_1"},
+		"withdrawal_topups.json": {Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 20,
+			Key: "r-acme/acc-1/dp_1"},
 		"withdrawal_credit.json": {Tenant: "r-acme", Account: "acc-1", BalanceID: creditPrefix + "plan-sub-1.3", Value: 5,
-			Key: "cn-7"},
+			Key: "r-acme/acc-1/cn-7"},
 	} {
 		eng := &fakeEngine{}
 		if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectWithdrawal, fixture)); err != nil {
@@ -669,7 +671,7 @@ func TestACreditSaysWhatItFilledOfTheNegative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &contract.Fill{V: contract.Version, Key: "fill:" + plan.CreditID, CreditID: plan.CreditID,
+	want := &contract.Fill{V: contract.Version, Key: "fill:" + plan.Tenant + "/" + plan.CreditID, CreditID: plan.CreditID,
 		Tenant: plan.Tenant, Account: plan.Account, Amount: "0.012000000", At: at}
 	if !reflect.DeepEqual(fill, want) {
 		t.Fatalf("fill %+v, want %+v", fill, want)

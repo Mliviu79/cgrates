@@ -113,7 +113,7 @@ An account has one balance that may go below zero: work stops at zero credits, s
 (a late line the engine still charges) takes past every credit, into the engine's default balance. To billing that is
 the top-ups' balance going negative (a charge's debit says `topups`); there is no separate amount owed. Every credit
 in fills the negative first (`APIerSv1.TopUpOnce`, in the same write): a top-up's fill stays inside that balance; any
-other credit's fill is published on `billing.out.fill` as `{key: "fill:<credit_id>", credit_id, amount, at}`, once per
+other credit's fill is published on `billing.out.fill` as `{key: "fill:<tenant>/<credit_id>", credit_id, amount, at}`, once per
 credit (a repeat answers what the first one filled), so the system of record moves it from that credit to the
 balance.
 

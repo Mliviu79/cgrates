@@ -548,7 +548,7 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Ti
 		return nil, fmt.Errorf("amount: %w", err)
 	}
 	attr := &v1.AttrTopUpOnce{Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value,
-		Key: m.CreditID}
+		Key: onceKey(m.Tenant, m.Account, m.CreditID)}
 	if m.Source != contract.SourceTopUp {
 		attr.BalanceID, attr.Weight = creditPrefix+m.CreditID, spendWeight(m.Source, m.ExpiresAt)
 		if m.ExpiresAt != nil {
@@ -562,7 +562,7 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Ti
 	if filled <= 0 || m.Source == contract.SourceTopUp {
 		return nil, nil
 	}
-	return &contract.Fill{V: contract.Version, Key: contract.FillKey(m.CreditID), CreditID: m.CreditID,
+	return &contract.Fill{V: contract.Version, Key: contract.FillKey(m.Tenant, m.CreditID), CreditID: m.CreditID,
 		Tenant: m.Tenant, Account: m.Account, At: at,
 		Amount: contract.Decimal(strconv.FormatFloat(filled, 'f', MinRoundingDecimals, 64))}, nil
 }
@@ -575,13 +575,17 @@ func applyWithdrawal(ctx context.Context, eng Engine, m *contract.Withdrawal) er
 		return fmt.Errorf("amount: %w", err)
 	}
 	attr := &v1.AttrWithdrawOnce{Tenant: m.Tenant, Account: m.Account, BalanceID: mainBalance, Value: value,
-		Key: m.WithdrawalID}
+		Key: onceKey(m.Tenant, m.Account, m.WithdrawalID)}
 	if m.CreditID != "" {
 		attr.BalanceID = creditPrefix + m.CreditID
 	}
 	var taken float64
 	return eng.Call(ctx, utils.APIerSv1WithdrawOnce, attr, &taken)
 }
+
+// onceKey is the engine key that applies a credit or withdrawal id of an account once: the engine's keys are
+// installation-wide, ids only unique within their tenant.
+func onceKey(tenant, account, id string) string { return tenant + "/" + account + "/" + id }
 
 // creditPrefix starts the id of a balance holding one credit other than a top-up.
 const creditPrefix = "credit_"

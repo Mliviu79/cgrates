@@ -152,7 +152,7 @@ func TestHandlePublishesWhatACreditFilled(t *testing.T) {
 		t.Fatal(err)
 	}
 	fills := h.Credit.Out.(*fakePublisher).fills
-	if len(fills) != 1 || fills[0].Amount != "0.500000000" || fills[0].Key != contract.FillKey(fills[0].CreditID) ||
+	if len(fills) != 1 || fills[0].Amount != "0.500000000" || fills[0].Key != contract.FillKey(fills[0].Tenant, fills[0].CreditID) ||
 		pos.applied != 1 {
 		t.Fatalf("fills %+v, applied %d", fills, pos.applied)
 	}

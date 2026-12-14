@@ -891,8 +891,8 @@ type Debit struct {
 // every credit fills the negative first.
 const SubjectFill = "billing.out.fill"
 
-// Fill is what credit CreditID put into its account's balance below zero, once per credit; Key is "fill:" and the
-// credit id, so a reader that sees one twice keeps one.
+// Fill is what credit CreditID put into its account's balance below zero, once per credit; Key is "fill:", the
+// tenant, "/" and the credit id (FillKey), so a reader that sees one twice keeps one.
 type Fill struct {
 	V        int       `json:"v"`
 	Key      string    `json:"key"`
@@ -903,8 +903,8 @@ type Fill struct {
 	At       time.Time `json:"at"`
 }
 
-// FillKey is the key of credit's fill.
-func FillKey(credit string) string { return "fill:" + credit }
+// FillKey is the key of the fill of tenant's credit: credit ids are unique within their tenant only.
+func FillKey(tenant, credit string) string { return "fill:" + tenant + "/" + credit }
 
 // SubjectNotice carries the holder's notices for accounts' owners: credit-state changes and budget warnings.
 const SubjectNotice = "billing.out.state"

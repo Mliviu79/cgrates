@@ -624,7 +624,10 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	}
 	a.state, a.res, a.lines, a.published = state, camps, lines, true
 	var errs []error
-	if prev != state {
+	// notices tell the owner of a change in credit: an account that is not active is refused for its status, which
+	// the entitlement carries, and its credit has not changed, so its owner is told nothing (nor asked to top up)
+	credit := a.settings.Status == contract.AccountActive
+	if credit && prev != state {
 		errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
 			Kind: contract.NoticeCreditState, State: state, Available: money(avail), At: now}))
 	}
@@ -633,7 +636,7 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		if !listed {
 			was = prev
 		}
-		if st != was && (st != state || was != prev) { // the resource's budget moved it, not only the account
+		if credit && st != was && (st != state || was != prev) { // the resource's budget moved it, not only the account
 			r := contract.ResourceOf(id)
 			errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant,
 				Account: ref.Account, Kind: contract.NoticeCreditState, Resource: &r, State: st, At: now}))

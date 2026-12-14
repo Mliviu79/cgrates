@@ -280,6 +280,27 @@ func TestSuspendedAccountIsExhausted(t *testing.T) {
 	}
 }
 
+// TestSuspendingTellsTheOwnerNoCreditChange: a suspended account is refused for its status, which its entitlement
+// carries; its credit did not run out, so its owner gets no credit notice (which would ask for a top-up).
+func TestSuspendingTellsTheOwnerNoCreditChange(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 100, nil)
+	before := len(f.out.notices)
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountSuspended}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state("platform.a"); got != StateExhausted {
+		t.Fatalf("state %s, want exhausted", got)
+	}
+	if got := f.out.last["platform.a"].Status; got != contract.AccountSuspended {
+		t.Fatalf("entitlement status %q, want suspended", got)
+	}
+	if extra := f.out.notices[before:]; len(extra) != 0 {
+		t.Fatalf("notices %+v, want none for a suspension", extra)
+	}
+}
+
 func TestChildCallsDrainTheParentAtTheWholesaleRate(t *testing.T) {
 	f := newCreditFixture(t)
 	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}

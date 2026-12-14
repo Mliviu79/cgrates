@@ -11,5 +11,5 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/cgr-engine ./cmd/c
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/cgr-engine /out/cgr-billing /usr/bin/
 COPY billing/engine/production.json /etc/cgrates/cgrates.json
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/usr/bin/cgr-engine", "-config_path=/etc/cgrates"]

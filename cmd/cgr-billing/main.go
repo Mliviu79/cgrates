@@ -137,8 +137,21 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	defer eng.Close()
-	if err := holder.CheckEngine(ctx, eng); err != nil {
-		return err
+	// the engine beside the holder may still be starting: wait until it answers, then check it
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
+		err := holder.CheckEngine(ctx, eng)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, holder.ErrEngineUnanswered) {
+			return err
+		}
+		log.WarnContext(ctx, "engine not answering yet", "error", err, "retry_in", wait)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
 	h := &holder.Holder{

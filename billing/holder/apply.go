@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cgrates/birpc"
 	"github.com/cgrates/cgrates/apier/v1"
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/config"
@@ -676,12 +677,20 @@ func idOf(parts ...string) string {
 // can cost a few tenths of a millionth.
 const MinRoundingDecimals = 9
 
-// CheckEngine refuses an engine that would round the cost of a counted unit away.
+// ErrEngineUnanswered: the engine did not answer, as while it is still starting.
+var ErrEngineUnanswered = errors.New("engine did not answer")
+
+// CheckEngine refuses an engine that would round the cost of a counted unit away. An engine that does not answer is
+// ErrEngineUnanswered.
 func CheckEngine(ctx context.Context, eng Engine) error {
 	var general map[string]any
 	if err := eng.Call(ctx, utils.ConfigSv1GetConfig,
 		&config.SectionWithAPIOpts{Section: config.GENERAL_JSN}, &general); err != nil {
-		return fmt.Errorf("read engine config: %w", err)
+		var server birpc.ServerError
+		if errors.As(err, &server) {
+			return fmt.Errorf("read engine config: %w", err)
+		}
+		return fmt.Errorf("%w: read engine config: %w", ErrEngineUnanswered, err)
 	}
 	section, _ := general[config.GENERAL_JSN].(map[string]any)
 	decimals, err := utils.IfaceAsTInt64(section[utils.RoundingDecimalsCfg])

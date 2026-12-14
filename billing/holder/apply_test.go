@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cgrates/birpc"
 	v1 "github.com/cgrates/cgrates/apier/v1"
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/engine"
@@ -684,5 +685,26 @@ func TestACreditSaysWhatItFilledOfTheNegative(t *testing.T) {
 	eng.filled = 0
 	if fill, err := applyCredit(t.Context(), eng, plan, at); err != nil || fill != nil {
 		t.Fatalf("fill %+v (%v), want none when nothing is below zero", fill, err)
+	}
+}
+
+// answerEngine answers every call with err.
+type answerEngine struct {
+	fakeEngine
+	err error
+}
+
+func (e *answerEngine) Call(context.Context, string, any, any) error { return e.err }
+
+// An engine that does not answer (still starting) is told apart from one that answers with an error, so the holder
+// waits for the first and stops on the second.
+func TestCheckEngineTellsAnUnansweringEngineApart(t *testing.T) {
+	err := CheckEngine(t.Context(), &answerEngine{err: errors.New("dial tcp 127.0.0.1:2013: connection refused")})
+	if !errors.Is(err, ErrEngineUnanswered) {
+		t.Fatalf("refused connection: %v", err)
+	}
+	err = CheckEngine(t.Context(), &answerEngine{err: birpc.ServerError("NOT_FOUND")})
+	if err == nil || errors.Is(err, ErrEngineUnanswered) {
+		t.Fatalf("engine's own error: %v", err)
 	}
 }

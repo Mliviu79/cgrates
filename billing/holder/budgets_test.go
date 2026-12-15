@@ -145,7 +145,9 @@ func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 	charge := func(key, cost string, resources ...contract.Resource) {
 		t.Helper()
 		if err := f.credit.OnCharge(t.Context(), contract.Charge{V: 1, Key: key, Layer: contract.LayerOwn,
-			Tenant: "platform", Account: "a", Resources: resources, OccurredAt: time.Now(), Billed: true,
+			Tenant: "platform", Account: "a", Resources: resources, Billed: true,
+			// a late line: spend counts in the budget period it is deducted in, not the one it happened in
+			OccurredAt: time.Now().Add(-90 * 24 * time.Hour), AppliedAt: time.Now(),
 			Cost: contract.Decimal(cost)}); err != nil {
 			t.Fatal(err)
 		}
@@ -230,5 +232,22 @@ func TestCycleBudgetsFollowTheAccountsCycle(t *testing.T) {
 		if err != nil || !start.Equal(c.start) || !end.Equal(c.end) {
 			t.Errorf("%+v at %s: %s .. %s %v, want %s .. %s", c.cycle, c.t, start, end, err, c.start, c.end)
 		}
+	}
+}
+
+func TestALateChargeCountsInTheBudgetPeriodItIsDeductedIn(t *testing.T) {
+	f := newCreditFixture(t)
+	f.budgets("platform", "a", 100,
+		contract.Budget{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodDay})
+	if err := f.credit.OnCharge(t.Context(), contract.Charge{V: 1, Key: "late", Layer: contract.LayerOwn,
+		Tenant: "platform", Account: "a", Billed: true, Cost: "9",
+		OccurredAt: time.Now().Add(-48 * time.Hour), AppliedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// 9 of today's 10 spent: a call at 0.01/s gets the 100 s the 1 left pays for
+	reply, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g", Tenant: "platform",
+		Account: "a", CardVersion: "c", Rate: "0.01", WantSeconds: 300}, time.Now())
+	if err != nil || reply.GrantedSeconds != 100 {
+		t.Fatalf("grant %+v (%v), want 100 s: the late charge counts today", reply, err)
 	}
 }

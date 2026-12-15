@@ -108,7 +108,7 @@ A line carries when its usage happened (`occurred_at`); the holder takes its mon
 usage, and a line is identified, checked and applied once however late it comes. Its price is the call's: the
 sheets asked for at answer time (above). Its money is taken from what the account can spend when it is applied (the
 credits running then, the top-ups, below zero past them), never from a credit that has expired since the usage
-happened, so nothing already billed is reopened. What a charge belongs to (its period, its bill) follows
+happened, so nothing already billed is reopened. What a charge belongs to (its period, its bill, its budget period) follows
 `applied_at`.
 
 ## Credits and concurrency
@@ -167,7 +167,7 @@ An account message's `budgets` cap what the org (`scope: org`), or one resource 
 spends from the credits per day, week, billing
 cycle or overall; days and weeks start at the subscription anchor's time of day in its `time_zone` (weeks on its
 weekday), cycles at its monthly anniversaries (day clamped to the month's end); without a subscription, UTC midnight
-and calendar months. Every billed charge counts at its `occurred_at`: an own charge against the org's budgets and each of its
+and calendar months. Every billed charge counts at its `applied_at`, in the budget period it is deducted in (a late line counts now, never in the period it happened in): an own charge against the org's budgets and each of its
 resources', a wholesale charge against the parent's org budgets. Spend lives in the holder's Redis per budget and
 period, and a charge is counted once even when applied again (`-prefix` + `spent:`). Crossing a budget's `warn_at`
 percentage publishes a `budget_warning` notice (scope, resource, period, percent, budget, spent). At 0 left the scope

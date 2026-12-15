@@ -194,13 +194,13 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 	if err != nil {
 		return err
 	}
-	uses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.OccurredAt)
+	uses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.AppliedAt)
 	if err != nil {
 		return err
 	}
 	if ch.Layer != contract.LayerWholesale {
 		for _, r := range ch.Resources {
-			res, err := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.OccurredAt)
+			res, err := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.AppliedAt)
 			if err != nil {
 				return err
 			}

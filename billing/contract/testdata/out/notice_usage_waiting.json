@@ -1,0 +1,1 @@
+{"v":1,"tenant":"platform","account":"acc-acme","kind":"usage_waiting","call_id":"call-1","lines":3,"line":"call-1/llm/1","reason":"no call.answered or call.ended for call call-1: its lines wait to be priced at its answer","at":"2026-12-06T17:40:00Z"}

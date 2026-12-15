@@ -16,12 +16,15 @@ import (
 )
 
 // Stamp is what a call is priced with for its whole life: the account's card and its parent's, the time the cards'
-// prices are read at, and the per-second rates its credit states count. The first message of a call that the holder
-// sees fixes it: a sender may name the cards and rates itself; what it leaves empty comes from the card each account
-// is on (its account message's card_version) and, for a rate, from the card's per-minute prices of the call's models
-// (the seller's own model of its base items among them).
+// prices are read at, and the per-second rates its credit states count. The call's answer fixes it, at answered_at,
+// whatever order the call's messages arrive in: a sender may name the cards and rates itself; what it leaves empty
+// comes from the card each account is on (its account message's card_version) and, for a rate, from the card's
+// per-minute prices of the call's models (the seller's own model of its base items among them). A call that ended
+// unanswered is stamped at its earliest line's occurred_at. A grant before the answer is priced at the cards now, as
+// an estimate for admission only, and fixes nothing; a usage line before the answer waits (CallLines.Pend).
 type Stamp struct {
-	// At is when the call was answered (else when the holder first saw it): its prices are the cards' prices then.
+	// At is when the call was answered (else, for a call that ended unanswered, its earliest line's occurred_at): its
+	// prices are the cards' prices then.
 	At            time.Time        `json:"at,omitzero"`
 	Card          string           `json:"card"`
 	WholesaleCard string           `json:"wholesale_card,omitempty"`
@@ -50,7 +53,7 @@ type Cards interface {
 }
 
 // stampOf returns the call's stamp: the stored one, else one made from what the message names and the accounts'
-// cards, stored for the call's later messages.
+// cards at, stored for the call's later messages.
 func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, account, callID, card,
 	wholesaleCard string, rate, wholesaleRate contract.Decimal, models []string) (Stamp, error) {
 	if s, err := st.Cards.Stamped(ctx, callID); err != nil || s != nil {
@@ -59,6 +62,18 @@ func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, ac
 		}
 		return *s, nil
 	}
+	s, err := makeStamp(ctx, eng, st, at, tenant, account, callID, callID, card, wholesaleCard, rate, wholesaleRate,
+		models)
+	if err != nil {
+		return Stamp{}, err
+	}
+	return st.Cards.Stamp(ctx, callID, s)
+}
+
+// makeStamp makes a stamp at from what a message names and the accounts' cards. sheetCall is the call whose sheets
+// the rates are read at and recorded for; "" records none, as for an estimate.
+func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, account, callID, sheetCall, card,
+	wholesaleCard string, rate, wholesaleRate contract.Decimal, models []string) (Stamp, error) {
 	s := Stamp{At: at.UTC(), Card: card, WholesaleCard: wholesaleCard, Rate: rate, WholesaleRate: wholesaleRate}
 	var err error
 	if s.Burst, err = pastLines(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}, callID); err != nil {
@@ -70,7 +85,7 @@ func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, ac
 		}
 	}
 	if s.Rate == "" {
-		if s.Rate, err = estimate(ctx, eng, st, callID, s.At, tenant, s.Card, models); err != nil {
+		if s.Rate, err = estimate(ctx, eng, st, sheetCall, s.At, tenant, s.Card, models); err != nil {
 			return Stamp{}, err
 		}
 	}
@@ -85,12 +100,13 @@ func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, ac
 			}
 		}
 		if s.WholesaleRate == "" {
-			if s.WholesaleRate, err = estimate(ctx, eng, st, callID, s.At, parent.Tenant, s.WholesaleCard, models); err != nil {
+			if s.WholesaleRate, err = estimate(ctx, eng, st, sheetCall, s.At, parent.Tenant, s.WholesaleCard,
+				models); err != nil {
 				return Stamp{}, err
 			}
 		}
 	}
-	return st.Cards.Stamp(ctx, callID, s)
+	return s, nil
 }
 
 // pastLines reports whether the account already has as many other calls under way as its concurrency allows, so the
@@ -166,26 +182,48 @@ func stampAnswered(ctx context.Context, eng Engine, st state, m *contract.CallAn
 	return nil
 }
 
-// stampUsage fills the cards a usage line left empty from its call's stamp.
-func stampUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) error {
-	if m.CardVersion != "" {
-		return nil
-	}
-	s, err := stampOf(ctx, eng, st, m.OccurredAt, m.Tenant, m.Account, m.CallID, "", m.WholesaleCardVersion, "", "", nil)
+// stampUsage fills the cards a usage line left empty from its call's stamp, and reports whether the line can be
+// priced now. A line of a call not yet answered cannot: it waits for the answer, or for the call's end without one,
+// which stamps the call at its earliest line. After such an end a late line stamps the call at its own occurred_at
+// unless a line did before.
+func stampUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) (bool, error) {
+	s, err := st.Cards.Stamped(ctx, m.CallID)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
 	}
-	m.CardVersion = s.Card
+	if s == nil {
+		ended, err := st.Calls.EndedUnanswered(ctx, m.CallID)
+		if err != nil || !ended {
+			return false, err
+		}
+		stamp, err := stampOf(ctx, eng, st, m.OccurredAt, m.Tenant, m.Account, m.CallID, "", m.WholesaleCardVersion,
+			"", "", nil)
+		if err != nil {
+			return false, err
+		}
+		s = &stamp
+	}
+	if m.CardVersion == "" {
+		m.CardVersion = s.Card
+	}
 	if m.WholesaleCardVersion == "" {
 		m.WholesaleCardVersion = s.WholesaleCard
 	}
-	return nil
+	return true, nil
 }
 
-// stampGrant fills what a grant request left empty from its call's stamp.
+// stampGrant fills what a grant request left empty from its call's stamp, or, before the call is answered, from an
+// estimate at the cards now that fixes nothing.
 func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequest) error {
-	s, err := stampOf(ctx, eng, st, time.Now(), m.Tenant, m.Account, m.CallID, m.CardVersion, "", m.Rate, m.WholesaleRate, m.Models)
+	stored, err := st.Cards.Stamped(ctx, m.CallID)
 	if err != nil {
+		return fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+	}
+	var s Stamp
+	if stored != nil {
+		s = *stored
+	} else if s, err = makeStamp(ctx, eng, st, time.Now(), m.Tenant, m.Account, m.CallID, "", m.CardVersion, "",
+		m.Rate, m.WholesaleRate, m.Models); err != nil {
 		return err
 	}
 	m.CardVersion = s.Card

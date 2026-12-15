@@ -202,7 +202,9 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		}
 		st := h.state()
 		var unpriced []contract.Notice
-		st.Unpriced = &unpriced
+		var released []contract.Usage
+		var waits bool
+		st.Unpriced, st.Released, st.Waits = &unpriced, &released, &waits
 		charges, applyErr := apply(ctx, h.Engine, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
@@ -224,7 +226,25 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 				return fmt.Errorf("publish unpriced line %s: %w", n.Line, err)
 			}
 		}
-		return h.credit(ctx, msg)
+		if waits { // the credit states hear of the line once its call's answer or end applies it
+			return nil
+		}
+		// the answer first, then the lines it released: a released duration line settles the answered call
+		if err := h.credit(ctx, msg); err != nil {
+			return err
+		}
+		for i := range released {
+			if err := h.credit(ctx, &released[i]); err != nil {
+				return err
+			}
+		}
+		if len(released) > 0 {
+			callID := released[0].CallID
+			if err := h.Calls.Release(ctx, callID, released); err != nil {
+				return fmt.Errorf("let the waiting lines of call %s go: %w", callID, err)
+			}
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -370,6 +390,9 @@ func (h *Holder) tick(ctx context.Context) {
 			if err := h.Credit.Tick(tickCtx, now); err != nil {
 				h.Log.Error("credit check failed", "error", err)
 			}
+			if err := h.noticeWaiting(tickCtx, now); err != nil {
+				h.Log.Error("waiting lines not told", "error", err)
+			}
 			cancel()
 		}
 	}
@@ -398,4 +421,35 @@ func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do fu
 		}
 		wait = min(2*wait, h.MaxBackoff)
 	}
+}
+
+// waitingNoticeAfter is how long a call's lines wait for its answer or end before its owner is told.
+const waitingNoticeAfter = time.Hour
+
+// noticeWaiting tells the owners of calls whose lines have waited waitingNoticeAfter for the call's answer or end:
+// the lines are not priced at a guessed time, so they move no money until one comes. Each call is told once.
+func (h *Holder) noticeWaiting(ctx context.Context, now time.Time) error {
+	calls, err := h.Calls.Waiting(ctx, now.Add(-waitingNoticeAfter))
+	if err != nil {
+		return fmt.Errorf("read the calls with waiting lines: %w", err)
+	}
+	for _, callID := range calls {
+		lines, err := h.Calls.Pending(ctx, callID)
+		if err != nil {
+			return fmt.Errorf("read the waiting lines of call %s: %w", callID, err)
+		}
+		if len(lines) > 0 {
+			first := lines[0]
+			if err := h.Credit.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: first.Tenant,
+				Account: first.Account, Kind: contract.NoticeUsageWaiting, CallID: callID, Line: first.LineID,
+				Lines: len(lines), At: now.UTC(), Reason: "no call.answered or call.ended for call " + callID +
+					": its lines wait to be priced at its answer"}); err != nil {
+				return fmt.Errorf("publish waiting lines of call %s: %w", callID, err)
+			}
+		}
+		if err := h.Calls.Noticed(ctx, callID); err != nil {
+			return fmt.Errorf("record the notice of call %s: %w", callID, err)
+		}
+	}
+	return nil
 }

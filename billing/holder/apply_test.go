@@ -216,6 +216,7 @@ func mustSheet(t *testing.T, card, provider, model string) *contract.Sheet {
 func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
 	s := stMethod(contract.MethodUsage)
+	delete(s.Cards.(*fakeCards).stamps, "01JF8Z5Q3T")
 	answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered.json").(*contract.CallAnswered)
 	answered.Rate, answered.Models = "", []string{ownModel}
 	if _, err := apply(t.Context(), eng, s, answered); err != nil {
@@ -565,9 +566,20 @@ func TestProviderCostIsTheBasePriceInEffect(t *testing.T) {
 	}
 }
 
+// st is a holder state in which the fixtures' calls that name their cards (01JF8Z5Q3T, 01JF9A) were answered:
+// their lines are priced at once.
 func st(p Parents) state {
-	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: newFakeCards(),
+	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: answeredCards(),
 		Sheets: newFakeSheets()}
+}
+
+// answeredCards holds the stamps of the fixtures' calls that name their cards, as their answers made them.
+func answeredCards() *fakeCards {
+	cards := newFakeCards()
+	cards.stamps["01JF8Z5Q3T"] = Stamp{At: time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC), Card: "card-7"}
+	cards.stamps["01JF9A"] = Stamp{At: time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC), Card: "acme-card-3",
+		WholesaleCard: "wholesale-acme-2"}
+	return cards
 }
 
 // A credit other than a top-up gets a balance of its own, ending at its expiry; a top-up goes to the main balance,

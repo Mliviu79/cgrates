@@ -77,6 +77,11 @@ type state struct {
 	// Unpriced collects a notice for each usage line no card priced, published once the message is applied; nil
 	// keeps none.
 	Unpriced *[]contract.Notice
+	// Waits is set when a usage line waits for its call's answer; Released collects the waiting lines a call's
+	// answer or end applied. The credit states hear of each line when it is applied, not when it waits. nil keeps
+	// none.
+	Waits    *bool
+	Released *[]contract.Usage
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -92,8 +97,18 @@ type SettingsReader interface {
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
-		if err := stampUsage(ctx, eng, st, m); err != nil {
+		ready, err := stampUsage(ctx, eng, st, m)
+		if err != nil {
 			return nil, err
+		}
+		if !ready {
+			if st.Waits != nil {
+				*st.Waits = true
+			}
+			if err := st.Calls.Pend(ctx, *m, pricing{st: st}.now()); err != nil {
+				return nil, fmt.Errorf("keep line %s until its call is answered: %w", m.LineID, err)
+			}
+			return nil, nil
 		}
 		return applyUsage(ctx, eng, st, m)
 	case *contract.Withdrawal:
@@ -101,13 +116,76 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 	case *contract.Account:
 		return nil, applyAccount(ctx, eng, st.Parents, m)
 	case *contract.CallAnswered:
-		// the answer drives the credit state, which the usage lines settle; its stamp prices them
-		return nil, stampAnswered(ctx, eng, st, m)
+		// the answer drives the credit state, which the usage lines settle; its stamp prices them, those that came
+		// before it included
+		if err := stampAnswered(ctx, eng, st, m); err != nil {
+			return nil, err
+		}
+		return release(ctx, eng, st, m.CallID)
 	case *contract.CallEnded:
-		return nil, nil
+		return endCall(ctx, eng, st, m)
 	default:
 		return nil, fmt.Errorf("no engine call for %T", msg)
 	}
+}
+
+// endCall stamps a call that ended unanswered at its earliest waiting line and applies its lines; a later line takes
+// that stamp, or makes it if none came before. A call that ended answered but whose answer has not come keeps its
+// lines waiting for it.
+func endCall(ctx context.Context, eng Engine, st state, m *contract.CallEnded) ([]contract.Charge, error) {
+	if m.Answered {
+		return nil, nil
+	}
+	if err := st.Calls.EndUnanswered(ctx, m.CallID); err != nil {
+		return nil, fmt.Errorf("record the end of call %s: %w", m.CallID, err)
+	}
+	stamp, err := st.Cards.Stamped(ctx, m.CallID)
+	if err != nil || stamp != nil {
+		if err != nil {
+			return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+		}
+		return release(ctx, eng, st, m.CallID)
+	}
+	lines, err := st.Calls.Pending(ctx, m.CallID)
+	if err != nil || len(lines) == 0 {
+		return nil, err
+	}
+	first := lines[0]
+	if _, err := stampOf(ctx, eng, st, first.OccurredAt, first.Tenant, first.Account, m.CallID, "",
+		first.WholesaleCardVersion, "", "", nil); err != nil {
+		return nil, err
+	}
+	return release(ctx, eng, st, m.CallID)
+}
+
+// release applies the lines that waited for the call's stamp, earliest first, and collects them in st.Released, to
+// be let go (CallLines.Release) once the credit states heard of them. Applying a line again changes no money, so a
+// release cut short is applied again with the message that made it.
+func release(ctx context.Context, eng Engine, st state, callID string) ([]contract.Charge, error) {
+	lines, err := st.Calls.Pending(ctx, callID)
+	if err != nil {
+		return nil, fmt.Errorf("read the waiting lines of call %s: %w", callID, err)
+	}
+	var out []contract.Charge
+	for i := range lines {
+		line := &lines[i]
+		if _, err := stampUsage(ctx, eng, st, line); err != nil {
+			return nil, err
+		}
+		charges, err := applyUsage(ctx, eng, st, line)
+		if errors.Is(err, errRefused) {
+			// one refused line must not hold up the call's others or the answer that released it: it moves no
+			// money and is told, like a line no card prices
+			unpriced(ctx, st, line, err)
+		} else if err != nil {
+			return nil, err
+		}
+		out = append(out, charges...)
+		if st.Released != nil {
+			*st.Released = append(*st.Released, *line)
+		}
+	}
+	return out, nil
 }
 
 // usageFlags rate and debit a line without storing a CDR: a stored CDR would outlive a lost money write after a
@@ -185,15 +263,7 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		// a dimension the card does not price moves no money: providers report more of their usage than a card
 		// needs to price, and one unpriced dimension must not hold up every line behind it. It is told, so a model
 		// the catalogue lacks is not charged nothing unseen.
-		if st.Log != nil {
-			st.Log.Warn("usage line not priced", "line", m.LineID, "provider", m.Provider, "model", m.Model,
-				"dimension", m.Dimension, "key_owner", m.KeyOwner, "reason", err.Error())
-		}
-		if st.Unpriced != nil {
-			*st.Unpriced = append(*st.Unpriced, contract.Notice{V: contract.Version, Tenant: m.Tenant,
-				Account: m.Account, Kind: contract.NoticeUsageUnpriced, Line: m.LineID, Provider: m.Provider,
-				Model: m.Model, Dimension: m.Dimension, Reason: err.Error(), At: pr.now().UTC()})
-		}
+		unpriced(ctx, st, m, err)
 		out, err = nil, nil
 	}
 	if err != nil {
@@ -225,6 +295,20 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		out = append(out, charges...)
 	}
 	return out, nil
+}
+
+// unpriced tells of a usage line that moved no money: logged, and a usage_unpriced notice once the message is
+// applied.
+func unpriced(ctx context.Context, st state, m *contract.Usage, reason error) {
+	if st.Log != nil {
+		st.Log.WarnContext(ctx, "usage line not priced", "line", m.LineID, "provider", m.Provider, "model", m.Model,
+			"dimension", m.Dimension, "key_owner", m.KeyOwner, "reason", reason.Error())
+	}
+	if st.Unpriced != nil {
+		*st.Unpriced = append(*st.Unpriced, contract.Notice{V: contract.Version, Tenant: m.Tenant,
+			Account: m.Account, Kind: contract.NoticeUsageUnpriced, Line: m.LineID, Provider: m.Provider,
+			Model: m.Model, Dimension: m.Dimension, Reason: reason.Error(), At: pricing{st: st}.now().UTC()})
+	}
 }
 
 // baseItem charges one of the seller's own items (RoleBase) other than the call's duration, a transfer or a stored

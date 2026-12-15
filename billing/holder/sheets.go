@@ -86,12 +86,16 @@ type priced struct {
 
 // sheetFor returns the call's sheet of a model at a card. The first time a call needs it, it is asked of the system
 // of record as the prices stood at at (the call's answer), loaded into the engine and kept for the call's later lines.
+// An empty callID is an estimate (a grant before the answer): the sheet is loaded but kept for no call.
 func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card, provider,
 	model string) (priced, error) {
 	key := tenant + "/" + card + "/" + provider + "/" + model
-	id, err := st.Cards.CallSheet(ctx, callID, key)
-	if err != nil {
-		return priced{}, fmt.Errorf("read the sheets of call %s: %w", callID, err)
+	var id string
+	if callID != "" {
+		var err error
+		if id, err = st.Cards.CallSheet(ctx, callID, key); err != nil {
+			return priced{}, fmt.Errorf("read the sheets of call %s: %w", callID, err)
+		}
 	}
 	if id != "" {
 		s, err := st.Cards.Sheet(ctx, id)
@@ -117,11 +121,14 @@ func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.
 	if err := keepSheet(ctx, eng, st, tenant, id, s); err != nil {
 		return priced{}, err
 	}
+	if callID == "" { // an estimate: the call's price is fixed by its stamp, not here
+		return priced{id, s}, nil
+	}
 	kept, err := st.Cards.SetCallSheet(ctx, callID, key, id)
 	if err != nil {
 		return priced{}, fmt.Errorf("record the sheet of call %s: %w", callID, err)
 	}
-	if kept != id { // a grant priced the model first
+	if kept != id { // another line of the call priced the model first
 		return sheetFor(ctx, eng, st, callID, at, tenant, card, provider, model)
 	}
 	return priced{id, s}, nil

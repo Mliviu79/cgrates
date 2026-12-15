@@ -92,15 +92,26 @@ checks no producer credential of its own. Call and line ids reach the holder alr
 
 ## Stamps: which card prices a call
 
-A call keeps the cards it started with. The first of its messages the holder sees (its answer, a grant request or a
-usage line) fixes its stamp (`<prefix>stamp:<call id>`, kept as long as the call's lines): the account's card and,
-for a reseller's customer, the parent's, with the per-second rates its credit states count. A sender may name them
+A call's price time is its answer, whatever order its messages arrive in. Only its answer (`call.answered`) fixes its
+stamp (`<prefix>stamp:<call id>`, kept as long as the call's lines), at `answered_at`: the account's card and, for a
+reseller's customer, the parent's, with the per-second rates its credit states count. A sender may name them
 (`card_version`, `wholesale_card_version`, `rate`, `wholesale_rate`); what it leaves empty comes from the card each
 account is on (the account message's `card_version`) and, for a rate, from that card's per-minute prices (dimension
 `call_seconds`): the row of each model in the answer's or grant's `models` (the models the call uses, the seller's
 own model of its base items among them), each from its sheet. The producer names no price: prices stay in billing. A call of an
-account on no card is refused. The stamp also keeps when the call was answered (else when the holder first saw it):
-the time its sheets are asked for.
+account on no card is refused. The stamp's time is the time its sheets are asked for.
+
+- A grant before the answer is priced at the cards now, as an estimate for admission only: it stores no stamp and
+  keeps no sheet for the call.
+- A usage line before its call's answer waits (field `pending:<line id>` of the call's hash, the call listed in
+  `<prefix>waiting`) and moves no money; the call's grant already holds its credit. The answer applies the waiting
+  lines, earliest `occurred_at` first, then the credit states hear of them.
+- A call that ends unanswered (`call.ended` with `answered` false) is stamped at its earliest waiting line's
+  `occurred_at` and its lines applied; a line after that end takes that stamp, or makes it at its own `occurred_at`
+  when none came before. Work that is not a call (an evaluation, a job) sends `call.ended` with `answered` false.
+- Lines that wait an hour with neither answer nor end publish one `usage_waiting` notice for their call (call id, the
+  first line, how many) instead of being priced at a guessed time. A waiting line refused when applied publishes a
+  `usage_unpriced` notice with the reason.
 
 ## Late lines: usage time and apply time
 

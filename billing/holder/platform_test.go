@@ -26,6 +26,10 @@ func TestAPlatformItemIsChargedUnderEitherMethodAndAddsNoMinutes(t *testing.T) {
 			store := s.Settings.(*fakeCreditStore)
 			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
 			store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9", BillingMethod: tc.method}
+			if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectCallAnswered,
+				"call_answered_unstamped.json")); err != nil {
+				t.Fatal(err)
+			}
 			transfer := decodeFixture(t, contract.SubjectUsage, "usage_call_seconds.json").(*contract.Usage)
 			transfer.CallID, transfer.LineID, transfer.Tenant, transfer.Account = "01JF8Z5Q3U",
 				"01JF8Z5Q3U/e-7/transfer", "platform", "acc-acme"

@@ -102,6 +102,10 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	publish(contract.SubjectAccount, "account_billing_method.json", nil) // per usage: the usage lines take money
 	publish(contract.SubjectCredit, "credit_topup.json", key("credit_id"))
 	publish(contract.SubjectCredit, "credit_topup.json", key("credit_id"))
+	// its lines are priced at its answer; answered now, so its running cost leaves the account room for a grant
+	publish(contract.SubjectCallAnswered, "call_answered.json", func(m map[string]any) {
+		m["answered_at"] = time.Now().UTC().Format(time.RFC3339)
+	})
 	publish(contract.SubjectUsage, "refused/usage_unknown_key_owner.json", nil)
 	publish(contract.SubjectUsage, "usage.json", key("line_id"))
 	publish(contract.SubjectUsage, "usage.json", key("line_id"))

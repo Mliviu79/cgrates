@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 )
@@ -13,10 +14,69 @@ import (
 type fakeCallLines struct {
 	durations map[string]contract.Usage
 	models    map[string]map[string]contract.Usage
+	pending   map[string]map[string]contract.Usage
+	ended     map[string]bool
+	waiting   map[string]time.Time
 }
 
 func newFakeCallLines() *fakeCallLines {
-	return &fakeCallLines{durations: map[string]contract.Usage{}, models: map[string]map[string]contract.Usage{}}
+	return &fakeCallLines{durations: map[string]contract.Usage{}, models: map[string]map[string]contract.Usage{},
+		pending: map[string]map[string]contract.Usage{}, ended: map[string]bool{}, waiting: map[string]time.Time{}}
+}
+
+func (f *fakeCallLines) Pend(_ context.Context, line contract.Usage, at time.Time) error {
+	if f.pending[line.CallID] == nil {
+		f.pending[line.CallID] = map[string]contract.Usage{}
+	}
+	if _, ok := f.pending[line.CallID][line.LineID]; !ok {
+		f.pending[line.CallID][line.LineID] = line
+	}
+	if _, ok := f.waiting[line.CallID]; !ok {
+		f.waiting[line.CallID] = at
+	}
+	return nil
+}
+
+func (f *fakeCallLines) Pending(_ context.Context, callID string) ([]contract.Usage, error) {
+	var out []contract.Usage
+	for _, u := range f.pending[callID] {
+		out = append(out, u)
+	}
+	sortPending(out)
+	return out, nil
+}
+
+func (f *fakeCallLines) Release(_ context.Context, callID string, lines []contract.Usage) error {
+	for _, l := range lines {
+		delete(f.pending[callID], l.LineID)
+	}
+	delete(f.waiting, callID)
+	return nil
+}
+
+func (f *fakeCallLines) EndUnanswered(_ context.Context, callID string) error {
+	f.ended[callID] = true
+	return nil
+}
+
+func (f *fakeCallLines) EndedUnanswered(_ context.Context, callID string) (bool, error) {
+	return f.ended[callID], nil
+}
+
+func (f *fakeCallLines) Waiting(_ context.Context, before time.Time) ([]string, error) {
+	var out []string
+	for c, at := range f.waiting {
+		if !at.After(before) {
+			out = append(out, c)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func (f *fakeCallLines) Noticed(_ context.Context, callID string) error {
+	delete(f.waiting, callID)
+	return nil
 }
 
 func (f *fakeCallLines) Duration(_ context.Context, line contract.Usage) (contract.Usage, error) {

@@ -34,10 +34,15 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 			defer eng.Close()
 			run := codec + strconv.FormatInt(time.Now().UnixNano(), 36) // keys of earlier runs stay in the engine
 			account := "acc-" + run
+			state := st(newFakeParents())
+			stamps := state.Cards.(*fakeCards).stamps
 			msg := func(subject, name string) any {
 				m := decodeFixture(t, subject, name)
 				switch v := m.(type) {
 				case *contract.Usage:
+					if stamp, ok := stamps[v.CallID]; ok { // the call was answered
+						stamps[run+"/"+v.CallID] = stamp
+					}
 					v.Account, v.LineID, v.CallID = account, run+"/"+v.LineID, run+"/"+v.CallID
 				case *contract.Credit:
 					v.Account, v.CreditID = account, run+"/"+v.CreditID
@@ -65,7 +70,6 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectAccount, "account_billing_method.json", 0},
 				{contract.SubjectUsage, "usage_tts.json", 50 - 68*0.05/60 - 68*0.08/60 - 312*0.15/1000},
 			}
-			state := st(newFakeParents())
 			for i, s := range steps {
 				charges, err := applyAsHolder(t, eng, state, msg(s.subject, s.fixture))
 				if err != nil {
@@ -369,6 +373,7 @@ func TestEngineDebitsATieredLinesAmount(t *testing.T) {
 	defer eng.Close()
 	run := strconv.FormatInt(time.Now().UnixNano(), 36)
 	state := st(newFakeParents())
+	state.Cards.(*fakeCards).stamps[run] = Stamp{At: time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC), Card: "card-7"}
 	acc := "acc-tiers-" + run
 	state.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: acc}] =
 		Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}

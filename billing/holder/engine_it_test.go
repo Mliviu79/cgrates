@@ -230,6 +230,50 @@ func TestEngineSpendsFreeCreditBeforeMoney(t *testing.T) {
 	}
 }
 
+// TestEngineLateLineSpendsWhatIsSpendableNow: a line that happened two hours ago, applied now, spends the credit
+// spendable now: a plan credit that was running when the usage happened but has expired since is not spent, so a
+// period whose bill is out never gets a debit; the line's charge says when it was applied.
+func TestEngineLateLineSpendsWhatIsSpendableNow(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := "late" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	account := "acc-" + run
+	ended := time.Now().Add(-time.Minute)
+	usage := decodeFixture(t, contract.SubjectUsage, "usage_seconds.json").(*contract.Usage) // 68 s at 0.024 per 60 s
+	usage.Account, usage.LineID, usage.OccurredAt = account, run+"/"+usage.LineID, time.Now().Add(-2*time.Hour)
+	state := st(newFakeParents())
+	var charges []contract.Charge
+	before := time.Now().Truncate(time.Second)
+	for i, m := range []any{
+		&contract.Account{V: 1, Tenant: "r-acme", Account: account, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		&contract.Credit{V: 1, CreditID: run + "money", Tenant: "r-acme", Account: account, Amount: "10",
+			Source: contract.SourceTopUp},
+		&contract.Credit{V: 1, CreditID: run + "plan", Tenant: "r-acme", Account: account, Amount: "1",
+			Source: contract.SourcePlan, ExpiresAt: &ended},
+		usage,
+	} {
+		out, err := applyAsHolder(t, eng, state, m)
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		charges = append(charges, out...)
+	}
+	if len(charges) != 1 {
+		t.Fatalf("charges = %+v, want one", charges)
+	}
+	c := charges[0]
+	if want := []contract.Debit{{TopUps: true, Amount: "0.027200000"}}; !reflect.DeepEqual(c.Debits, want) {
+		t.Errorf("debits = %+v, want %+v", c.Debits, want)
+	}
+	if c.AppliedAt.Before(before) || !c.OccurredAt.Equal(usage.OccurredAt) {
+		t.Errorf("applied_at %v occurred_at %v: want applied now, occurred two hours ago", c.AppliedAt, c.OccurredAt)
+	}
+}
+
 // TestEngineDebitsCreditsInSpendOrder needs the engine of TestEngineAppliesTheFixtures: a line costing 0.0272 is
 // debited from the plan credit, then the soonest expiring credit, then credit without expiry, and the rest from the
 // top-ups, whatever order the credits arrived in. Amounts are whole increments (0.0004 a second): the engine never

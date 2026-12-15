@@ -846,23 +846,26 @@ const (
 
 // Charge is one charge the holder applied; Key is unique per charge, so a reader that sees one twice keeps one.
 type Charge struct {
-	V           int        `json:"v"`
-	Key         string     `json:"key"`
-	Layer       string     `json:"layer"`
-	LineID      string     `json:"line_id"`
-	CallID      string     `json:"call_id"`
-	Tenant      string     `json:"tenant"`
-	Account     string     `json:"account"`
-	Resources   []Resource `json:"resources,omitempty"`
-	OccurredAt  time.Time  `json:"occurred_at"`
-	Role        string     `json:"role"`
-	Provider    string     `json:"provider"`
-	Model       string     `json:"model"`
-	Dimension   string     `json:"dimension"`
-	Count       Decimal    `json:"count"`
-	KeyOwner    KeyOwner   `json:"key_owner"`
-	CardVersion string     `json:"card_version"`
-	Cost        Decimal    `json:"cost"` // the price at CardVersion; it moved money only when Billed
+	V          int        `json:"v"`
+	Key        string     `json:"key"`
+	Layer      string     `json:"layer"`
+	LineID     string     `json:"line_id"`
+	CallID     string     `json:"call_id"`
+	Tenant     string     `json:"tenant"`
+	Account    string     `json:"account"`
+	Resources  []Resource `json:"resources,omitempty"`
+	OccurredAt time.Time  `json:"occurred_at"`
+	// AppliedAt is when the holder applied the line and took its money: what the charge belongs to (its period,
+	// its bill) follows it, never OccurredAt. A late line is applied, and spends, when it arrives.
+	AppliedAt   time.Time `json:"applied_at"`
+	Role        string    `json:"role"`
+	Provider    string    `json:"provider"`
+	Model       string    `json:"model"`
+	Dimension   string    `json:"dimension"`
+	Count       Decimal   `json:"count"`
+	KeyOwner    KeyOwner  `json:"key_owner"`
+	CardVersion string    `json:"card_version"`
+	Cost        Decimal   `json:"cost"` // the price at CardVersion; it moved money only when Billed
 	// Billed is whether Cost was taken from the account.
 	Billed bool `json:"billed"`
 	// ProviderCost is what the line costs the seller whose key paid the provider: the base price of the provider's

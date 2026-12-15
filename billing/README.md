@@ -101,13 +101,23 @@ own model of its base items among them), each from its sheet. The producer names
 account on no card is refused. The stamp also keeps when the call was answered (else when the holder first saw it):
 the time its sheets are asked for.
 
+## Late lines: usage time and apply time
+
+A line carries when its usage happened (`occurred_at`); the holder takes its money when it applies it
+(`applied_at`, whole seconds, on every charge). No line is too old to apply: billing accounts for all legitimate
+usage, and a line is identified, checked and applied once however late it comes. Its price is the call's: the
+sheets asked for at answer time (above). Its money is taken from what the account can spend when it is applied (the
+credits running then, the top-ups, below zero past them), never from a credit that has expired since the usage
+happened, so nothing already billed is reopened. What a charge belongs to (its period, its bill) follows
+`applied_at`.
+
 ## Credits and concurrency
 
 An account's credits arrive one by one on `billing.in.credit`, each `{credit_id, amount, expires_at, source}`.
 Source is plan, topup, promotional, staff, goodwill, refund or free; a top-up never expires, every other source may.
 Top-ups go to the main balance. Every other credit is a monetary balance of its own, `credit_<credit_id>`, that
-stops being spent after `expires_at` (judged at each line's time; the engine drops an expired balance when it next
-writes the account).
+stops being spent after `expires_at` (judged when the line is applied, never at its `occurred_at`; the engine drops
+an expired balance when it next writes the account).
 
 An account has one balance that may go below zero: work stops at zero credits, so only usage reported after that
 (a late line the engine still charges) takes past every credit, into the engine's default balance. To billing that is
@@ -166,8 +176,8 @@ is exhausted, its calls stop and grants for it are refused with `budget_exhauste
 ## Charge feed
 
 Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,
-tenant, account, resources, model, dimension, count, card version, cost, billed, provider cost, and for a billed charge its debits: what it took from each credit, or from the top-ups,
-in the order spent). The key is the message id, so the
+tenant, account, resources, `occurred_at`, `applied_at`, model, dimension, count, card version, cost, billed, provider
+cost, and for a billed charge its debits: what it took from each credit, or from the top-ups, in the order spent). The key is the message id, so the
 stream drops a resend within its duplicate window; a reader keeps one charge per key for any later replay. This is
 the usage history: the holder stores no CDRs.
 

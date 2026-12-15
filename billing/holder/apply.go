@@ -146,6 +146,7 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	if stamp != nil && !stamp.At.IsZero() {
 		pr.at = stamp.At
 	}
+	pr.applied = pr.now().UTC().Truncate(time.Second)
 	if m.Dimension == contract.DimensionCallSeconds {
 		duration, err := st.Calls.Duration(ctx, *m)
 		if err != nil {
@@ -339,6 +340,8 @@ type pricing struct {
 	st     state
 	callID string
 	at     time.Time
+	// applied is when the line is applied: what it spends is the credit spendable then, and its charges say so.
+	applied time.Time
 }
 
 // now is when the line is applied.
@@ -387,14 +390,14 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	var c contract.Charge
 	if usage == 0 && row.Tiered() {
 		// the line starts no block or tier price: nothing to rate or take
-		c = chargeOf(m, tenantAccount{p.tenant, p.account}, key, billed, 0, nil)
+		c = chargeOf(m, tenantAccount{p.tenant, p.account}, key, pr.applied, billed, 0, nil)
 	} else {
-		c, err = rate(ctx, pr.eng, m, usage, p.tenant, p.account, sheet.id, key, bill)
+		c, err = rate(ctx, pr.eng, m, usage, p.tenant, p.account, sheet.id, key, pr.applied, bill)
 		if errors.Is(err, errNoPrice) {
 			if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
 				return contract.Charge{}, err
 			}
-			c, err = rate(ctx, pr.eng, m, usage, p.tenant, p.account, sheet.id, key, bill)
+			c, err = rate(ctx, pr.eng, m, usage, p.tenant, p.account, sheet.id, key, pr.applied, bill)
 		}
 		if err != nil {
 			return contract.Charge{}, err
@@ -409,8 +412,12 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 
 // rate prices a line at a sheet in the engine, debiting the account when billed.
 // usage is what the engine rates: the line's count at a unit row, its amount at a tiered row's amount plan.
+// The engine judges which credits are spendable at the event's time, so the event is at applied, when the line is
+// applied, never when the usage happened: a late line spends what is spendable now (the current credits, the
+// top-ups, below zero past them), never a credit whose period has closed. Its price is the call's sheet, chosen
+// when the call was answered (ratingActivation).
 func rate(ctx context.Context, eng Engine, m *contract.Usage, usage time.Duration, tenant, account, sheetID,
-	key string, bill bool) (contract.Charge, error) {
+	key string, applied time.Time, bill bool) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	reqType := utils.MetaRated
 	if billed {
@@ -433,8 +440,8 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, usage time.Duratio
 				utils.Subject:      sheetSubject(sheetID),
 				utils.Category:     escape(m.Dimension),
 				utils.Destination:  utils.MetaAny,
-				utils.SetupTime:    m.OccurredAt,
-				utils.AnswerTime:   m.OccurredAt,
+				utils.SetupTime:    applied,
+				utils.AnswerTime:   applied,
 				utils.Usage:        usage,
 			},
 		},
@@ -477,17 +484,17 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, usage time.Duratio
 			debits = append(debits, d...)
 		}
 	}
-	return chargeOf(m, tenantAccount{tenant, account}, key, billed, total, debits), nil
+	return chargeOf(m, tenantAccount{tenant, account}, key, applied, billed, total, debits), nil
 }
 
 // tenantAccount is the account a charge is made to.
 type tenantAccount struct{ tenant, account string }
 
 // chargeOf is the charge of a line to an account: what it cost and, when billed, the debits that took it.
-func chargeOf(m *contract.Usage, to tenantAccount, key string, billed bool, cost float64,
+func chargeOf(m *contract.Usage, to tenantAccount, key string, applied time.Time, billed bool, cost float64,
 	debits []contract.Debit) contract.Charge {
 	return contract.Charge{V: contract.Version, Key: key, LineID: m.LineID, CallID: m.CallID, Tenant: to.tenant,
-		Account: to.account, Resources: m.Resources, OccurredAt: m.OccurredAt, Role: m.Role,
+		Account: to.account, Resources: m.Resources, OccurredAt: m.OccurredAt, AppliedAt: applied, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
 		Billed: billed, Debits: debits,
 		Cost: contract.Decimal(strconv.FormatFloat(cost, 'f', MinRoundingDecimals, 64))}

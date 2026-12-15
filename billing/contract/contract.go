@@ -973,11 +973,11 @@ type Notice struct {
 	State     string    `json:"state,omitempty"`
 	Available string    `json:"available,omitempty"`
 	// Scope, Period, Percent, Budget and Spent describe a budget warning.
-	Scope   string    `json:"scope,omitempty"`
-	Period  string    `json:"period,omitempty"`
-	Percent int       `json:"percent,omitempty"`
-	Budget  Decimal   `json:"budget,omitempty"`
-	Spent   string    `json:"spent,omitempty"`
+	Scope   string  `json:"scope,omitempty"`
+	Period  string  `json:"period,omitempty"`
+	Percent int     `json:"percent,omitempty"`
+	Budget  Decimal `json:"budget,omitempty"`
+	Spent   string  `json:"spent,omitempty"`
 	// Line, Provider, Model, Dimension and Reason describe a usage line no card priced.
 	Line      string    `json:"line,omitempty"`
 	Provider  string    `json:"provider,omitempty"`

@@ -405,3 +405,54 @@ func TestEngineDebitsATieredLinesAmount(t *testing.T) {
 		t.Fatalf("balance %.12f, want %.12f", got, want)
 	}
 }
+
+// TestEngineTakesTheSameForAQuantityHoweverItIsSplit: 60 one-second lines of a call at 0.13 a minute take what one
+// 60-second line takes, 0.13, in the engine's balance, and a large line takes its amount without a record per
+// billionth.
+func TestEngineTakesTheSameForAQuantityHoweverItIsSplit(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	taken := func(name string, counts []string) float64 {
+		state := st(newFakeParents())
+		acc := "acc-split-" + name + run
+		state.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: acc}] =
+			Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+		state.Sheets.(*fakeSheets).prices["*/gpt-4o-mini"] = []contract.SheetRow{row("text_in", "60", "0.13")}
+		state.Cards.(*fakeCards).stamps[run+name] = Stamp{At: time.Now(), Card: "card-7"}
+		msgs := []any{&contract.Account{V: 1, Tenant: "r-acme", Account: acc, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+			&contract.Credit{V: 1, CreditID: run + name, Tenant: "r-acme", Account: acc, Amount: "1000",
+				Source: contract.SourceTopUp}}
+		for i, c := range counts {
+			u := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+			u.Account, u.CallID, u.LineID, u.Count = acc, run+name, run+name+"/"+strconv.Itoa(i), contract.Decimal(c)
+			msgs = append(msgs, u)
+		}
+		for i, msg := range msgs {
+			if _, err := applyAsHolder(t, eng, state, msg); err != nil {
+				t.Fatalf("%s message %d: %v", name, i, err)
+			}
+		}
+		return 1000 - balanceIn(t, eng, "r-acme", acc)
+	}
+	ones := make([]string, 60)
+	for i := range ones {
+		ones[i] = "1"
+	}
+	if one, split := taken("one", []string{"60"}), taken("split", ones); math.Abs(one-0.13) > 1e-12 ||
+		math.Abs(split-0.13) > 1e-12 {
+		t.Fatalf("one line took %.12f, 60 lines %.12f: want 0.13 each", one, split)
+	}
+	// 4 hours and a second: 31.202166667 credits to the billionth, in a few thousand engine steps
+	start := time.Now()
+	if big := taken("big", []string{"14401"}); math.Abs(big-31.202166667) > 1e-12 {
+		t.Fatalf("a large line took %.12f, want 31.202166667", big)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("a large line took %v to rate", d)
+	}
+}

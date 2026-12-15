@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,7 +57,7 @@ func sheetSubject(id string) string { return sheetSubjectPrefix + id }
 // sheetID names a tenant's sheet by everything it holds: two calls share an id only when they share their prices and
 // their costs.
 func sheetID(tenant string, s *contract.Sheet) string {
-	parts := []string{tenant}
+	parts := []string{sheetLayout, tenant}
 	for _, rows := range [][]contract.SheetRow{s.Prices, s.Costs} {
 		sorted := slices.Clone(rows)
 		slices.SortFunc(sorted, func(a, b contract.SheetRow) int { return strings.Compare(a.Dimension, b.Dimension) })
@@ -156,57 +155,54 @@ func loadSheet(ctx context.Context, eng Engine, tenant, id string, s *contract.S
 	return nil
 }
 
-// loadRow loads a unit row as its price per unit units, rated in steps of one counted unit, and a tiered row as its
-// amount plan: one money unit per amountScale usage, so the engine takes the amount the holder rates (tiers.go).
+// sheetLayout names how a sheet's rows are loaded into the engine, so a sheet loaded another way gets another id and
+// is loaded again: every row is its amount plans (loadRow).
+const sheetLayout = "amounts"
+
+// loadRow loads a row as its amount plans, one per place of an amount (amountPlaces): one engine usage unit is one
+// step of the place, so the engine takes the amount the holder rates (tiers.go), never a price of its own per line.
 func loadRow(ctx context.Context, eng Engine, tpID, tenant, id string, row contract.SheetRow) error {
-	unit, err := scaled(row.Unit)
-	if err != nil {
-		return fmt.Errorf("unit: %w", err)
-	}
-	price, err := strconv.ParseFloat(string(row.UnitPrice), 64)
-	if err != nil {
-		return fmt.Errorf("unit_price: %w", err)
-	}
-	step := strconv.Itoa(unitScale) // one counted unit
-	if row.Tiered() {
-		unit, price, step = amountScale, 1, "1"
-	}
-	rowID := idOf(tenant, id, row.Dimension)
-	planID := "RP_" + rowID
-	var reply string
-	calls := []struct {
-		method string
-		args   any
-	}{
-		{utils.APIerSv1SetTPRate, &utils.TPRateRALs{TPid: tpID, ID: "RT_" + rowID, RateSlots: []*utils.RateSlot{{
-			Rate:               price,
-			RateUnit:           strconv.FormatInt(int64(unit), 10),
-			RateIncrement:      step,
-			GroupIntervalStart: "0",
-		}}}},
-		{utils.APIerSv1SetTPDestinationRate, &utils.TPDestinationRate{TPid: tpID, ID: "DR_" + rowID,
-			DestinationRates: []*utils.DestinationRate{{
-				DestinationId: utils.MetaAny, RateId: "RT_" + rowID,
-				RoundingMethod: utils.MetaRoundingMiddle, RoundingDecimals: 12,
+	for _, place := range amountPlaces {
+		rowID := idOf(tenant, id, row.Dimension, place.name)
+		planID := "RP_" + rowID
+		var reply string
+		calls := []struct {
+			method string
+			args   any
+		}{
+			{utils.APIerSv1SetTPRate, &utils.TPRateRALs{TPid: tpID, ID: "RT_" + rowID, RateSlots: []*utils.RateSlot{{
+				Rate:               float64(place.step) / amountScale,
+				RateUnit:           "1",
+				RateIncrement:      "1",
+				GroupIntervalStart: "0",
 			}}}},
-		{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: planID,
-			RatingPlanBindings: []*utils.TPRatingPlanBinding{{
-				DestinationRatesId: "DR_" + rowID, TimingId: utils.MetaAny, Weight: 10,
-			}}}},
-		{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: planID}},
-		{utils.APIerSv1SetRatingProfile, &utils.AttrSetRatingProfile{
-			Tenant: tenant, Category: escape(row.Dimension), Subject: sheetSubject(id), Overwrite: true,
-			RatingPlanActivations: []*utils.TPRatingActivation{{ActivationTime: ratingActivation,
-				RatingPlanId: planID}},
-		}},
-	}
-	for _, c := range calls {
-		if err := eng.Call(ctx, c.method, c.args, &reply); err != nil {
-			return fmt.Errorf("%s: %w", c.method, err)
+			{utils.APIerSv1SetTPDestinationRate, &utils.TPDestinationRate{TPid: tpID, ID: "DR_" + rowID,
+				DestinationRates: []*utils.DestinationRate{{
+					DestinationId: utils.MetaAny, RateId: "RT_" + rowID,
+					RoundingMethod: utils.MetaRoundingMiddle, RoundingDecimals: 12,
+				}}}},
+			{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: planID,
+				RatingPlanBindings: []*utils.TPRatingPlanBinding{{
+					DestinationRatesId: "DR_" + rowID, TimingId: utils.MetaAny, Weight: 10,
+				}}}},
+			{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: planID}},
+			{utils.APIerSv1SetRatingProfile, &utils.AttrSetRatingProfile{
+				Tenant: tenant, Category: placeCategory(row.Dimension, place.name), Subject: sheetSubject(id),
+				Overwrite: true, RatingPlanActivations: []*utils.TPRatingActivation{{ActivationTime: ratingActivation,
+					RatingPlanId: planID}},
+			}},
+		}
+		for _, c := range calls {
+			if err := eng.Call(ctx, c.method, c.args, &reply); err != nil {
+				return fmt.Errorf("%s: %w", c.method, err)
+			}
 		}
 	}
 	return nil
 }
+
+// placeCategory is the engine category a dimension's amounts are debited at in one place.
+func placeCategory(dimension, place string) string { return escape(dimension) + "#" + place }
 
 // perSecond is what one second of a call costs at a sheet: its call_seconds price; 0 when it has none.
 func perSecond(s *contract.Sheet) (*big.Rat, error) {
@@ -224,21 +220,23 @@ func perSecond(s *contract.Sheet) (*big.Rat, error) {
 	return new(big.Rat), nil
 }
 
-// costOf is what the provider bills the seller for count units of a dimension at a sheet, and from when that cost
-// applies; empty for a dimension the sheet has no cost for.
-func costOf(s *contract.Sheet, dimension string, count contract.Decimal) (contract.Decimal, *time.Time, error) {
+// providerCost is what the provider bills the seller for the line at the sheet's cost row of its dimension, and from
+// when that cost applies; empty for a dimension the sheet has no cost for. It is counted like a price (charge): the
+// change the line makes to the call's rounded cost total of the row, so a call's costs add up however its usage is
+// split into lines.
+func providerCost(ctx context.Context, pr pricing, p payer, s *contract.Sheet, m *contract.Usage,
+	chargeKey string) (contract.Decimal, *time.Time, error) {
 	for _, r := range s.Costs {
-		if r.Dimension != dimension {
+		if r.Dimension != m.Dimension {
 			continue
 		}
-		n, ok1 := new(big.Rat).SetString(string(count))
-		unit, ok2 := new(big.Rat).SetString(string(r.Unit))
-		price, ok3 := new(big.Rat).SetString(string(r.UnitPrice))
-		if !ok1 || !ok2 || !ok3 || unit.Sign() <= 0 {
-			return "", nil, fmt.Errorf("cost of %s: %s per %s", dimension, r.UnitPrice, r.Unit)
+		cost := *m
+		cost.Dimension = m.Dimension + "/cost" // its own running total, beside the price's
+		amount, _, err := accrue(ctx, pr, p, &cost, costTotal(r), chargeKey+"/cost", false)
+		if err != nil {
+			return "", nil, err
 		}
-		cost := n.Mul(n, price)
-		return contract.Decimal(cost.Quo(cost, unit).FloatString(MinRoundingDecimals)), r.From, nil
+		return contract.Decimal(amount.FloatString(MinRoundingDecimals)), r.From, nil
 	}
 	return "", nil, nil
 }

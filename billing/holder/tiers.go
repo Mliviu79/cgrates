@@ -16,7 +16,7 @@ import (
 
 // A tiered row (package, graduated or volume) prices a line by what its accumulation counted before it. The holder
 // keeps, per payer, accumulation and row, the count and the amount charged so far, and charges each line the amount
-// it adds: the engine debits that amount at the row's amount plan (one money unit per amountScale usage).
+// it adds: the engine debits that amount at the row's amount plans (amountParts).
 //
 //   - package: each started block of the row's unit, so a line pays the blocks it starts.
 //   - graduated: each range of the count at its tier's price, so a line pays the ranges it fills.
@@ -27,8 +27,7 @@ import (
 //
 // What a charge accrued is kept by its key, so a replay charges the same amount whatever was counted since.
 
-// amountScale is the engine usage of one money unit at a tiered row's amount plan: amounts keep nine decimals
-// (MinRoundingDecimals).
+// amountScale is the billionths in one money unit: amounts keep nine decimals (MinRoundingDecimals).
 const amountScale = 1_000_000_000
 
 // accrualSeenFor is how long what a charge accrued is kept for its replays; replays reach back seconds, never days.
@@ -151,7 +150,7 @@ func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
 	return amount, adjustment, nil
 }
 
-// tieredCharge is what count more units of a tiered row cost after before, and for a volume row the adjustment owed
+// tieredCharge is what count more units of a row cost after before, and for a volume row the adjustment owed
 // back to the accumulation's earlier lines. Totals are rounded to nine decimals and a
 // line pays the difference of totals, so lines add up to the total of their count.
 func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.Rat, *big.Rat, error) {
@@ -162,6 +161,17 @@ func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.R
 	q0 := before.Count
 	q1 := new(big.Rat).Add(q0, count)
 	switch row.ChargeModel {
+	case "", contract.ChargeUnit:
+		// each counted unit the call started, at the price per unit units
+		price, ok := new(big.Rat).SetString(string(row.UnitPrice))
+		if !ok {
+			return nil, nil, fmt.Errorf("unit_price %q", row.UnitPrice)
+		}
+		one := new(big.Rat).SetInt64(1)
+		total := func(q *big.Rat) *big.Rat {
+			return rounded(new(big.Rat).Quo(new(big.Rat).Mul(blocks(q, one), price), unit))
+		}
+		return new(big.Rat).Sub(total(q1), total(q0)), new(big.Rat), nil
 	case contract.ChargePackage:
 		price, ok := new(big.Rat).SetString(string(row.UnitPrice))
 		if !ok {
@@ -194,7 +204,26 @@ func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.R
 		}
 		return amount, owed, nil
 	}
-	return nil, nil, fmt.Errorf("charge_model %q is not tiered", row.ChargeModel)
+	return nil, nil, fmt.Errorf("charge_model %q", row.ChargeModel)
+}
+
+// callTotal is the row a line is counted at: a tiered row as it is; a unit row over the call, so each line is charged
+// the change it makes to the call's total of the row, rounded once to nine decimals, and the lines add up to the
+// price of their count (tieredCharge).
+func callTotal(row contract.SheetRow) contract.SheetRow {
+	if row.Tiered() {
+		return row
+	}
+	row.Accumulate = contract.AccumulateCall
+	return row
+}
+
+// costTotal is a cost row counted over the call like a price (callTotal), at the exact count: a provider's cost
+// starts no unit.
+func costTotal(row contract.SheetRow) contract.SheetRow {
+	return contract.SheetRow{Dimension: row.Dimension, Unit: row.Unit, UnitPrice: row.UnitPrice, From: row.From,
+		ChargeModel: contract.ChargeGraduated, Accumulate: contract.AccumulateCall,
+		Tiers: []contract.Tier{{UnitPrice: row.UnitPrice}}}
 }
 
 // blocks is how many blocks of unit q starts.
@@ -264,13 +293,36 @@ func rounded(r *big.Rat) *big.Rat {
 	return out
 }
 
-// amountUsage is the engine usage that debits amount at a tiered row's amount plan.
-func amountUsage(amount *big.Rat) (time.Duration, error) {
+// amountPart is one part of an amount the engine debits: count steps of one place of the amount (amountPlaces).
+type amountPart struct {
+	place string
+	steps int64
+}
+
+// amountPlaces are the steps an amount is debited in, largest first: whole money units, thousandths, millionths and
+// billionths, each loaded as a plan of its own (loadRow). The engine keeps one record per step it rates, so an amount
+// debited in billionths alone would take a billion records per money unit; in these places it takes at most 999 per
+// place below the whole units.
+var amountPlaces = []struct {
+	name string
+	step int64 // billionths of a money unit
+}{{"0", 1_000_000_000}, {"3", 1_000_000}, {"6", 1_000}, {"9", 1}}
+
+// amountParts splits an amount of at most nine decimals into its places; zero has none.
+func amountParts(amount *big.Rat) ([]amountPart, error) {
 	r := new(big.Rat).Mul(amount, new(big.Rat).SetInt64(amountScale))
-	if !r.IsInt() || !r.Num().IsInt64() {
-		return 0, fmt.Errorf("amount %s does not fit the engine", amount.FloatString(12))
+	if r.Sign() < 0 || !r.IsInt() || !r.Num().IsInt64() {
+		return nil, fmt.Errorf("amount %s does not fit the engine", amount.FloatString(12))
 	}
-	return time.Duration(r.Num().Int64()), nil
+	left := r.Num().Int64()
+	var out []amountPart
+	for _, p := range amountPlaces {
+		if n := left / p.step; n > 0 {
+			out = append(out, amountPart{p.name, n})
+			left -= n * p.step
+		}
+	}
+	return out, nil
 }
 
 func (r *RedisCards) accruedKey(key string) string { return r.Prefix + "accrued:" + key }

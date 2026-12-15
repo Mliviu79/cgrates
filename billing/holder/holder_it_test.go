@@ -260,7 +260,8 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	if !strings.Contains(logged.String(), "applied position moved back") {
 		t.Fatalf("the holder did not read the stream again after the position moved back:\n%s", logged.String())
 	}
-	if got, want := balanceOf(t, eng, account), want-0.0272; math.Abs(got-want) > 1e-9 {
+	// the late line is the call's second 67.42 s of the row: 134.84 s start 135 seconds, the first line took 68
+	if got, want := balanceOf(t, eng, account), want-67*0.024/60; math.Abs(got-want) > 1e-9 {
 		t.Fatalf("balance after the late line %v, want %v", got, want)
 	}
 }

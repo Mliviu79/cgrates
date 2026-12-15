@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
-	"github.com/cgrates/cgrates/engine"
-	"github.com/cgrates/cgrates/utils"
 )
 
 func rat(t *testing.T, s string) *big.Rat {
@@ -111,18 +109,20 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 		{"c1/llm/text_in/2", "1000", "2.5"}, // reaches 2500: 1000 at 1, the earlier 1500 owed 4.5 - 1.5
 		{"c1/llm/text_in/1", "1500", "4.5"}, // a replay
 	} {
-		eng.cost = l.cost
 		charges, err := apply(t.Context(), eng, s, usageLine(t, l.line, l.count))
 		if err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, charges[0])
 	}
-	pe := eng.charges()
-	for i, want := range []time.Duration{4_500_000_000, 1_000_000_000, 4_500_000_000} {
-		if u := pe[i].args.(*engine.ArgV1ProcessEvent).Event[utils.Usage]; u != want {
-			t.Errorf("line %d rated usage %v, want %v", i, u, want)
+	for i, want := range []string{"4.500000000", "1.000000000", "4.500000000"} {
+		if got[i].Cost != contract.Decimal(want) {
+			t.Errorf("line %d took %s, want %s", i, got[i].Cost, want)
 		}
+	}
+	// 4.5 in whole units and thousandths, 1 in whole units, the replay as the first
+	if n := len(eng.charges()); n != 5 {
+		t.Errorf("%d places rated, want 5", n)
 	}
 	if got[1].Count != "1000" || got[1].Adjustment != "3.000000000" || got[0].Adjustment != "" ||
 		got[2].Adjustment != "" {
@@ -130,6 +130,9 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 	}
 	cards := s.Cards.(*fakeCards)
 	for key, a := range cards.accrued {
+		if strings.Contains(key, "/cost/") { // the provider cost's running total over the call
+			continue
+		}
 		// the cycle holding 12-05 started on the 12-04 anniversary of a weekly cycle from 11-20
 		if !strings.HasSuffix(key, "/cycle/"+itoa(time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC).Unix())) {
 			t.Errorf("accumulation %s is not the cycle's", key)
@@ -142,16 +145,7 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 			t.Errorf("accumulation kept %v", cards.kept[key])
 		}
 	}
-	var amountPlan bool
-	for _, c := range eng.calls {
-		if r, ok := c.args.(*utils.TPRateRALs); ok {
-			slot := r.RateSlots[0]
-			amountPlan = slot.Rate == 1 && slot.RateUnit == "1000000000" && slot.RateIncrement == "1"
-		}
-	}
-	if !amountPlan {
-		t.Fatal("the tiered row is not loaded as an amount plan")
-	}
+
 }
 
 // A line that starts no new block takes nothing and asks nothing of the engine.
@@ -186,9 +180,76 @@ func TestLinesThatTakeNoMoneyCountApart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := len(s.Cards.(*fakeCards).accrued); n != 2 {
+	n := 0
+	for key := range s.Cards.(*fakeCards).accrued {
+		if !strings.Contains(key, "/cost/") {
+			n++
+		}
+	}
+	if n != 2 {
 		t.Fatalf("%d accumulations, want the paid lines' and the others'", n)
 	}
 }
 
 func itoa(n int64) string { return big.NewInt(n).String() }
+
+// A call's measured quantity costs the same however it is split into lines: each line is charged the change it
+// makes to the call's rounded total of the row, and so is its provider cost. 60 one-second lines at 0.13 a minute
+// take 0.13, not 60 x 0.002166667; a replay takes nothing more.
+func TestSplitLinesAddUpToOneLinesPrice(t *testing.T) {
+	split := func(unit string, counts []string, replay bool) (*big.Rat, *big.Rat) {
+		eng := &fakeEngine{}
+		s := stMethod(contract.MethodUsage)
+		sheets := s.Sheets.(*fakeSheets)
+		sheets.prices["*/gpt-4o-mini"] = []contract.SheetRow{row("text_in", unit, "0.13")}
+		sheets.costs["openai/gpt-4o-mini"][0] = contract.SheetRow{Dimension: "text_in", Unit: "60",
+			UnitPrice: "0.07", From: sheets.costs["openai/gpt-4o-mini"][0].From}
+		amount, cost := new(big.Rat), new(big.Rat)
+		for i, c := range counts {
+			lines := []*contract.Usage{usageLine(t, "c1/llm/text_in/"+itoa(int64(i)), c)}
+			if replay {
+				lines = append(lines, lines[0])
+			}
+			for _, l := range lines {
+				charges, err := apply(t.Context(), eng, s, l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cost.Add(cost, rat(t, string(charges[0].ProviderCost)))
+			}
+		}
+		amount.Add(amount, ratedAmount(eng.charges()))
+		if replay { // the fake engine is asked again; the accrual answers what the first time took
+			amount.Quo(amount, big.NewRat(2, 1))
+			cost.Quo(cost, big.NewRat(2, 1))
+		}
+		return amount, cost
+	}
+	ones := make([]string, 60)
+	for i := range ones {
+		ones[i] = "1"
+	}
+	whole, wholeCost := split("60", []string{"60"}, false)
+	parts, partsCost := split("60", ones, false)
+	replayed, replayedCost := split("60", ones, true)
+	if whole.Cmp(rat(t, "0.13")) != 0 || parts.Cmp(whole) != 0 || replayed.Cmp(whole) != 0 {
+		t.Fatalf("one line %s, 60 lines %s, replayed %s: want 0.13 each", whole.FloatString(9),
+			parts.FloatString(9), replayed.FloatString(9))
+	}
+	if wholeCost.Cmp(rat(t, "0.07")) != 0 || partsCost.Cmp(wholeCost) != 0 || replayedCost.Cmp(wholeCost) != 0 {
+		t.Fatalf("provider cost of one line %s, of 60 lines %s, replayed %s: want 0.07 each",
+			wholeCost.FloatString(9), partsCost.FloatString(9), replayedCost.FloatString(9))
+	}
+	// at the ninth decimal: three lines of 2.1667 billionths each take 2, 2 and 3 billionths, the rounded total of
+	// their count (6.5 -> 7), where rounding each line would take 6
+	tiny, _ := split("60000000", []string{"1", "1", "1"}, false)
+	if tiny.Cmp(new(big.Rat).SetFrac64(7, amountScale)) != 0 {
+		t.Fatalf("three lines of one unit took %s, want the rounded total 0.000000007", tiny.FloatString(9))
+	}
+	// a counted unit the call started is paid once, however its parts arrive: 0.4 + 0.4 + 0.4 seconds start two
+	tiny, _ = split("60", []string{"0.4", "0.4", "0.4"}, false)
+	if want := rat(t, "0.004333333"); tiny.Cmp(want) != 0 {
+		t.Fatalf("1.2 seconds in three lines took %s, want two started seconds %s", tiny.FloatString(9),
+			want.FloatString(9))
+	}
+}

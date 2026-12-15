@@ -24,7 +24,9 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 ## Engine requirements
 
 - DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.
-- `general.rounding_decimals` at least 9: the engine rounds each counted unit's cost. The holder checks it at start.
+- `general.rounding_decimals` at least 9: amounts keep nine decimals. The holder checks it at start.
+- `rals.max_increments` at least 1000: the engine keeps one record per step it rates, and the holder rates at most
+  999 steps per place below whole money units (see "Amounts" below), plus one per whole unit.
 - CDRs are not stored by the holder's calls; the money records answer repeats.
 - `billing/engine/cgrates.json` is a minimal engine config for tests.
 
@@ -89,6 +91,22 @@ The input stream is billing's own: only the system of record (billing-api) write
 reach the stream; they send their events to billing-api, which checks each one (the tenant's API key, the account,
 the tenant every id belongs to) before it is written here. The holder therefore applies what the stream carries and
 checks no producer credential of its own. Call and line ids reach the holder already made unique across tenants.
+
+## Amounts: what each line takes
+
+The holder decides what a line costs; the engine only takes it. Every row of a sheet is loaded as four amount plans,
+one per place of an amount (whole money units, thousandths, millionths, billionths: categories `<dimension>#0`, `#3`,
+`#6`, `#9`), where one engine usage unit is one step of the place. A line's amount is debited place by place, each an
+event of its own (`<charge key>#<place>`), so the money records answer a replay place by place and a line of any size
+takes a few thousand engine records at most.
+
+A line is charged the change it makes to a running total, rounded once to nine decimals, so a measured quantity costs
+the same however it is split into lines:
+
+- a unit row: over the call (per payer, row and whether its lines take money), each counted unit the call started at
+  the price per unit units. 60 one-second lines at 0.13 a minute take 0.13, as one 60-second line does.
+- a tiered row: over its accumulation (call, cycle or account), as the row's charge model says.
+- the provider cost of a line: over the call, at the exact count, the same way.
 
 ## Stamps: which card prices a call
 

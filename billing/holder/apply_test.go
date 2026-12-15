@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,12 +79,38 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 		if f.lost[fmt.Sprint(ev[utils.Subject])] {
 			return utils.ErrRatingPlanNotFound
 		}
-		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: f.cost}}}
+		cost := f.cost
+		if cost == nil { // what the place's amount plan takes: one step of the place per usage unit
+			place := placeStep(fmt.Sprint(ev[utils.Category]))
+			cost = float64(ev[utils.Usage].(time.Duration)) * float64(place) / amountScale
+		}
+		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: cost}}}
 	}
 	if p, ok := args.(*utils.AttrSetRatingProfile); ok {
 		delete(f.lost, p.Subject)
 	}
 	return nil
+}
+
+// ratedAmount is what the holder asked the engine to take: each place's steps.
+func ratedAmount(calls []call) *big.Rat {
+	out := new(big.Rat)
+	for _, c := range calls {
+		ev := c.args.(*engine.ArgV1ProcessEvent).Event
+		out.Add(out, new(big.Rat).SetFrac64(int64(ev[utils.Usage].(time.Duration))*placeStep(fmt.Sprint(ev[utils.Category])),
+			amountScale))
+	}
+	return out
+}
+
+// placeStep is the billionths of a money unit one usage unit takes at a place's category (placeCategory).
+func placeStep(category string) int64 {
+	for _, p := range amountPlaces {
+		if strings.HasSuffix(category, "#"+p.name) {
+			return p.step
+		}
+	}
+	return 0
 }
 
 func decodeFixture(t *testing.T, subject, name string) any {
@@ -114,14 +142,14 @@ func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 	}
 	ev := args.Event
 	want := map[string]any{
-		utils.CGRID:        utils.Sha1("01JF8Z5Q3T/llm/text_in"),
+		utils.CGRID:        utils.Sha1("01JF8Z5Q3T/llm/text_in#6"),
 		utils.RunID:        utils.MetaDefault,
 		utils.RequestType:  utils.MetaPostpaid,
 		utils.ToR:          utils.MetaGeneric,
 		utils.AccountField: "acc-1",
 		utils.Subject:      sheetSubject(sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))),
-		utils.Category:     "text_in",
-		utils.Usage:        1250 * time.Duration(unitScale),
+		utils.Category:     "text_in#6",
+		utils.Usage:        375 * time.Nanosecond, // 1250 at 0.30 per million: 375 millionths
 	}
 	for k, v := range want {
 		if ev[k] != v {
@@ -244,22 +272,26 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 			profiles = append(profiles, p)
 		}
 	}
-	// the seller's own three prices, then the model's three
-	if len(profiles) != 6 {
-		t.Fatalf("%d rating profiles, want 6", len(profiles))
+	// the seller's own three prices, then the model's three, each in its four places
+	if len(profiles) != 24 {
+		t.Fatalf("%d rating profiles, want 24", len(profiles))
 	}
 	id := sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))
-	if p := profiles[3]; p.Subject != sheetSubject(id) || p.Category != "text_in" || p.Tenant != "r-acme" {
+	if p := profiles[12]; p.Subject != sheetSubject(id) || p.Category != "text_in#0" || p.Tenant != "r-acme" {
 		t.Fatalf("rating profile %+v", p)
 	}
-	var rate *utils.RateSlot
+	var rates []float64
 	for _, c := range eng.calls {
-		if r, ok := c.args.(*utils.TPRateRALs); ok && r.RateSlots[0].Rate == 0.30 {
-			rate = r.RateSlots[0]
+		if r, ok := c.args.(*utils.TPRateRALs); ok {
+			slot := r.RateSlots[0]
+			if slot.RateUnit != "1" || slot.RateIncrement != "1" {
+				t.Fatalf("rate slot = %+v, want one step of a place per usage unit", slot)
+			}
+			rates = append(rates, slot.Rate)
 		}
 	}
-	if rate == nil || rate.RateUnit != "1000000000000" || rate.RateIncrement != "1000000" {
-		t.Fatalf("rate slot = %+v, want 0.30 per 1000000 units in steps of one", rate)
+	if want := []float64{1, 1e-3, 1e-6, 1e-9}; !reflect.DeepEqual(rates[:4], want) {
+		t.Fatalf("a row's rates %v, want its places %v", rates[:4], want)
 	}
 }
 

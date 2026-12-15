@@ -25,11 +25,14 @@ import (
 type Stamp struct {
 	// At is when the call was answered (else, for a call that ended unanswered, its earliest line's occurred_at): its
 	// prices are the cards' prices then.
-	At            time.Time        `json:"at,omitzero"`
-	Card          string           `json:"card"`
-	WholesaleCard string           `json:"wholesale_card,omitempty"`
-	Rate          contract.Decimal `json:"rate"`
-	WholesaleRate contract.Decimal `json:"wholesale_rate,omitempty"`
+	At            time.Time `json:"at,omitzero"`
+	Card          string    `json:"card"`
+	WholesaleCard string    `json:"wholesale_card,omitempty"`
+	// Parent is the account's parent when the call was stamped: its lines are charged to it at WholesaleCard
+	// whenever they come, its link ended or not.
+	Parent        *contract.AccountRef `json:"parent,omitempty"`
+	Rate          contract.Decimal     `json:"rate"`
+	WholesaleRate contract.Decimal     `json:"wholesale_rate,omitempty"`
 	// Burst marks a call that came while the account already had as many calls under way as its concurrency: the
 	// runtime took it past the plan's lines, and its duration is also charged as burst_seconds.
 	Burst bool `json:"burst,omitempty"`
@@ -94,6 +97,7 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 		return Stamp{}, fmt.Errorf("read parent: %w", err)
 	}
 	if parent != nil {
+		s.Parent = parent
 		if s.WholesaleCard == "" {
 			if s.WholesaleCard, err = cardOf(ctx, st, *parent); err != nil {
 				return Stamp{}, err
@@ -237,7 +241,7 @@ func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequ
 }
 
 // RedisCards keeps stamps under Prefix+"stamp:"+callID and a call's sheet ids in the hash Prefix+"sheets:"+callID,
-// both for as long as a call's lines (callLinesTTL), and sheets under Prefix+"sheet:"+id.
+// both kept for good (a call's last line may come any time later), and sheets under Prefix+"sheet:"+id.
 type RedisCards struct {
 	Client rueidis.Client
 	Prefix string
@@ -251,7 +255,7 @@ func (r *RedisCards) Stamp(ctx context.Context, callID string, s Stamp) (Stamp, 
 	}
 	key := r.Prefix + "stamp:" + callID
 	res := r.Client.DoMulti(ctx,
-		r.Client.B().Set().Key(key).Value(string(b)).Nx().Ex(callLinesTTL).Build(),
+		r.Client.B().Set().Key(key).Value(string(b)).Nx().Build(),
 		r.Client.B().Get().Key(key).Build())
 	if err := res[0].Error(); err != nil && !rueidis.IsRedisNil(err) {
 		return Stamp{}, err

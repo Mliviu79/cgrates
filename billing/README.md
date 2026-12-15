@@ -45,6 +45,10 @@ holder.
 
 An account may name a parent account (any tenant, one level): each usage line is then charged to the account at
 its card and to the parent at `wholesale_card_version`, each with its own key. Parents live in `<prefix>parent:*`.
+A call's lines go to the parent its stamp names (the account's parent when the call was answered): a line of a call
+made while the account was linked charges that parent however late it comes, after the link ended too, and a call
+answered before a link charges no parent. Stamps made before they named the parent and that carry a wholesale card
+take the account's parent when the line is applied.
 
 ## Billing methods and provider cost
 
@@ -58,7 +62,7 @@ recording (`recording_seconds`), each at the card's row for it (none: nothing ta
 
 - minute: the duration at the per-minute price of each model the call's usage names (key
   `<duration line>/<role>/<model>`, once per call and model, whichever line arrives first: the holder joins them in
-  `<prefix>call:<call id>`, kept 90 days). The usage lines are only priced.
+  `<prefix>call:<call id>`). The usage lines are only priced.
 - usage: each usage line at its usage price; the models' per-minute items are only priced.
 
 Both are priced either way, so switching methods needs no new data and both can be compared on real calls. A model
@@ -108,10 +112,21 @@ the same however it is split into lines:
 - a tiered row: over its accumulation (call, cycle or account), as the row's charge model says.
 - the provider cost of a line: over the call, at the exact count, the same way.
 
+## A call's evidence is kept for good
+
+A line may come any time after its call: billing accounts for every legitimate late line, with no window. So what
+prices a call is kept with no expiry in the holder's Redis (append only, fsync every second): its hash of lines
+(`<prefix>call:<call id>`), its stamp (`<prefix>stamp:<call id>`), its sheets (`<prefix>sheets:<call id>`) and its
+per-call tier counts. Each is about 1 KB a call: a million calls hold about a gigabyte. Revisit when that memory
+passes a quarter of the Redis host's: move closed calls to disk-backed storage, read back on a late line. Keys
+written before this kept a 90-day expiry; on upgrade remove it once, in the holder's database:
+`redis-cli -n 11 --scan --pattern '<prefix>call:*' | xargs -r -n 1 redis-cli -n 11 persist`, likewise for
+`<prefix>stamp:*`, `<prefix>sheets:*` and `<prefix>accrued:*/call/*`.
+
 ## Stamps: which card prices a call
 
 A call's price time is its answer, whatever order its messages arrive in. Only its answer (`call.answered`) fixes its
-stamp (`<prefix>stamp:<call id>`, kept as long as the call's lines), at `answered_at`: the account's card and, for a
+stamp (`<prefix>stamp:<call id>`), at `answered_at`: the account's card and, for a
 reseller's customer, the parent's, with the per-second rates its credit states count. A sender may name them
 (`card_version`, `wholesale_card_version`, `rate`, `wholesale_rate`); what it leaves empty comes from the card each
 account is on (the account message's `card_version`) and, for a rate, from that card's per-minute prices (dimension

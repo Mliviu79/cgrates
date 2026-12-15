@@ -347,16 +347,17 @@ func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Cha
 	return out, err
 }
 
-// payersOf returns the account and, when it has one, its parent at the wholesale card.
+// payersOf returns the account and, when it had one at its call's stamp, that parent at the wholesale card: a line
+// of a call made while the account was linked charges the parent however late it comes.
 func payersOf(ctx context.Context, st state, m *contract.Usage) ([]payer, error) {
 	own, err := methodOf(ctx, st, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
 	if err != nil {
 		return nil, err
 	}
 	out := []payer{{contract.LayerOwn, m.Tenant, m.Account, m.CardVersion, own, ""}}
-	parent, err := st.Parents.Parent(ctx, m.Tenant, m.Account)
+	parent, err := stampedParent(ctx, st, m)
 	if err != nil {
-		return nil, fmt.Errorf("read parent: %w", err)
+		return nil, err
 	}
 	if parent == nil {
 		return out, nil
@@ -371,6 +372,26 @@ func payersOf(ctx context.Context, st state, m *contract.Usage) ([]payer, error)
 	}
 	return append(out, payer{contract.LayerWholesale, parent.Tenant, parent.Account, m.WholesaleCardVersion, method,
 		wholesaleSuffix}), nil
+}
+
+// stampedParent is the parent the line's call was stamped with. A stamp made before stamps named the parent and
+// with a wholesale card is the account's parent now.
+func stampedParent(ctx context.Context, st state, m *contract.Usage) (*contract.AccountRef, error) {
+	s, err := st.Cards.Stamped(ctx, m.CallID)
+	if err != nil {
+		return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+	}
+	if s == nil {
+		return nil, fmt.Errorf("%w: %s: call %s has no stamp", errRefused, m.LineID, m.CallID)
+	}
+	if s.Parent != nil || s.WholesaleCard == "" {
+		return s.Parent, nil
+	}
+	parent, err := st.Parents.Parent(ctx, m.Tenant, m.Account)
+	if err != nil {
+		return nil, fmt.Errorf("read parent: %w", err)
+	}
+	return parent, nil
 }
 
 // methodOf is the account's billing method; minute when the holder has none.

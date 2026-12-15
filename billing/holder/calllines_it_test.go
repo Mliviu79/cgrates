@@ -65,3 +65,38 @@ func TestRedisKeepsWaitingLinesUntilReleased(t *testing.T) {
 		t.Fatalf("waiting after release %+v (%v)", calls, err)
 	}
 }
+
+// A call's evidence is kept for good: its lines, its stamp and its sheets have no expiry, so a line coming any time
+// later is priced as its call was.
+func TestRedisKeepsACallsEvidenceForGood(t *testing.T) {
+	ctx := t.Context()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	prefix := "kept_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
+	lines := &RedisCallLines{Client: rc, Prefix: prefix}
+	cards := &RedisCards{Client: rc, Prefix: prefix}
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	if _, err := lines.Duration(ctx, contract.Usage{LineID: "c1/d", CallID: "c1", Dimension: "call_seconds",
+		OccurredAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lines.EndUnanswered(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cards.Stamp(ctx, "c1", Stamp{At: at, Card: "card-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cards.SetCallSheet(ctx, "c1", "t/card-1/openai/m", "sheet-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{lines.key("c1"), prefix + "stamp:c1", cards.callSheetsKey("c1")} {
+		ttl, err := rc.Do(ctx, rc.B().Ttl().Key(key).Build()).AsInt64()
+		if err != nil || ttl != -1 {
+			t.Errorf("%s expires in %d s (%v), want never", key, ttl, err)
+		}
+	}
+}

@@ -601,16 +601,25 @@ func TestProviderCostIsTheBasePriceInEffect(t *testing.T) {
 // st is a holder state in which the fixtures' calls that name their cards (01JF8Z5Q3T, 01JF9A) were answered:
 // their lines are priced at once.
 func st(p Parents) state {
-	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: answeredCards(),
+	return state{Parents: p, Settings: newFakeCreditStore(), Calls: newFakeCallLines(), Cards: answeredCards(p),
 		Sheets: newFakeSheets()}
 }
 
-// answeredCards holds the stamps of the fixtures' calls that name their cards, as their answers made them.
-func answeredCards() *fakeCards {
+// answeredCards holds the stamps of the fixtures' calls that name their cards, as their answers made them: with the
+// parent the call's account has in parents, set before the test applies anything.
+func answeredCards(parents Parents) *fakeCards {
 	cards := newFakeCards()
-	cards.stamps["01JF8Z5Q3T"] = Stamp{At: time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC), Card: "card-7"}
+	parent := func(account string) *contract.AccountRef {
+		p, err := parents.Parent(context.Background(), "r-acme", account)
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}
+	cards.stamps["01JF8Z5Q3T"] = Stamp{At: time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC), Card: "card-7",
+		Parent: parent("acc-1")}
 	cards.stamps["01JF9A"] = Stamp{At: time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC), Card: "acme-card-3",
-		WholesaleCard: "wholesale-acme-2"}
+		WholesaleCard: "wholesale-acme-2", Parent: parent("cust-9")}
 	return cards
 }
 

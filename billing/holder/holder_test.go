@@ -56,7 +56,7 @@ func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) 
 
 func newTestHolder(eng Engine, pos Positions) *Holder {
 	parents := newFakeParents()
-	return &Holder{Engine: eng, Positions: pos, Parents: parents, Calls: newFakeCallLines(), Cards: answeredCards(),
+	return &Holder{Engine: eng, Positions: pos, Parents: parents, Calls: newFakeCallLines(), Cards: answeredCards(parents),
 		Sheets: newFakeSheets(), Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents, Store: newFakeCreditStore(),
 			Out: &fakePublisher{}, accounts: map[contract.AccountRef]*account{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout: time.Second, MaxBackoff: time.Millisecond}
@@ -123,6 +123,7 @@ func TestHandleRefusesWhatTheStateRefuses(t *testing.T) {
 	h := newTestHolder(eng, pos)
 	h.Parents.(fakeParents)[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
 		contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+	h.Cards = answeredCards(h.Parents) // the call was answered while linked
 	if err := h.handle(t.Context(), 0, 4, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}

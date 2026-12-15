@@ -448,3 +448,33 @@ func TestLinesWaitingForAnAnswerAreToldOnceThenPricedByIt(t *testing.T) {
 		t.Fatalf("lines still waiting %+v", left)
 	}
 }
+
+// A line of a call answered while its account was linked charges the parent at the wholesale card however late it
+// comes, the link ended or not; a call answered before the link charges no parent.
+func TestALineChargesTheParentItsCallWasAnsweredWith(t *testing.T) {
+	linked := newFakeParents()
+	linked[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] = contract.AccountRef{Tenant: "platform",
+		Account: "acc-acme"}
+	for _, c := range []struct {
+		name             string
+		atAnswer, now    fakeParents
+		wantParentCharge bool
+	}{
+		{"link ended since", linked, newFakeParents(), true},
+		{"link made since", newFakeParents(), linked, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := st(c.now)
+			s.Cards = answeredCards(c.atAnswer)
+			line := decodeFixture(t, contract.SubjectUsage, "usage_rated.json").(*contract.Usage)
+			line.WholesaleCardVersion = "2026-12"
+			charges, err := apply(t.Context(), &fakeEngine{cost: 0.000375}, s, line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(charges) == 2 && charges[1].Tenant == "platform"; got != c.wantParentCharge {
+				t.Fatalf("charges %+v, parent charged %v", charges, got)
+			}
+		})
+	}
+}

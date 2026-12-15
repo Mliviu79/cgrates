@@ -255,19 +255,16 @@ func (r *RedisCards) CallSheet(ctx context.Context, callID, key string) (string,
 	return id, err
 }
 
-// SetCallSheet implements Cards; the call's sheets last as long as its lines (callLinesTTL).
+// SetCallSheet implements Cards; the call's sheets are kept for good, as its lines are.
 func (r *RedisCards) SetCallSheet(ctx context.Context, callID, key, id string) (string, error) {
 	k := r.callSheetsKey(callID)
 	res := r.Client.DoMulti(ctx,
 		r.Client.B().Hsetnx().Key(k).Field(key).Value(id).Build(),
-		r.Client.B().Expire().Key(k).Seconds(int64(callLinesTTL.Seconds())).Build(),
 		r.Client.B().Hget().Key(k).Field(key).Build())
-	for _, x := range res[:2] {
-		if err := x.Error(); err != nil {
-			return "", err
-		}
+	if err := res[0].Error(); err != nil {
+		return "", err
 	}
-	return res[2].ToString()
+	return res[1].ToString()
 }
 
 // PutSheet implements Cards. A sheet is named by what it holds, so it is kept for good: writing it again writes the

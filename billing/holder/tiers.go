@@ -69,15 +69,16 @@ func (p priced) rowOf(dimension string) (contract.SheetRow, bool) {
 }
 
 // accrualKey names the accumulation a line of a tiered row counts in, and how long it is kept: per payer, row
-// (provider, model, dimension) and whether its lines take money, over the row's scope. A call's accumulation lasts
-// as long as its lines; a cycle's, until a while after the payer's cycle at now ends; an account's, for good.
+// (provider, model, dimension) and whether its lines take money, over the row's scope. A call's accumulation and an
+// account's are kept for good (a call's last line may come any time later); a cycle's, until a while after the
+// payer's cycle at now ends (lines count in the cycle they are applied in).
 func accrualKey(ctx context.Context, pr pricing, p payer, m *contract.Usage, row contract.SheetRow, billed bool,
 	now time.Time) (string, time.Duration, error) {
 	base := p.tenant + "/" + p.account + "/" + m.Provider + "/" + m.Model + "/" + m.Dimension + "/" +
 		strconv.FormatBool(billed) + "/"
 	switch row.Accumulate {
 	case contract.AccumulateCall:
-		return base + "call/" + m.CallID, callLinesTTL, nil
+		return base + "call/" + m.CallID, 0, nil
 	case contract.AccumulateCycle:
 		s, err := pr.st.Settings.Settings(ctx, contract.AccountRef{Tenant: p.tenant, Account: p.account})
 		if err != nil {

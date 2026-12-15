@@ -40,9 +40,6 @@ type CallLines interface {
 	Noticed(ctx context.Context, callID string) error
 }
 
-// callLinesTTL keeps a call's lines long enough for its last line to arrive, replays included.
-const callLinesTTL = 90 * 24 * time.Hour
-
 // RedisCallLines keeps each call's lines in the hash Prefix+"call:"+callID: field "duration", one field
 // "model:"+role+"/"+model per model, one field "pending:"+line id per line waiting for the call's answer and field
 // "ended_unanswered" once the call ended without one. The sorted set Prefix+"waiting" lists the calls with waiting
@@ -73,14 +70,13 @@ func (r *RedisCallLines) putOnce(ctx context.Context, callID, field string, line
 	key := r.key(callID)
 	res := r.Client.DoMulti(ctx,
 		r.Client.B().Hsetnx().Key(key).Field(field).Value(string(b)).Build(),
-		r.Client.B().Expire().Key(key).Seconds(int64(callLinesTTL/time.Second)).Build(),
 		r.Client.B().Hget().Key(key).Field(field).Build())
 	for _, x := range res {
 		if err := x.Error(); err != nil {
 			return contract.Usage{}, err
 		}
 	}
-	s, err := res[2].ToString()
+	s, err := res[1].ToString()
 	if err != nil {
 		return contract.Usage{}, err
 	}
@@ -192,15 +188,8 @@ func (r *RedisCallLines) Release(ctx context.Context, callID string, lines []con
 
 // EndUnanswered implements CallLines.
 func (r *RedisCallLines) EndUnanswered(ctx context.Context, callID string) error {
-	key := r.key(callID)
-	for _, res := range r.Client.DoMulti(ctx,
-		r.Client.B().Hset().Key(key).FieldValue().FieldValue(endedUnansweredField, "1").Build(),
-		r.Client.B().Expire().Key(key).Seconds(int64(callLinesTTL/time.Second)).Build()) {
-		if err := res.Error(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.Client.Do(ctx, r.Client.B().Hset().Key(r.key(callID)).FieldValue().
+		FieldValue(endedUnansweredField, "1").Build()).Error()
 }
 
 // EndedUnanswered implements CallLines.

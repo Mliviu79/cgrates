@@ -200,7 +200,10 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			}
 			return h.credit(ctx, msg)
 		}
-		charges, applyErr := apply(ctx, h.Engine, h.state(), msg)
+		st := h.state()
+		var unpriced []contract.Notice
+		st.Unpriced = &unpriced
+		charges, applyErr := apply(ctx, h.Engine, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
 			return nil
@@ -214,6 +217,11 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			}
 			if err := h.Credit.OnCharge(ctx, c); err != nil {
 				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
+			}
+		}
+		for _, n := range unpriced {
+			if err := h.Credit.Out.Notify(ctx, n); err != nil {
+				return fmt.Errorf("publish unpriced line %s: %w", n.Line, err)
 			}
 		}
 		return h.credit(ctx, msg)

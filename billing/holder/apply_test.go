@@ -152,12 +152,20 @@ func TestUsageTheCardDoesNotPriceMovesNoMoney(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
 	s := stMethod(contract.MethodUsage)
 	s.Sheets.(*fakeSheets).unpriced["card-7/gpt-4o-mini|text_in"] = true
-	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	var unpriced []contract.Notice
+	s.Unpriced = &unpriced
+	m := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+	charges, err := apply(t.Context(), eng, s, m)
 	if err != nil {
 		t.Fatalf("apply error = %v, want the line taken with no charge", err)
 	}
 	if len(charges) != 0 {
 		t.Fatalf("charges = %+v, want none", charges)
+	}
+	// the tenant is told, not only the engine's log
+	if len(unpriced) != 1 || unpriced[0].Kind != contract.NoticeUsageUnpriced || unpriced[0].Line != m.LineID ||
+		unpriced[0].Model != "gpt-4o-mini" || unpriced[0].Dimension != "text_in" || unpriced[0].Account != m.Account {
+		t.Fatalf("unpriced notices %+v, want one naming the line", unpriced)
 	}
 }
 

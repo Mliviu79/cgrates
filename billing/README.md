@@ -79,7 +79,8 @@ answered, so a call keeps the prices it started with. A sheet lists the card's p
 base cost per dimension. The holder loads the prices into the engine as one rating plan per dimension under the
 subject `sheet/<id>`, where the id is made from everything the sheet holds, keeps the sheet (`<prefix>sheet:<id>`)
 and records which sheet the call uses (`<prefix>sheets:<call id>`, kept as long as the call's lines). Calls whose
-models cost the same share one loaded sheet. A dimension a sheet does not price moves no money. No answer is retried;
+models cost the same share one loaded sheet. A dimension a sheet does not price moves no money and publishes a `usage_unpriced` notice (line, provider, model,
+dimension, reason) after the message is applied, so the gap is seen instead of silently free. No answer is retried;
 an answer naming an error (an unknown card) refuses the line. A sheet the engine lost is loaded again.
 
 ## Whose account a call is charged to

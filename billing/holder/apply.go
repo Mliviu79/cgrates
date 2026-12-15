@@ -74,6 +74,9 @@ type state struct {
 	Log *slog.Logger
 	// Now is when a line is applied: a tiered row counts it in the billing cycle holding it.
 	Now func() time.Time
+	// Unpriced collects a notice for each usage line no card priced, published once the message is applied; nil
+	// keeps none.
+	Unpriced *[]contract.Notice
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -185,6 +188,11 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		if st.Log != nil {
 			st.Log.Warn("usage line not priced", "line", m.LineID, "provider", m.Provider, "model", m.Model,
 				"dimension", m.Dimension, "key_owner", m.KeyOwner, "reason", err.Error())
+		}
+		if st.Unpriced != nil {
+			*st.Unpriced = append(*st.Unpriced, contract.Notice{V: contract.Version, Tenant: m.Tenant,
+				Account: m.Account, Kind: contract.NoticeUsageUnpriced, Line: m.LineID, Provider: m.Provider,
+				Model: m.Model, Dimension: m.Dimension, Reason: err.Error(), At: pr.now().UTC()})
 		}
 		out, err = nil, nil
 	}

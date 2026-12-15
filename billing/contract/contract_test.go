@@ -108,6 +108,7 @@ func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 		"out/entitlement.json":         new(Entitlement),
 		"out/entitlement_options.json": new(Entitlement), "out/entitlement_reseller_customer.json": new(Entitlement),
 		"out/notice_credit_state.json": new(Notice), "out/notice_budget_warning.json": new(Notice),
+		"out/notice_usage_unpriced.json": new(Notice),
 		"out/fill.json": new(Fill)} {
 		data, err := os.ReadFile(filepath.Join("testdata", path))
 		if err != nil {

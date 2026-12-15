@@ -959,6 +959,7 @@ type ResourceState struct {
 const (
 	NoticeCreditState   = "credit_state"   // the account's, or one resource's, credit state changed
 	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
+	NoticeUsageUnpriced = "usage_unpriced" // a usage line moved no money: its card has no price for it
 )
 
 // Notice tells an account's owner its credit changed.
@@ -977,5 +978,11 @@ type Notice struct {
 	Percent int       `json:"percent,omitempty"`
 	Budget  Decimal   `json:"budget,omitempty"`
 	Spent   string    `json:"spent,omitempty"`
-	At      time.Time `json:"at"`
+	// Line, Provider, Model, Dimension and Reason describe a usage line no card priced.
+	Line      string    `json:"line,omitempty"`
+	Provider  string    `json:"provider,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	Dimension string    `json:"dimension,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	At        time.Time `json:"at"`
 }

@@ -221,11 +221,6 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
 			}
 		}
-		if u, ok := msg.(*contract.Usage); ok {
-			if err := h.Credit.OnUsage(ctx, *u); err != nil {
-				return fmt.Errorf("count line %s against limits: %w", u.LineID, err)
-			}
-		}
 		for _, n := range unpriced {
 			if err := h.Credit.Out.Notify(ctx, n); err != nil {
 				return fmt.Errorf("publish unpriced line %s: %w", n.Line, err)

@@ -224,7 +224,8 @@ is exhausted, its calls stop and grants for it are refused with `budget_exhauste
 An account's plan `limits` (`{metric, period, max, burst, warn_at}`) bound how much of a metric it uses: in one usage
 line (`request`), one call (`call`), or a day, week or billing cycle (the budget periods, by the line's
 `occurred_at`). The holder counts each usage line once against the limits of its dimension (`-prefix` +
-`spent:limit:...`) before applying it, and publishes `limit_warning` on crossing a `warn_at` percentage,
+`spent:limit:...`) as it applies it, once the line is priced (a refused line is not counted) and before its part past
+the limit is, and publishes `limit_warning` on crossing a `warn_at` percentage,
 `limit_reached` on reaching `max` and `limit_exhausted` on reaching `max` plus `burst` (a request's limit: on a line
 over it), with the metric (`dimension`), period, percent, limit, burst, used, and the call or line.
 

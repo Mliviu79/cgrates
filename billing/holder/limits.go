@@ -47,10 +47,10 @@ func limitCaps(l contract.Limit) (float64, float64, error) {
 // request's limit against the line alone, a call's against the call's lines, a day's, week's or cycle's against the
 // lines that occurred in that period. Each line counts once, also when it is applied again. Crossing a warning
 // percentage, reaching the limit and reaching the limit plus its burst tell the account's owner. The part of the line
-// past the limit is kept (Beyond), for the line to be charged a second time at the card's burst price; a call's
-// duration line, once counted, stops its call's running time counting towards its call_seconds limits. The
-// reservation the line names, if any, is let go once the line is counted. It is counted before the line is applied,
-// so the line is charged for its part past the limit.
+// past the limit is kept, for the line to be charged a second time at the card's burst price; a call's duration line,
+// once counted, stops its call's running time counting towards its call_seconds limits. The reservation the line
+// names, if any, is let go once the line is counted. The holder counts a line through Count as it applies it, once it
+// is priced and before its part past the limit is (limitBurstOf).
 func (c *Credit) OnUsage(ctx context.Context, u contract.Usage) error {
 	count, err := strconv.ParseFloat(string(u.Count), 64)
 	if err != nil {
@@ -80,8 +80,12 @@ func (c *Credit) OnUsage(ctx context.Context, u contract.Usage) error {
 	return c.Store.DropReservation(ctx, ref, u.Reservation)
 }
 
-// Beyond is how much of a usage line was past its metric's limits when it was counted: the most past any one of them.
-func (c *Credit) Beyond(ctx context.Context, u contract.Usage) (float64, error) {
+// Count counts a usage line against its account's limits (OnUsage) and returns how much of it was past them when it
+// was first counted: the most past any one of them. Counting it again changes nothing and returns the same.
+func (c *Credit) Count(ctx context.Context, u contract.Usage) (float64, error) {
+	if err := c.OnUsage(ctx, u); err != nil {
+		return 0, err
+	}
 	return c.Store.Spent(ctx, beyondKey(contract.AccountRef{Tenant: u.Tenant, Account: u.Account}, u.LineID))
 }
 

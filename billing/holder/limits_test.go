@@ -134,7 +134,7 @@ func TestReservationsHoldTheLastUnitsOnce(t *testing.T) {
 // fakeLimits says how much of each line was past its limits.
 type fakeLimits map[string]float64
 
-func (l fakeLimits) Beyond(_ context.Context, u contract.Usage) (float64, error) {
+func (l fakeLimits) Count(_ context.Context, u contract.Usage) (float64, error) {
 	return l[u.LineID], nil
 }
 
@@ -205,10 +205,7 @@ func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 		t.Helper()
 		u := contract.Usage{V: 1, LineID: line, Tenant: "platform", Account: "a", OccurredAt: now,
 			Dimension: dimension, Count: contract.Decimal(count)}
-		if err := f.credit.OnUsage(t.Context(), u); err != nil {
-			t.Fatal(err)
-		}
-		past, err := f.credit.Beyond(t.Context(), u)
+		past, err := f.credit.Count(t.Context(), u)
 		if err != nil {
 			t.Fatal(err)
 		}

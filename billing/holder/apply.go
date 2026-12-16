@@ -87,9 +87,10 @@ type state struct {
 	Released *[]contract.Usage
 }
 
-// Limits reads how much of a usage line was past its metric's limits when it was counted.
+// Limits counts a usage line against its account's limits, once however often it is counted, and says how much of it
+// was past them: the most past any one of them.
 type Limits interface {
-	Beyond(ctx context.Context, u contract.Usage) (float64, error)
+	Count(ctx context.Context, u contract.Usage) (float64, error)
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -404,7 +405,8 @@ func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Cha
 	return out, err
 }
 
-// limitBurstOf charges the part of a line past its metric's limits (Limits.Beyond) a second time, as dimension
+// limitBurstOf counts a line against its metric's limits (Limits.Count) once it is priced, so a refused line is never
+// counted, and charges the part past them a second time, as dimension
 // contract.BurstDimension (key <line>/limit), at the account's own card: its burst price of the metric. The limits are
 // the account's plan, so a parent's wholesale card never charges it, and it is the seller's charge whoever's key
 // paid the provider. A card with no burst price for the metric adds nothing and is told (usage_unpriced).
@@ -412,9 +414,9 @@ func limitBurstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contrac
 	if pr.st.Limits == nil {
 		return nil, nil
 	}
-	beyond, err := pr.st.Limits.Beyond(ctx, *m)
+	beyond, err := pr.st.Limits.Count(ctx, *m)
 	if err != nil {
-		return nil, fmt.Errorf("read what line %s took past its limits: %w", m.LineID, err)
+		return nil, fmt.Errorf("count line %s against its limits: %w", m.LineID, err)
 	}
 	if beyond <= 0 {
 		return nil, nil

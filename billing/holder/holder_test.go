@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +157,39 @@ func TestHandlePublishesWhatACreditFilled(t *testing.T) {
 	if len(fills) != 1 || fills[0].Amount != "0.500000000" || fills[0].Key != contract.FillKey(fills[0].Tenant, fills[0].CreditID) ||
 		pos.applied != 1 {
 		t.Fatalf("fills %+v, applied %d", fills, pos.applied)
+	}
+}
+
+// A line the holder takes off the stream is counted against its limits before its part past them is priced: the
+// second line past the max is charged again at the card's burst price, as the holder applies it.
+func TestHandleChargesTheBurstOfALinePastItsLimit(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1}
+	pos := &fakePositions{}
+	h := newTestHolder(eng, pos)
+	sheets := h.Sheets.(*fakeSheets)
+	sheets.prices["*/gpt-4o-mini"] = append(sheets.prices["*/gpt-4o-mini"],
+		row(contract.BurstDimension("text_in"), "1000000", "0.90"))
+	if err := h.Credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "r-acme", Account: "acc-1",
+		Status: contract.AccountActive, CardVersion: "card-7", Limits: []contract.Limit{
+			{Metric: "text_in", Period: contract.PeriodCycle, Max: "2000", Burst: "1000"}}}); err != nil {
+		t.Fatal(err)
+	}
+	data := readFixture(t, "usage.json")
+	second := []byte(strings.Replace(string(data), "01JF8Z5Q3T/llm/text_in", "01JF8Z5Q3T/llm/text_in/2", 1))
+	for i, msg := range [][]byte{data, second} {
+		if err := h.handle(t.Context(), uint64(i), uint64(i+1), contract.SubjectUsage, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var past []contract.Charge
+	for _, c := range h.Credit.Out.(*fakePublisher).charges {
+		if c.Dimension == "text_in_burst" {
+			past = append(past, c)
+		}
+	}
+	if len(pos.refused) != 0 || len(past) != 1 || past[0].Key != "01JF8Z5Q3T/llm/text_in/2/limit" ||
+		past[0].Count != "500" {
+		t.Fatalf("refused %+v, burst charges %+v; want 500 past the max charged once, on the second line",
+			pos.refused, past)
 	}
 }

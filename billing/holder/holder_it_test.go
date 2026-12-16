@@ -230,6 +230,8 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	if err := rc.Do(ctx, rc.B().Del().Key(positions.Prefix+"position").Build()).Error(); err != nil {
 		t.Fatal(err)
 	}
+	// in another second than the first: a replay takes each line's money as of when it was first applied
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	runHolder("second")
 	if got := balanceOf(t, eng, account); math.Abs(got-want) > 1e-9 {
 		t.Fatalf("balance after the replay %v, want %v", got, want)

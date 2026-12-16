@@ -21,11 +21,13 @@ type fakeCards struct {
 	accrued    map[string]Accrued
 	accruals   map[string]Accrual
 	kept       map[string]time.Duration
+	applied    map[string]time.Time
 }
 
 func newFakeCards() *fakeCards {
 	return &fakeCards{stamps: map[string]Stamp{}, callSheets: map[string]string{}, sheets: map[string]*contract.Sheet{},
-		accrued: map[string]Accrued{}, accruals: map[string]Accrual{}, kept: map[string]time.Duration{}}
+		accrued: map[string]Accrued{}, accruals: map[string]Accrual{}, kept: map[string]time.Duration{},
+		applied: map[string]time.Time{}}
 }
 
 func (f *fakeCards) Accrual(_ context.Context, chargeKey string) (*Accrual, error) {
@@ -76,6 +78,14 @@ func (f *fakeCards) SetCallSheet(_ context.Context, callID, key, id string) (str
 	}
 	f.callSheets[callID+"|"+key] = id
 	return id, nil
+}
+
+func (f *fakeCards) Applied(_ context.Context, callID, lineID string, at time.Time) (time.Time, error) {
+	if old, ok := f.applied[callID+"|"+lineID]; ok {
+		return old, nil
+	}
+	f.applied[callID+"|"+lineID] = at
+	return at, nil
 }
 
 func (f *fakeCards) PutSheet(_ context.Context, id string, s *contract.Sheet) error {

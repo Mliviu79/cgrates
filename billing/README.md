@@ -148,8 +148,11 @@ account on no card is refused. The stamp's time is the time its sheets are asked
 
 ## Late lines: usage time and apply time
 
-A line carries when its usage happened (`occurred_at`); the holder takes its money when it applies it
-(`applied_at`, whole seconds, on every charge). No line is too old to apply: billing accounts for all legitimate
+A line carries when its usage happened (`occurred_at`); the holder takes its money when it first applies it
+(`applied_at`, whole seconds, on every charge), recorded per line (`-prefix` + `applied:<call>`, kept for good like the
+call's other evidence) so a retry or a replay takes it at the same time, which the engine's money records know a
+repeat by: a line applied again is never charged twice. Neither stands in for the other, nor for when billing
+received the line. No line is too old to apply: billing accounts for all legitimate
 usage, and a line is identified, checked and applied once however late it comes. Its price is the call's: the
 sheets asked for at answer time (above). Its money is taken from what the account can spend when it is applied (the
 credits running then, the top-ups, below zero past them), never from a credit that has expired since the usage

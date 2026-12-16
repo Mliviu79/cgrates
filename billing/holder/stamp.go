@@ -52,6 +52,9 @@ type Cards interface {
 	PutSheet(ctx context.Context, id string, s *contract.Sheet) error
 	// Sheet returns a kept sheet, nil when none.
 	Sheet(ctx context.Context, id string) (*contract.Sheet, error)
+	// Applied records when a line (of the call or line stamp key callID) was first applied, at, unless it was
+	// already, and returns the recorded time: a retry or a replay of the line takes its money at the same time.
+	Applied(ctx context.Context, callID, lineID string, at time.Time) (time.Time, error)
 	Accruals
 }
 

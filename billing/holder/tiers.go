@@ -113,7 +113,7 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 		return nil, nil, fmt.Errorf("count: %w", err)
 	}
 	count, _ := new(big.Rat).SetString(string(m.Count))
-	acc, keep, err := accrualKey(ctx, pr, p, m, row, billed, pr.now())
+	acc, keep, err := accrualKey(ctx, pr, p, m, row, billed, pr.applied)
 	if err != nil {
 		return nil, nil, err
 	}

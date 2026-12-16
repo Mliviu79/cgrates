@@ -63,6 +63,12 @@ func TestSetCDRReturnsTheCommitError(t *testing.T) {
 		t.Errorf("insert: want no stored CDR, got %d (%v)", len(got), err)
 	}
 
+	newRefused := cdr("refused-new")
+	newRefused.Cost = 100
+	if err := st.SetCDR(newRefused, true); err == nil {
+		t.Error("insert allowing update: a new CDR refused at commit was reported stored (updated nothing)")
+	}
+
 	stored := cdr("stored")
 	if err := st.SetCDR(stored, false); err != nil {
 		t.Fatal(err)

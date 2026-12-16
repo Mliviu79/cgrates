@@ -948,6 +948,7 @@ func (sqls *SQLStorage) SetCDR(cdr *CDR, allowUpdate bool) error {
 		}
 		return err
 	}
+	stored := err // why the CDR was not stored: returned if there is no stored CDR to update either
 	tx = sqls.db.Begin()
 	if tx.Error != nil {
 		return tx.Error
@@ -958,6 +959,10 @@ func (sqls *SQLStorage) SetCDR(cdr *CDR, allowUpdate bool) error {
 	if updated.Error != nil {
 		tx.Rollback()
 		return updated.Error
+	}
+	if updated.RowsAffected == 0 {
+		tx.Rollback()
+		return stored
 	}
 	return tx.Commit().Error
 }

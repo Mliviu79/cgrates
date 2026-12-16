@@ -4,31 +4,89 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/cgrates/cgrates/config"
 	"github.com/cgrates/cgrates/utils"
 )
 
-// MoneyRecord records that one charging request changed money: a debit or a refund, keyed by the request.
-// It is written in the same transaction as the accounts the request changed, so a request repeated after a
-// crash finds its record and is answered from it instead of being charged again.
+// MoneyRecord records that one charging request changed money: a debit or a refund, keyed by the request's id and
+// holding the hash of its content. It is written in the same transaction as the accounts the request changed, so a
+// request repeated after a crash finds its record and is answered from it instead of being charged again, while a
+// request that reuses the id with other content is refused (utils.ErrIDReused), never charged and never answered as
+// a duplicate.
 type MoneyRecord struct {
 	Key      string    `bson:"_id"`
+	Hash     string    // the hash of the request's content (moneyRequest)
 	CallCost *CallCost // the reply of a debit; nil for a refund
 	// Filled is what a top-up put into the account's negative default balance before the balance it named.
 	Filled    float64 `json:",omitempty"`
 	CreatedAt time.Time
 }
 
-// moneyKey names one charging request for its money record: the account, the session run and the exact part of it.
-// Without a CgrID the request cannot be told apart from another one, so it gets no key and no record.
-func moneyKey(method string, cd *CallDescriptor) string {
+// moneyRequest is one charging request as its money record knows it: Key is its id, Hash the hash of its content.
+type moneyRequest struct{ Key, Hash string }
+
+// moneyRequestOf names one charging request of cd for its money record. Its id is the account, the method, the
+// session run (CgrID, RunID) and where in the run it starts (TimeStart); its content is everything else the request
+// charges by: the subject, category and destination that price it, its type, end and usage, and the increments it
+// gives back. extra is content the call descriptor does not carry, such as the cost of a monetary
+// debit. Without a CgrID the request cannot be told apart from another one, so it gets no key and no record.
+func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyRequest {
 	if cd.CgrID == utils.EmptyString {
-		return utils.EmptyString
+		return moneyRequest{}
 	}
-	return utils.ConcatenatedKey(cd.Tenant, cd.Account, cd.Subject, cd.Category, cd.Destination,
-		rpcCacheKey(method, cd))
+	var cost float64
+	var usage time.Duration
+	for _, incr := range cd.Increments {
+		cost += incr.Cost * float64(max(incr.CompressFactor, 1))
+		usage += incr.Duration * time.Duration(max(incr.CompressFactor, 1))
+	}
+	return moneyRequest{
+		Key: utils.ConcatenatedKey(cd.Tenant, cd.Account, method, cd.CgrID, cd.RunID,
+			strconv.FormatInt(cd.TimeStart.UnixNano(), 10)),
+		Hash: contentHash(append([]string{cd.Subject, cd.Category, cd.Destination, cd.ToR,
+			strconv.FormatInt(cd.TimeEnd.UnixNano(), 10), cd.DurationIndex.String(), usage.String(),
+			strconv.FormatFloat(cost, 'g', -1, 64)}, extra...)...),
+	}
+}
+
+// contentHash is the SHA-256 of fields, each length-prefixed so no two lists of fields hash alike.
+func contentHash(fields ...string) string {
+	h := sha256.New()
+	for _, f := range fields {
+		fmt.Fprintf(h, "%d:%s;", len(f), f)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sameRequest tells whether the record answers req: nil when it holds req's content, utils.ErrIDReused when the id
+// was used for other content.
+func (rec *MoneyRecord) sameRequest(req moneyRequest) error {
+	if rec.Hash != req.Hash {
+		return fmt.Errorf("%w: money record %s holds other content", utils.ErrIDReused, req.Key)
+	}
+	return nil
+}
+
+// recordOf returns the record of an earlier request with req's id when it holds req's content, nil when there is
+// none, and an error wrapping utils.ErrIDReused when the id was used for other content.
+func (dm *DataManager) recordOf(req moneyRequest) (*MoneyRecord, error) {
+	rec, err := dm.GetMoneyRecord(req.Key)
+	if err == utils.ErrNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.sameRequest(req); err != nil {
+		return nil, err
+	}
+	return rec, nil
 }
 
 // MoneyWriter is implemented by a DataDB that can store accounts and a money record atomically.
@@ -62,8 +120,9 @@ func (dm *DataManager) GetMoneyRecord(key string) (*MoneyRecord, error) {
 
 // setAccountsForRequest stores the accounts one charging request changed. With a MoneyWriter DataDB they are
 // stored together with the request's record, in one transaction; otherwise each account is stored on its own.
-func (dm *DataManager) setAccountsForRequest(accs []*Account, key string, cc *CallCost) error {
-	return dm.setAccountsWithRecord(accs, &MoneyRecord{Key: key, CallCost: cc, CreatedAt: time.Now()})
+func (dm *DataManager) setAccountsForRequest(accs []*Account, req moneyRequest, cc *CallCost) error {
+	return dm.setAccountsWithRecord(accs, &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc,
+		CreatedAt: time.Now()})
 }
 
 // setAccountsWithRecord stores accs together with rec, in one transaction, when the DataDB is a MoneyWriter and rec

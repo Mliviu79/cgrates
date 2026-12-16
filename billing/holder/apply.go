@@ -60,6 +60,13 @@ func noPrice(v any) bool {
 	return strings.Contains(fmt.Sprint(v), utils.ErrRatingPlanNotFound.Error())
 }
 
+// idReused tells whether the engine's answer says the request reuses an id it has a money record of with other
+// content: the same line, credit or withdrawal sent again changed. It is neither charged again nor taken as the
+// earlier one, so the line is refused and kept for an operator.
+func idReused(v any) bool {
+	return strings.Contains(fmt.Sprint(v), utils.ErrIDReused.Error())
+}
+
 // state is what the holder keeps beside the engine's money.
 type state struct {
 	Parents Parents
@@ -568,6 +575,11 @@ func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced
 // errNoPrice. A sheet the engine lost is loaded again.
 func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
 	bill bool) (contract.Charge, error) {
+	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
+	earlier, err := chargedBefore(ctx, pr, m, p, key, billed)
+	if err != nil {
+		return contract.Charge{}, err
+	}
 	sheet, err := pr.sheet(ctx, p, m)
 	if err != nil {
 		return contract.Charge{}, err
@@ -577,8 +589,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
 			m.Dimension, m.Provider, m.Model)
 	}
-	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
-	amount, adjustment, err := accrue(ctx, pr, p, m, callTotal(row), key, billed)
+	amount, adjustment, err := accrue(ctx, pr, p, m, callTotal(row), key, billed, earlier)
 	if err != nil {
 		return contract.Charge{}, err
 	}
@@ -679,6 +690,9 @@ func ratePart(ctx context.Context, eng Engine, m *contract.Usage, part amountPar
 		if noAccount(err) {
 			return 0, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
 		}
+		if idReused(err) {
+			return 0, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+		}
 		if noPrice(err) {
 			return 0, nil, fmt.Errorf("%w: %s: %v", errNoPrice, key, err)
 		}
@@ -695,6 +709,9 @@ func ratePart(ctx context.Context, eng Engine, m *contract.Usage, part amountPar
 			if noAccount(ev.Event[utils.ExtraInfo]) {
 				return 0, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account,
 					ev.Event[utils.ExtraInfo])
+			}
+			if idReused(ev.Event[utils.ExtraInfo]) {
+				return 0, nil, fmt.Errorf("%w: %s: %v", errRefused, key, ev.Event[utils.ExtraInfo])
 			}
 			if noPrice(ev.Event[utils.ExtraInfo]) {
 				return 0, nil, fmt.Errorf("%w: %s: %v", errNoPrice, key, ev.Event[utils.ExtraInfo])
@@ -793,6 +810,9 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Ti
 	}
 	var filled float64
 	if err := eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &filled); err != nil {
+		if idReused(err) {
+			return nil, fmt.Errorf("%w: credit %s: %v", errRefused, m.CreditID, err)
+		}
 		return nil, err
 	}
 	if filled <= 0 || m.Source == contract.SourceTopUp {
@@ -816,7 +836,13 @@ func applyWithdrawal(ctx context.Context, eng Engine, m *contract.Withdrawal) er
 		attr.BalanceID = creditPrefix + m.CreditID
 	}
 	var taken float64
-	return eng.Call(ctx, utils.APIerSv1WithdrawOnce, attr, &taken)
+	if err := eng.Call(ctx, utils.APIerSv1WithdrawOnce, attr, &taken); err != nil {
+		if idReused(err) {
+			return fmt.Errorf("%w: withdrawal %s: %v", errRefused, m.WithdrawalID, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // onceKey is the engine key that applies a credit or withdrawal id of an account once: the engine's keys are

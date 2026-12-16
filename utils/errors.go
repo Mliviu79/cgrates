@@ -74,6 +74,9 @@ var (
 	ErrWithErrors                       = errors.New("WITH_ERRORS")
 	// ErrAccountChanged reports that an account was written by someone else since it was read.
 	ErrAccountChanged = errors.New("ACCOUNT_CHANGED")
+	// ErrIDReused reports a request that reuses the id of an earlier one with other content: it is refused, neither
+	// applied again nor answered as a duplicate.
+	ErrIDReused = errors.New("ID_REUSED")
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():                       ErrNoMoreData,
@@ -121,6 +124,7 @@ var (
 		ErrDSPHostNotFound.Error():                  ErrDSPHostNotFound,
 		ErrWithErrors.Error():                       ErrWithErrors,
 		ErrAccountChanged.Error():                   ErrAccountChanged,
+		ErrIDReused.Error():                         ErrIDReused,
 	}
 )
 

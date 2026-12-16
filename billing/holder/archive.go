@@ -84,8 +84,8 @@ func (p *PostgresArchive) Load(ctx context.Context, call string) (*Evidence, err
 }
 
 // Archiver moves quiet calls' evidence from the holder's Redis to the archive and back. Every call the holder
-// touches is listed in the sorted set Prefix+"touched" by when it was last touched; a call's per-call tier counts
-// are listed in the set Prefix+"callkeys:"+call.
+// touches is listed in the sorted set Prefix+"touched" by when it was last touched; a call's per-call tier counts and
+// what each of its lines accrued are listed in the set Prefix+"callkeys:"+call.
 type Archiver struct {
 	Client rueidis.Client
 	Prefix string
@@ -98,7 +98,8 @@ type Archiver struct {
 
 func (a *Archiver) touchedKey() string { return a.Prefix + "touched" }
 
-// callKeysKey lists a call's tier counts: the accrued keys of its per-call accumulations.
+// callKeysKey lists a call's tier keys: the accrued keys of its per-call accumulations and the accrual key of each
+// of its lines.
 func callKeysKey(prefix, call string) string { return prefix + "callkeys:" + call }
 
 // evidenceNames are the keys of a call's evidence other than its tier counts, without the prefix.

@@ -3,12 +3,14 @@
 package holder
 
 import (
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/utils"
 )
 
 func rat(t *testing.T, s string) *big.Rat {
@@ -146,6 +148,40 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 		}
 	}
 
+}
+
+// A line sent again under its id with other content is refused: neither charged again nor answered as the first,
+// and its accumulation is left as the first line made it.
+func TestALineSentAgainChangedIsRefused(t *testing.T) {
+	eng := &fakeEngine{}
+	s := tieredState(t, contract.AccumulateCycle)
+	if _, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500")); err != nil {
+		t.Fatal(err)
+	}
+	rated := len(eng.charges())
+	for _, changed := range []func(*contract.Usage){
+		func(m *contract.Usage) { m.Count = "1600" },
+		func(m *contract.Usage) { m.Model = "gpt-4o" },
+		func(m *contract.Usage) { m.KeyOwner = contract.KeyOwnerCustomer },
+	} {
+		m := usageLine(t, "c1/llm/text_in/1", "1500")
+		changed(m)
+		_, err := apply(t.Context(), eng, s, m)
+		if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), utils.ErrIDReused.Error()) {
+			t.Fatalf("changed line: %v, want refused as %v", err, utils.ErrIDReused)
+		}
+	}
+	if n := len(eng.charges()); n != rated {
+		t.Errorf("%d places rated after the changed lines, want %d", n, rated)
+	}
+	for key, a := range s.Cards.(*fakeCards).accrued {
+		if !strings.Contains(key, "/cost/") && a.Count.Cmp(rat(t, "1500")) != 0 {
+			t.Errorf("accumulation %s counted %s, want the first line's 1500", key, a.Count.FloatString(6))
+		}
+	}
+	if _, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500")); err != nil {
+		t.Fatalf("the same line again: %v", err)
+	}
 }
 
 // A line that starts no new block takes nothing and asks nothing of the engine.

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -177,6 +178,13 @@ func TestHolderArchivesAQuietCallAndBringsItBackForALateLine(t *testing.T) {
 	if err != nil || len(tiers) == 0 || !exists("stamp:"+call) || !exists("call:"+call) {
 		t.Fatalf("the call's evidence is not in Redis (tier counts %v, %v)", tiers, err)
 	}
+	accrual := prefix + "accrual:" + run + "/first"
+	if !slices.Contains(tiers, accrual) {
+		t.Fatalf("what the line accrued is not among the call's keys %v", tiers)
+	}
+	if ttl, err := rc.Do(ctx, rc.B().Ttl().Key(accrual).Build()).AsInt64(); err != nil || ttl != -1 {
+		t.Fatalf("what the line accrued expires in %d s (%v): it is kept with the call", ttl, err)
+	}
 
 	// still busy within the window; quiet past it: its evidence moves to the archive
 	if moved, err := archive.Sweep(ctx, time.Now()); err != nil || moved != 0 {
@@ -196,7 +204,9 @@ func TestHolderArchivesAQuietCallAndBringsItBackForALateLine(t *testing.T) {
 	}
 
 	// a late line of the call: its evidence comes back and the line is priced at the call's stamp, its seconds
-	// counted on from the call's running total (134.84 s start 135, the first line took 68)
+	// counted on from the call's running total (134.84 s start 135, the first line took 68); the first line sent
+	// again is answered from what came back, and charged nothing more
+	publish(contract.SubjectUsage, "usage_seconds.json", line("first"))
 	late := publish(contract.SubjectUsage, "usage_seconds.json", line("late"))
 	run1("second", late)
 	if got, want := balanceOf(t, eng, account), before-67*0.024/60; math.Abs(got-want) > 1e-9 {

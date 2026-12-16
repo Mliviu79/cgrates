@@ -71,7 +71,13 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage_tts.json", 50 - 68*0.05/60 - 68*0.08/60 - 312*0.15/1000},
 			}
 			for i, s := range steps {
-				charges, err := applyAsHolder(t, eng, state, msg(s.subject, s.fixture))
+				m := msg(s.subject, s.fixture)
+				if u, ok := m.(*contract.Usage); ok && s.fixture == "usage_tts.json" {
+					// the fixture shares its line id with usage_tenant_key.json, whose content differs: under the
+					// same id it would be refused, so the seller's characters are a line of their own here
+					u.LineID += "/seller"
+				}
+				charges, err := applyAsHolder(t, eng, state, m)
 				if err != nil {
 					t.Fatalf("step %d %s: %v", i, s.fixture, err)
 				}

@@ -8,6 +8,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ func TestMoneyWrite(t *testing.T) {
 		"AccountsAndRecordAreOneWrite":  testMoneyAccountsAndRecordAreOneWrite,
 		"RepeatedRefundRefundsOnce":     testMoneyRepeatedRefundRefundsOnce,
 		"DistinctRequestsAreAllCharged": testMoneyDistinctRequestsAreAllCharged,
+		"ReusedIDIsRefused":             testMoneyReusedIDIsRefused,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -247,6 +249,57 @@ func testMoneyDistinctRequestsAreAllCharged(t *testing.T, backend string) {
 	}
 	if got := moneyBalanceID(t, dmMoney, "1003"); got != 9 {
 		t.Errorf("1003: want 9 (one debit of 1), got %v", got)
+	}
+}
+
+// A request that reuses the id of an earlier one with other content is refused: neither charged again nor answered
+// as the earlier one. Debits, refunds, top-ups and withdrawals alike.
+func testMoneyReusedIDIsRefused(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, utils.ErrIDReused) {
+			t.Errorf("%s: want %v, got %v", what, utils.ErrIDReused, err)
+		}
+	}
+	if _, err := moneyCD().DebitMonetary(nil, 2.5); err != nil {
+		t.Fatal(err)
+	}
+	_, err := moneyCD().DebitMonetary(nil, 4)
+	refused("debit of another amount", err)
+	cd := moneyCD()
+	cd.Destination = "1003"
+	_, err = cd.DebitMonetary(nil, 2.5)
+	refused("debit to another destination", err)
+	if _, err = moneyCD().DebitMonetary(nil, 2.5); err != nil { // the same request is still answered
+		t.Fatal(err)
+	}
+	refund := func(cost float64) error {
+		cd := moneyCD()
+		cd.Increments = Increments{{
+			Duration: time.Minute, Cost: cost, CompressFactor: 1,
+			BalanceInfo: &DebitInfo{AccountID: "cgrates.org:1001", Monetary: &MonetaryInfo{UUID: "money"}},
+		}}
+		_, err := cd.RefundIncrements(nil)
+		return err
+	}
+	if err = refund(1); err != nil {
+		t.Fatal(err)
+	}
+	refused("refund of another amount", refund(3))
+	if _, err = TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = TopUpOnce("cgrates.org", "1001", "money", 6, "payment-1", NewBalance{})
+	refused("top-up of another amount", err)
+	if _, err = WithdrawOnce("cgrates.org", "1001", "money", 2, "dispute-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = WithdrawOnce("cgrates.org", "1001", "money", 3, "dispute-1")
+	refused("withdrawal of another amount", err)
+	if got := moneyBalance(t, dmMoney); got != 11.5 {
+		t.Errorf("balance: want 11.5 (10 - 2.5 + 1 + 5 - 2), got %v", got)
 	}
 }
 

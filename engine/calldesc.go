@@ -622,7 +622,7 @@ func (origCD *CallDescriptor) getMaxSessionDuration(origAcc *Account, fltrS *Fil
 	//use this to check what increment was payed with debt
 	initialDefaultBalanceValue := defaultBalance.GetValue()
 
-	cc, err := cd.debit(account, true, false, fltrS, utils.EmptyString)
+	cc, err := cd.debit(account, true, false, fltrS, moneyRequest{})
 	if err != nil {
 		return 0, err
 	}
@@ -696,7 +696,7 @@ func (cd *CallDescriptor) GetMaxSessionDuration(fltrS *FilterS) (duration time.D
 // Interface method used to add/substract an amount of cents or bonus seconds (as returned by GetCost method)
 // from user's money balance.
 // Unless dryRun, the accounts it changed are stored together with the record of the request named by key.
-func (cd *CallDescriptor) debit(account *Account, dryRun bool, goNegative bool, fltrS *FilterS, key string) (cc *CallCost, err error) {
+func (cd *CallDescriptor) debit(account *Account, dryRun bool, goNegative bool, fltrS *FilterS, req moneyRequest) (cc *CallCost, err error) {
 	if cd.GetDuration() == 0 {
 		cc = cd.CreateCallCost()
 		// add RatingInfo
@@ -719,10 +719,10 @@ func (cd *CallDescriptor) debit(account *Account, dryRun bool, goNegative bool, 
 		utils.Logger.Err(fmt.Sprintf("<Rater> Error getting cost for account key <%s>: %s", cd.GetAccountKey(), err.Error()))
 		return nil, err
 	}
-	return cd.storeDebit(account, cc, dryRun, fltrS, key)
+	return cd.storeDebit(account, cc, dryRun, fltrS, req)
 }
 
-func (cd *CallDescriptor) debitMonetary(account *Account, dryRun bool, goNegative bool, fltrS *FilterS, cost float64, key string) (cc *CallCost, err error) {
+func (cd *CallDescriptor) debitMonetary(account *Account, dryRun bool, goNegative bool, fltrS *FilterS, cost float64, req moneyRequest) (cc *CallCost, err error) {
 	if cd.ToR == "" {
 		cd.ToR = utils.MetaVoice
 	}
@@ -731,12 +731,12 @@ func (cd *CallDescriptor) debitMonetary(account *Account, dryRun bool, goNegativ
 		utils.Logger.Err(fmt.Sprintf("<Rater> Error getting cost for account key <%s>: %s", cd.GetAccountKey(), err.Error()))
 		return nil, err
 	}
-	return cd.storeDebit(account, cc, dryRun, fltrS, key)
+	return cd.storeDebit(account, cc, dryRun, fltrS, req)
 }
 
 // storeDebit finishes a debit: it rounds the cost, gives the rounding back to the balances it came from and, unless
 // dryRun, stores every changed account with the request's record in one write. A failed write fails the debit.
-func (cd *CallDescriptor) storeDebit(account *Account, cc *CallCost, dryRun bool, fltrS *FilterS, key string) (*CallCost, error) {
+func (cd *CallDescriptor) storeDebit(account *Account, cc *CallCost, dryRun bool, fltrS *FilterS, req moneyRequest) (*CallCost, error) {
 	cc.updateCost()
 	cc.UpdateRatedUsage()
 	cc.Timespans.Compress()
@@ -760,7 +760,7 @@ func (cd *CallDescriptor) storeDebit(account *Account, cc *CallCost, dryRun bool
 	if dryRun {
 		return cc, nil
 	}
-	if err := dm.setAccountsForRequest(accs, key, cc); err != nil {
+	if err := dm.setAccountsForRequest(accs, req, cc); err != nil {
 		utils.Logger.Err(fmt.Sprintf("<Rater> Error storing the debit of account <%s>: %s", cd.GetAccountKey(), err.Error()))
 		return nil, err
 	}
@@ -781,17 +781,15 @@ func (cd *CallDescriptor) retryOnAccountChanged(debit func() (*CallCost, error))
 	}
 }
 
-// recordedDebit returns the reply of a debit already stored under key, with the account's current summary.
-func (cd *CallDescriptor) recordedDebit(key string, account *Account) (*CallCost, bool, error) {
-	rec, err := dm.GetMoneyRecord(key)
-	if err == utils.ErrNotFound {
-		return nil, false, nil
-	}
-	if err != nil {
+// recordedDebit returns the reply of a debit already stored for req, with the account's current summary. A record
+// of req's id with other content refuses the debit (utils.ErrIDReused).
+func (cd *CallDescriptor) recordedDebit(req moneyRequest, account *Account) (*CallCost, bool, error) {
+	rec, err := dm.recordOf(req)
+	if err != nil || rec == nil {
 		return nil, false, err
 	}
 	if rec.CallCost == nil {
-		return nil, false, fmt.Errorf("money record %s holds no debit", key)
+		return nil, false, fmt.Errorf("money record %s holds no debit", req.Key)
 	}
 	rec.CallCost.AccountSummary = account.AsAccountSummary()
 	rec.CallCost.FromRecord = true
@@ -804,7 +802,7 @@ func (cd *CallDescriptor) Debit(fltrS *FilterS) (cc *CallCost, err error) {
 
 func (cd *CallDescriptor) debitOnce(fltrS *FilterS) (cc *CallCost, err error) {
 	cd.account = nil // make sure it's not cached
-	key := moneyKey(utils.ResponderDebit, cd)
+	req := moneyRequestOf(utils.ResponderDebit, cd)
 	err = guardian.Guardian.Guard(func() (_ error) {
 		// lock all group members
 		account, err := cd.getAccount()
@@ -825,11 +823,11 @@ func (cd *CallDescriptor) debitOnce(fltrS *FilterS) (cc *CallCost, err error) {
 		return guardian.Guardian.Guard(func() (err error) {
 			if !cd.DryRun {
 				var done bool
-				if cc, done, err = cd.recordedDebit(key, account); err != nil || done {
+				if cc, done, err = cd.recordedDebit(req, account); err != nil || done {
 					return err
 				}
 			}
-			cc, err = cd.debit(account, cd.DryRun, !cd.DenyNegativeAccount, fltrS, key)
+			cc, err = cd.debit(account, cd.DryRun, !cd.DenyNegativeAccount, fltrS, req)
 			if err == nil {
 				cc.AccountSummary = cd.AccountSummary(initialAcnt)
 			}
@@ -845,10 +843,7 @@ func (cd *CallDescriptor) DebitMonetary(fltrS *FilterS, cost float64) (cc *CallC
 
 func (cd *CallDescriptor) debitMonetaryOnce(fltrS *FilterS, cost float64) (cc *CallCost, err error) {
 	cd.account = nil // make sure it's not cached
-	key := moneyKey(utils.ResponderDebitMonetary, cd)
-	if key != utils.EmptyString {
-		key = utils.ConcatenatedKey(key, strconv.FormatFloat(cost, 'g', -1, 64))
-	}
+	req := moneyRequestOf(utils.ResponderDebitMonetary, cd, strconv.FormatFloat(cost, 'g', -1, 64))
 	err = guardian.Guardian.Guard(func() (_ error) {
 		// lock all group members
 		account, err := cd.getAccount()
@@ -869,11 +864,11 @@ func (cd *CallDescriptor) debitMonetaryOnce(fltrS *FilterS, cost float64) (cc *C
 		return guardian.Guardian.Guard(func() (err error) {
 			if !cd.DryRun {
 				var done bool
-				if cc, done, err = cd.recordedDebit(key, account); err != nil || done {
+				if cc, done, err = cd.recordedDebit(req, account); err != nil || done {
 					return err
 				}
 			}
-			cc, err = cd.debitMonetary(account, cd.DryRun, !cd.DenyNegativeAccount, fltrS, cost, key)
+			cc, err = cd.debitMonetary(account, cd.DryRun, !cd.DenyNegativeAccount, fltrS, cost, req)
 			if err == nil {
 				cc.AccountSummary = cd.AccountSummary(initialAcnt)
 			}
@@ -892,8 +887,8 @@ func (cd *CallDescriptor) MaxDebit(fltrS *FilterS) (cc *CallCost, err error) {
 }
 
 func (cd *CallDescriptor) maxDebitOnce(fltrS *FilterS) (cc *CallCost, err error) {
-	cd.account = nil                             // make sure it's not cached
-	key := moneyKey(utils.ResponderMaxDebit, cd) // before the debit shortens the call descriptor
+	cd.account = nil                                   // make sure it's not cached
+	req := moneyRequestOf(utils.ResponderMaxDebit, cd) // before the debit shortens the call descriptor
 	err = guardian.Guardian.Guard(func() (err error) {
 		account, err := cd.getAccount()
 		if err != nil {
@@ -912,7 +907,7 @@ func (cd *CallDescriptor) maxDebitOnce(fltrS *FilterS) (cc *CallCost, err error)
 		}
 		return guardian.Guardian.Guard(func() (err error) {
 			var done bool
-			if cc, done, err = cd.recordedDebit(key, account); err != nil || done {
+			if cc, done, err = cd.recordedDebit(req, account); err != nil || done {
 				return err
 			}
 			remainingDuration, err := cd.getMaxSessionDuration(account, fltrS)
@@ -946,7 +941,7 @@ func (cd *CallDescriptor) maxDebitOnce(fltrS *FilterS) (cc *CallCost, err error)
 				cd.TimeEnd = cd.TimeStart.Add(remainingDuration)
 				cd.DurationIndex -= initialDuration - remainingDuration
 			}
-			cc, err = cd.debit(account, false, !cd.DenyNegativeAccount, fltrS, key)
+			cc, err = cd.debit(account, false, !cd.DenyNegativeAccount, fltrS, req)
 			if err == nil {
 				cc.AccountSummary = cd.AccountSummary(initialAcnt)
 			}
@@ -959,7 +954,7 @@ func (cd *CallDescriptor) maxDebitOnce(fltrS *FilterS) (cc *CallCost, err error)
 // refundIncrements has no locks
 // It gives the increments back to their balances and stores the changed accounts with the record named by key.
 // returns the updated account referenced by the CallDescriptor
-func (cd *CallDescriptor) refundIncrements(fltrS *FilterS, key string) (acnt *Account, err error) {
+func (cd *CallDescriptor) refundIncrements(fltrS *FilterS, req moneyRequest) (acnt *Account, err error) {
 	accountsCache := make(map[string]*Account)
 	var changed []*Account
 	for _, increment := range cd.Increments {
@@ -1006,7 +1001,7 @@ func (cd *CallDescriptor) refundIncrements(fltrS *FilterS, key string) (acnt *Ac
 		}
 	}
 	if len(changed) != 0 {
-		if err = dm.setAccountsForRequest(changed, key, nil); err != nil {
+		if err = dm.setAccountsForRequest(changed, req, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -1015,7 +1010,7 @@ func (cd *CallDescriptor) refundIncrements(fltrS *FilterS, key string) (acnt *Ac
 }
 
 func (cd *CallDescriptor) RefundIncrements(fltrS *FilterS) (acnt *Account, err error) {
-	key := moneyKey(utils.ResponderRefundIncrements, cd)
+	req := moneyRequestOf(utils.ResponderRefundIncrements, cd)
 	// get account list for locking
 	// all must be locked in order to use cache
 	cd.Increments.Decompress()
@@ -1029,13 +1024,14 @@ func (cd *CallDescriptor) RefundIncrements(fltrS *FilterS) (acnt *Account, err e
 		}
 	}
 	guardian.Guardian.Guard(func() (_ error) {
-		if _, err = dm.GetMoneyRecord(key); err == nil { // already refunded
+		var rec *MoneyRecord
+		if rec, err = dm.recordOf(req); err != nil {
+			return
+		} else if rec != nil { // already refunded
 			acnt, err = dm.GetAccount(utils.ConcatenatedKey(cd.Tenant, cd.Account))
 			return
-		} else if err != utils.ErrNotFound {
-			return
 		}
-		acnt, err = cd.refundIncrements(fltrS, key)
+		acnt, err = cd.refundIncrements(fltrS, req)
 		return
 	}, config.CgrConfig().GeneralCfg().LockingTimeout, accMap.Slice()...)
 	return
@@ -1076,17 +1072,18 @@ func (cd *CallDescriptor) applyRefundRounding(old *Account, fltrS *FilterS) (cha
 }
 
 func (cd *CallDescriptor) RefundRounding(fltrS *FilterS) (acc *Account, err error) {
-	key := moneyKey(utils.ResponderRefundRounding, cd)
+	req := moneyRequestOf(utils.ResponderRefundRounding, cd)
 	accMap := make(utils.StringMap)
 	for _, inc := range cd.Increments {
 		accMap[utils.AccountPrefix+inc.BalanceInfo.AccountID] = true
 	}
 	guardian.Guardian.Guard(func() (_ error) {
 		acntID := utils.ConcatenatedKey(cd.Tenant, cd.Account)
-		if _, err = dm.GetMoneyRecord(key); err == nil { // already refunded
-			acc, err = dm.GetAccount(acntID)
+		var rec *MoneyRecord
+		if rec, err = dm.recordOf(req); err != nil {
 			return
-		} else if err != utils.ErrNotFound {
+		} else if rec != nil { // already refunded
+			acc, err = dm.GetAccount(acntID)
 			return
 		}
 		var changed []*Account
@@ -1094,7 +1091,7 @@ func (cd *CallDescriptor) RefundRounding(fltrS *FilterS) (acc *Account, err erro
 			return
 		}
 		if len(changed) != 0 {
-			if err = dm.setAccountsForRequest(changed, key, nil); err != nil {
+			if err = dm.setAccountsForRequest(changed, req, nil); err != nil {
 				return
 			}
 		}

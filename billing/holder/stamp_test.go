@@ -44,7 +44,7 @@ func (f *fakeCards) Accrued(_ context.Context, key string) (Accrued, error) {
 	return Accrued{Count: new(big.Rat), Amount: new(big.Rat)}, nil
 }
 
-func (f *fakeCards) Accrue(_ context.Context, key, chargeKey string, total Accrued, a Accrual,
+func (f *fakeCards) Accrue(_ context.Context, key, chargeKey, _ string, total Accrued, a Accrual,
 	keep time.Duration) error {
 	if _, ok := f.accruals[chargeKey]; ok {
 		return nil

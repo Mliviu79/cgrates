@@ -31,6 +31,11 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
   engine's own database. The DataDB's money records, not the stored CDRs, decide what was charged: a CDR kept from
   before a Redis crash is brought up to date by the replay, and a CDR that fails to store refunds nothing (the retry
   is answered from the money record). Upstream refunds in both cases, which on Redis + Postgres loses the charge.
+- Money records are keyed by the request's id and hold the hash of its content: the same request again is answered
+  from its record, and a request that reuses an id with other content is refused (`ID_REUSED`), neither charged
+  again nor answered as the first. A debit's or refund's id is its account, method, session run (CgrID, RunID) and
+  start; its content the subject, category, destination, type, end, usage and increments. A top-up's or withdrawal's
+  id is its key; its content the account, balance and amount. The holder refuses such a line and keeps it.
 - `data_db.opts.redisMoneyRecordTTL`: how long a money record is kept (`0` for good). A request comes again only
   from the input stream, so a little more than the stream keeps is enough; production keeps 30 days.
 - `billing/engine/cgrates.json` is a minimal engine config for tests.
@@ -117,12 +122,16 @@ the same however it is split into lines:
 - a tiered row: over its accumulation (call, cycle or account), as the row's charge model says.
 - the provider cost of a line: over the call, at the exact count, the same way.
 
+What each charge took (`<prefix>accrual:<charge key>`) is kept with the hash of the line it charged: a replay of the
+same line is charged what it was the first time, and another line under the same id is refused (`ID_REUSED`) before
+anything is priced, charged or counted. It belongs to the line's call and moves to the archive with it.
+
 ## A call's evidence: Redis while busy, then the archive
 
 A line may come any time after its call: billing accounts for every legitimate late line, with no window. What
 prices a call is its hash of lines (`<prefix>call:<call id>`), its stamp (`<prefix>stamp:<call id>`), its sheets
-(`<prefix>sheets:<call id>`), when each line was first applied (`<prefix>applied:<call id>`) and its per-call tier
-counts (listed in `<prefix>callkeys:<call id>`). Redis keeps them while the call may still be busy: every message of a
+(`<prefix>sheets:<call id>`), when each line was first applied (`<prefix>applied:<call id>`), its per-call tier
+counts and what each of its lines accrued (both listed in `<prefix>callkeys:<call id>`). Redis keeps them while the call may still be busy: every message of a
 call lists it in `<prefix>touched` by when. With an archive (`CGR_BILLING_ARCHIVE_URL`, the engine's own Postgres),
 a call untouched for `-archive-window` (72 hours by default) moves to the table `billing_calls`, saved before its keys
 go, a sweep every 10 seconds of at most `-archive-batch` calls, between messages. A call whose lines wait for its

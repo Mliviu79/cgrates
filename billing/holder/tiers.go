@@ -4,6 +4,8 @@ package holder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/utils"
 	"github.com/redis/rueidis"
 )
 
@@ -30,16 +33,29 @@ import (
 // amountScale is the billionths in one money unit: amounts keep nine decimals (MinRoundingDecimals).
 const amountScale = 1_000_000_000
 
-// accrualSeenFor is how long what a charge accrued is kept for its replays; replays reach back seconds, never days.
-const accrualSeenFor = 7 * 24 * time.Hour
-
 // accrualKeepAfterCycle keeps a cycle's accumulation past the cycle's end for the lines that come late.
 const accrualKeepAfterCycle = 30 * 24 * time.Hour
 
-// Accrual is what one charge accrued at a tiered row: the amount it was charged and the adjustment it made.
+// Accrual is what one charge accrued at a tiered row: the amount it was charged and the adjustment it made, with the
+// hash of the line it charged (chargeHash), so a replay of the charge's key is answered only for the same line.
 type Accrual struct {
 	Amount     string `json:"amount"`
 	Adjustment string `json:"adjustment,omitempty"`
+	Hash       string `json:"hash,omitempty"`
+}
+
+// chargeHash is the SHA-256 of what a charge is of: the line as sent and the payer it is charged to.
+func chargeHash(m *contract.Usage, p payer, billed bool) (string, error) {
+	b, err := json.Marshal(struct {
+		Line                  *contract.Usage
+		Tenant, Account, Card string
+		Billed                bool
+	}{m, p.tenant, p.account, p.card, billed})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // Accrued is what an accumulation of a tiered row counted and was charged so far.
@@ -55,7 +71,7 @@ type Accruals interface {
 	Accrued(ctx context.Context, key string) (Accrued, error)
 	// Accrue sets an accumulation to total and keeps what the charge accrued, once per charge; keep 0 keeps the
 	// accumulation for good.
-	Accrue(ctx context.Context, key, chargeKey string, total Accrued, a Accrual, keep time.Duration) error
+	Accrue(ctx context.Context, key, chargeKey, call string, total Accrued, a Accrual, keep time.Duration) error
 }
 
 // rowOf returns the sheet's price row of a dimension.
@@ -101,13 +117,9 @@ func accrualKey(ctx context.Context, pr pricing, p payer, m *contract.Usage, row
 // accrue returns what a line of a tiered row is charged and the adjustment it makes, counting it in its
 // accumulation; a replay returns what the charge accrued the first time.
 func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row contract.SheetRow, key string,
-	billed bool) (*big.Rat, *big.Rat, error) {
-	done, err := pr.st.Cards.Accrual(ctx, key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read what %s accrued: %w", key, err)
-	}
-	if done != nil {
-		return parseAccrual(*done)
+	billed bool, earlier earlierCharge) (*big.Rat, *big.Rat, error) {
+	if earlier.done != nil {
+		return parseAccrual(*earlier.done)
 	}
 	if _, err := scaled(m.Count); err != nil {
 		return nil, nil, fmt.Errorf("count: %w", err)
@@ -127,14 +139,40 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 	}
 	after := Accrued{Count: new(big.Rat).Add(before.Count, count), Amount: new(big.Rat).Add(before.Amount, amount)}
 	after.Amount.Sub(after.Amount, adjustment)
-	a := Accrual{Amount: amount.FloatString(MinRoundingDecimals)}
+	a := Accrual{Amount: amount.FloatString(MinRoundingDecimals), Hash: earlier.hash}
 	if adjustment.Sign() != 0 {
 		a.Adjustment = adjustment.FloatString(MinRoundingDecimals)
 	}
-	if err := pr.st.Cards.Accrue(ctx, acc, key, after, a, keep); err != nil {
+	if err := pr.st.Cards.Accrue(ctx, acc, key, stampKey(m), after, a, keep); err != nil {
 		return nil, nil, fmt.Errorf("count %s in %s: %w", key, acc, err)
 	}
 	return amount, adjustment, nil
+}
+
+// earlierCharge is what a charge's key was charged before, if anything, and the hash of the line it is now asked for.
+type earlierCharge struct {
+	hash string
+	done *Accrual
+}
+
+// chargedBefore reads what the charge key was charged before. The same line (chargeHash) is answered with it; another
+// line under the key is refused (utils.ErrIDReused) before anything is priced, charged or counted. An accrual kept
+// before charges had hashes answers its key.
+func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
+	billed bool) (earlierCharge, error) {
+	hash, err := chargeHash(m, p, billed)
+	if err != nil {
+		return earlierCharge{}, err
+	}
+	done, err := pr.st.Cards.Accrual(ctx, key)
+	if err != nil {
+		return earlierCharge{}, fmt.Errorf("read what %s accrued: %w", key, err)
+	}
+	if done != nil && done.Hash != "" && done.Hash != hash {
+		return earlierCharge{}, fmt.Errorf("%w: %s: %s: the charge was made for another line", errRefused, key,
+			utils.ErrIDReused)
+	}
+	return earlierCharge{hash: hash, done: done}, nil
 }
 
 func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
@@ -363,29 +401,32 @@ func (r *RedisCards) Accrued(ctx context.Context, key string) (Accrued, error) {
 	return out, nil
 }
 
-// accrueScript keeps what the charge KEYS[2] accrued (ARGV[1]) for ARGV[2] seconds and, the first time only, sets
-// the accumulation KEYS[1] to count ARGV[3] and amount ARGV[4], kept ARGV[5] seconds (0: for good). A per-call
-// accumulation is listed among its call's keys, KEYS[3], which the archive moves with the call.
+// accrueScript keeps what the charge KEYS[2] accrued (ARGV[1]) and, the first time only, sets the accumulation
+// KEYS[1] to count ARGV[2] and amount ARGV[3], kept ARGV[4] seconds (0: for good). What the charge accrued is part of
+// its call's evidence: listed among the call's keys, KEYS[3], it is kept while the call is in Redis and moves to the
+// archive with it, so a replay however late finds it. A per-call accumulation (ARGV[5] = 1) is listed there too.
 var accrueScript = rueidis.NewLuaScript(`
-if redis.call('SET', KEYS[2], ARGV[1], 'NX', 'EX', ARGV[2]) then
-  redis.call('HSET', KEYS[1], 'count', ARGV[3], 'amount', ARGV[4])
-  if tonumber(ARGV[5]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[5]) else redis.call('PERSIST', KEYS[1]) end
-  if KEYS[3] then redis.call('SADD', KEYS[3], KEYS[1]) end
+if redis.call('SET', KEYS[2], ARGV[1], 'NX') then
+  redis.call('HSET', KEYS[1], 'count', ARGV[2], 'amount', ARGV[3])
+  if tonumber(ARGV[4]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[4]) else redis.call('PERSIST', KEYS[1]) end
+  redis.call('SADD', KEYS[3], KEYS[2])
+  if ARGV[5] == '1' then redis.call('SADD', KEYS[3], KEYS[1]) end
 end
 return 1`)
 
 // Accrue implements Accruals.
-func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey string, total Accrued, a Accrual,
+func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey, call string, total Accrued, a Accrual,
 	keep time.Duration) error {
 	b, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	keys := []string{r.accruedKey(key), r.accrualKey(chargeKey)}
-	if call, ok := callOfAccrued(key); ok {
-		keys = append(keys, callKeysKey(r.Prefix, call))
+	perCall := "0"
+	if _, ok := callOfAccrued(key); ok {
+		perCall = "1"
 	}
-	return accrueScript.Exec(ctx, r.Client, keys,
-		[]string{string(b), strconv.Itoa(int(accrualSeenFor.Seconds())), total.Count.FloatString(6),
-			total.Amount.FloatString(MinRoundingDecimals), strconv.Itoa(int(keep.Seconds()))}).Error()
+	return accrueScript.Exec(ctx, r.Client,
+		[]string{r.accruedKey(key), r.accrualKey(chargeKey), callKeysKey(r.Prefix, call)},
+		[]string{string(b), total.Count.FloatString(6), total.Amount.FloatString(MinRoundingDecimals),
+			strconv.Itoa(int(keep.Seconds())), perCall}).Error()
 }

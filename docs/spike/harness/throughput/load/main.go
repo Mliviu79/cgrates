@@ -17,7 +17,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const tenant = "t-bench"
 const card = "card-bench-1"
 
 type row struct{ Dimension, Unit, UnitPrice string }
@@ -40,7 +39,11 @@ func main() {
 	turns := fs.Int("turns", 6, "")
 	method := fs.String("method", "minute", "")
 	redisAddr := fs.String("redis", "127.0.0.1:26379", "")
+	tenantFlag := fs.String("tenant", "t-bench", "")
+	accBase := fs.Int("accbase", 0, "first account number")
+	prefix := fs.String("prefix", "billing_holder:", "holder Redis key prefix")
 	fs.Parse(os.Args[2:])
+	tenant := *tenantFlag
 	nc, err := nats.Connect(*url)
 	must(err)
 	defer nc.Close()
@@ -77,7 +80,7 @@ func main() {
 		<-sig
 	case "accounts":
 		for i := range *accounts {
-			acc := fmt.Sprintf("acc-%05d", i)
+			acc := fmt.Sprintf("acc-%05d", *accBase+i)
 			send(js, "billing.in.account", map[string]any{"v": 1, "tenant": tenant, "account": acc, "status": "active",
 				"budgets": []any{}, "billing_method": *method, "card_version": card})
 			send(js, "billing.in.credit", map[string]any{"v": 1, "credit_id": "tu-" + acc, "tenant": tenant, "account": acc,
@@ -90,7 +93,7 @@ func main() {
 		type call struct{ id, acc string }
 		var cs []call
 		for n := *start; n < *start+*calls; n++ {
-			cs = append(cs, call{fmt.Sprintf("call-%07d", n), fmt.Sprintf("acc-%05d", n%*accounts)})
+			cs = append(cs, call{fmt.Sprintf("call-%07d", n), fmt.Sprintf("acc-%05d", *accBase+n%*accounts)})
 		}
 		msgs := 0
 		for _, c := range cs {
@@ -138,7 +141,7 @@ func main() {
 		// print applied position rate every 5s until position >= target
 		target, _ := strconv.ParseUint(fs.Arg(0), 10, 64)
 		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
-		get := func() uint64 { v, _ := rdb.Get(ctx, "billing_holder:position").Uint64(); return v }
+		get := func() uint64 { v, _ := rdb.Get(ctx, *prefix+"position").Uint64(); return v }
 		first, t := get(), time.Now()
 		prev, pt := first, t
 		for {

@@ -3,6 +3,7 @@
 package holder
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -127,5 +128,214 @@ func TestReservationsHoldTheLastUnitsOnce(t *testing.T) {
 	}
 	if r := reserve("o1", "output_text", "99999", now); !r.Allowed || r.Remaining != "" {
 		t.Fatalf("no limit: %+v", r)
+	}
+}
+
+// fakeLimits says how much of each line was past its limits.
+type fakeLimits map[string]float64
+
+func (l fakeLimits) Beyond(_ context.Context, u contract.Usage) (float64, error) {
+	return l[u.LineID], nil
+}
+
+// The part of a line past its limits is charged a second time at the account's own card's burst price of the
+// metric (key <line>/limit), as the seller's charge; a card with no burst price adds nothing and is told.
+func TestUsagePastALimitIsChargedAtTheCardsBurstPrice(t *testing.T) {
+	for _, priced := range []bool{true, false} {
+		t.Run(fmt.Sprint("priced ", priced), func(t *testing.T) {
+			s := st(newFakeParents())
+			var unpriced []contract.Notice
+			s.Unpriced = &unpriced
+			sheets := s.Sheets.(*fakeSheets)
+			if priced {
+				sheets.prices["*/"+ownModel] = append(sheets.prices["*/"+ownModel],
+					row(contract.BurstDimension(contract.DimensionCallSeconds), "60", "0.20"))
+			}
+			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+			s.Settings.(*fakeCreditStore).settings[acme] = Settings{Status: contract.AccountActive,
+				CardVersion: "card-9"}
+			eng := &fakeEngine{cost: 0.01}
+			answered := decodeFixture(t, contract.SubjectCallAnswered, "call_answered_unstamped.json")
+			if _, err := apply(t.Context(), eng, s, answered); err != nil {
+				t.Fatal(err)
+			}
+			duration := decodeFixture(t, contract.SubjectUsage, "usage_call_seconds.json").(*contract.Usage)
+			duration.CallID, duration.LineID, duration.Tenant, duration.Account = "01JF8Z5Q3U",
+				"01JF8Z5Q3U/call_seconds", "platform", "acc-acme"
+			duration.CardVersion, duration.KeyOwner = "", contract.KeyOwnerCustomer
+			s.Limits = fakeLimits{duration.LineID: 7.42}
+			charges, err := apply(t.Context(), eng, s, duration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var past []contract.Charge
+			for _, c := range charges {
+				if c.Dimension == "call_seconds_burst" {
+					past = append(past, c)
+				}
+			}
+			if !priced {
+				if len(past) != 0 || len(unpriced) != 1 || unpriced[0].Line != "01JF8Z5Q3U/call_seconds/limit" {
+					t.Fatalf("charges %+v, notices %+v, want none charged and one told", past, unpriced)
+				}
+				return
+			}
+			if len(past) != 1 || past[0].Key != "01JF8Z5Q3U/call_seconds/limit" || !past[0].Billed ||
+				past[0].Count != "7.42" || past[0].Layer != contract.LayerOwn || len(unpriced) != 0 {
+				t.Fatalf("charges %+v, want 7.42 seconds past the limit, billed once", past)
+			}
+		})
+	}
+}
+
+// A limit's burst is taken past its Max: the line's part past the Max is kept to be charged, reaching the Max plus
+// the burst is told as exhausted, and reservations hold up to the Max plus the burst.
+func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 100
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Limits: []contract.Limit{
+			{Metric: "tool_calls", Period: contract.PeriodCycle, Max: "10", Burst: "5"},
+			{Metric: "input_text", Period: contract.PeriodRequest, Max: "100", Burst: "50"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	use := func(line, dimension, count string) float64 {
+		t.Helper()
+		u := contract.Usage{V: 1, LineID: line, Tenant: "platform", Account: "a", OccurredAt: now,
+			Dimension: dimension, Count: contract.Decimal(count)}
+		if err := f.credit.OnUsage(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		past, err := f.credit.Beyond(t.Context(), u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return past
+	}
+	for _, tc := range []struct {
+		line, dimension, count string
+		past                   float64
+	}{
+		{"t1", "tool_calls", "8", 0},
+		{"t2", "tool_calls", "4", 2}, // 12: 2 past the max
+		{"t2", "tool_calls", "4", 2}, // applied again: the same
+		{"t3", "tool_calls", "4", 4}, // 16: past the burst too, still taken
+		{"i1", "input_text", "120", 20},
+		{"i2", "input_text", "160", 60},
+	} {
+		if got := use(tc.line, tc.dimension, tc.count); got != tc.past {
+			t.Fatalf("%s past its limits %v, want %v", tc.line, got, tc.past)
+		}
+	}
+	var got []string
+	for _, n := range f.out.notices {
+		if n.Kind == contract.NoticeLimitReached || n.Kind == contract.NoticeLimitExhausted {
+			got = append(got, fmt.Sprintf("%s %s/%s used %s of %s+%s", n.Kind, n.Dimension, n.Period, n.Used,
+				n.Limit, n.Burst))
+		}
+	}
+	want := []string{
+		"limit_reached tool_calls/cycle used 12 of 10+5",
+		"limit_exhausted tool_calls/cycle used 16 of 10+5",
+		"limit_reached input_text/request used 120 of 100+50",
+		"limit_reached input_text/request used 160 of 100+50",
+		"limit_exhausted input_text/request used 160 of 100+50",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("notices\n%v\nwant\n%v", got, want)
+	}
+	reserve := func(metric, qty string) contract.ReserveReply {
+		t.Helper()
+		r, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: metric + qty, Tenant: "platform",
+			Account: "a", Metric: metric, Quantity: contract.Decimal(qty)}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := reserve("tool_calls", "1"); r.Allowed || r.Refused != contract.RefusedLimit {
+		t.Fatalf("past the burst: %+v, want refused", r)
+	}
+	if r := reserve("input_text", "150"); !r.Allowed {
+		t.Fatalf("a line within its max and burst: %+v", r)
+	}
+	if r := reserve("input_text", "151"); r.Allowed {
+		t.Fatalf("a line past its max and burst: %+v", r)
+	}
+}
+
+// A plan's call time of a day, Max plus Burst, spent by its calls (counted lines and the time the running ones ran)
+// exhausts the account: running calls are stopped and grants refused for the limit. A call's own limit stops it alone,
+// once.
+func TestCallTimePastItsLimitAndBurstStopsCalls(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 1000
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, TimeZone: "UTC", Limits: []contract.Limit{
+			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: "100", Burst: "50"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "b",
+		Status: contract.AccountActive, Limits: []contract.Limit{
+			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodCall, Max: "60"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.balances["platform/b"] = 1000
+	// an earlier call of a's counted 90 s today
+	if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "old/call_seconds", CallID: "old",
+		Tenant: "platform", Account: "a", OccurredAt: f.start, Dimension: contract.DimensionCallSeconds,
+		Count: "90"}); err != nil {
+		t.Fatal(err)
+	}
+	f.answer("ca", "platform", "a", "0.001")
+	f.answer("cb", "platform", "b", "0.001")
+	f.at(30) // a: 120 of 150; b: 30 of 60
+	if f.state("platform.a") == StateExhausted || len(f.out.commands) != 0 {
+		t.Fatalf("within the burst: state %s, commands %v", f.state("platform.a"), f.out.commands)
+	}
+	grant := func(call, account string, at float64) contract.GrantReply {
+		t.Helper()
+		r, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: call, Seq: int(at), Tenant: "platform",
+			Account: account, Rate: "0.001", WantSeconds: 60}, f.start.Add(time.Duration(at)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := grant("ca", "a", 30); r.GrantedSeconds != 30 || !r.Final {
+		t.Fatalf("grant within the burst: %+v, want the 30 s left", r)
+	}
+	f.at(61) // a: 151 of 150, and cb past its own 60
+	if f.state("platform.a") != StateExhausted {
+		t.Fatalf("a's day spent: state %s", f.state("platform.a"))
+	}
+	if r := grant("cx", "a", 61); r.Refused != contract.RefusedLimit {
+		t.Fatalf("grant past the limit: %+v", r)
+	}
+	f.at(62)
+	f.at(63)
+	stops := map[string]int{}
+	for i, c := range f.out.commands {
+		if c.cmd == CmdStop && f.out.reasons[i] == contract.RefusedLimit {
+			stops[c.callID]++
+		}
+	}
+	if stops["ca"] != 1 || stops["cb"] != 1 {
+		t.Fatalf("stops %v, want each call stopped once", stops)
+	}
+	// the call's duration line counts it once: its running time no longer does
+	if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "ca/call_seconds", CallID: "ca",
+		Tenant: "platform", Account: "a", OccurredAt: f.start, Dimension: contract.DimensionCallSeconds,
+		Count: "63"}); err != nil {
+		t.Fatal(err)
+	}
+	left, _, err := f.credit.callSecondsLeft(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"},
+		f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "a"}], f.start.Add(100*time.Second))
+	if err != nil || left != -3 {
+		t.Fatalf("left %v (%v), want 150 - 153", left, err)
 	}
 }

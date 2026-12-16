@@ -4,6 +4,7 @@ package holder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -20,11 +21,36 @@ func limitKey(ref contract.AccountRef, l contract.Limit, within string) string {
 	return "limit:" + ref.Tenant + ":" + ref.Account + ":" + l.Metric + ":" + l.Period + ":" + within
 }
 
+// beyondKey keeps how much of a usage line was past its metric's limits, which the line is charged a second time
+// for at the card's burst price (contract.BurstDimension).
+func beyondKey(ref contract.AccountRef, lineID string) string {
+	return "beyond:" + ref.Tenant + ":" + ref.Account + ":" + lineID
+}
+
+// limitCaps reads a limit's Max and its Max plus Burst.
+func limitCaps(l contract.Limit) (float64, float64, error) {
+	limit, err := strconv.ParseFloat(string(l.Max), 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("limit max %q: %w", l.Max, err)
+	}
+	if l.Burst == "" {
+		return limit, limit, nil
+	}
+	burst, err := strconv.ParseFloat(string(l.Burst), 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("limit burst %q: %w", l.Burst, err)
+	}
+	return limit, limit + burst, nil
+}
+
 // OnUsage counts a usage line against the limits of its account's plan on its metric (the line's dimension): a
 // request's limit against the line alone, a call's against the call's lines, a day's, week's or cycle's against the
 // lines that occurred in that period. Each line counts once, also when it is applied again. Crossing a warning
-// percentage, or reaching the limit, tells the account's owner; nothing is stopped. The reservation the line names,
-// if any, is let go once the line is counted.
+// percentage, reaching the limit and reaching the limit plus its burst tell the account's owner. The part of the line
+// past the limit is kept (Beyond), for the line to be charged a second time at the card's burst price; a call's
+// duration line, once counted, stops its call's running time counting towards its call_seconds limits. The
+// reservation the line names, if any, is let go once the line is counted. It is counted before the line is applied,
+// so the line is charged for its part past the limit.
 func (c *Credit) OnUsage(ctx context.Context, u contract.Usage) error {
 	count, err := strconv.ParseFloat(string(u.Count), 64)
 	if err != nil {
@@ -40,10 +66,23 @@ func (c *Credit) OnUsage(ctx context.Context, u contract.Usage) error {
 	if err := c.countUsage(ctx, ref, a, u, count); err != nil {
 		return err
 	}
+	if call, ok := a.calls[u.CallID]; ok && u.Dimension == contract.DimensionCallSeconds && !call.Counted {
+		counted := *call
+		counted.Counted = true
+		if err := c.Store.PutCall(ctx, counted); err != nil {
+			return err
+		}
+		*call = counted
+	}
 	if u.Reservation == "" {
 		return nil
 	}
 	return c.Store.DropReservation(ctx, ref, u.Reservation)
+}
+
+// Beyond is how much of a usage line was past its metric's limits when it was counted: the most past any one of them.
+func (c *Credit) Beyond(ctx context.Context, u contract.Usage) (float64, error) {
+	return c.Store.Spent(ctx, beyondKey(contract.AccountRef{Tenant: u.Tenant, Account: u.Account}, u.LineID))
 }
 
 func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *account, u contract.Usage,
@@ -52,23 +91,31 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 		return nil
 	}
 	now := time.Now()
+	beyond := 0.0
 	for _, l := range a.settings.Limits {
 		if l.Metric != u.Dimension {
 			continue
 		}
-		limit, err := strconv.ParseFloat(string(l.Max), 64)
+		limit, exhausted, err := limitCaps(l)
 		if err != nil {
-			return fmt.Errorf("limit max %q: %w", l.Max, err)
+			return err
 		}
 		notice := contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account, Dimension: l.Metric,
-			Period: l.Period, Limit: l.Max, At: now}
+			Period: l.Period, Limit: l.Max, Burst: l.Burst, At: now}
 		var key string
 		keep := callLimitKept
 		switch l.Period {
 		case contract.PeriodRequest:
-			if count > limit {
-				notice.Kind, notice.Percent, notice.Used, notice.Line = contract.NoticeLimitReached, 100,
-					string(u.Count), u.LineID
+			beyond = max(beyond, count-limit)
+			notice.Percent, notice.Used, notice.Line = 100, string(u.Count), u.LineID
+			for _, k := range []struct {
+				kind string
+				over bool
+			}{{contract.NoticeLimitReached, count > limit}, {contract.NoticeLimitExhausted, count > exhausted}} {
+				if !k.over {
+					continue
+				}
+				notice.Kind = k.kind
 				if err := c.Out.Notify(ctx, notice); err != nil {
 					return err
 				}
@@ -94,8 +141,10 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 		if !added {
 			continue
 		}
+		before := total - count
+		beyond = max(beyond, max(total-limit, 0)-max(before-limit, 0))
 		notice.Used = strconv.FormatFloat(total, 'f', -1, 64)
-		crossed := func(mark float64) bool { return total-count < mark && total >= mark }
+		crossed := func(mark float64) bool { return before < mark && total >= mark }
 		for _, pct := range l.WarnAt {
 			if crossed(limit * float64(pct) / 100) {
 				notice.Kind, notice.Percent = contract.NoticeLimitWarning, pct
@@ -104,14 +153,116 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 				}
 			}
 		}
-		if crossed(limit) {
-			notice.Kind, notice.Percent = contract.NoticeLimitReached, 100
-			if err := c.Out.Notify(ctx, notice); err != nil {
-				return err
+		for _, k := range []struct {
+			kind string
+			mark float64
+		}{{contract.NoticeLimitReached, limit}, {contract.NoticeLimitExhausted, exhausted}} {
+			if crossed(k.mark) {
+				notice.Kind, notice.Percent = k.kind, 100
+				if err := c.Out.Notify(ctx, notice); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	if beyond <= 0 {
+		return nil
+	}
+	if _, _, err := c.Store.AddSpent(ctx, beyondKey(ref, u.LineID), "line", beyond, callLimitKept,
+		callLimitKept); err != nil {
+		return fmt.Errorf("keep what %s took past its limits: %w", u.LineID, err)
+	}
 	return nil
+}
+
+// callSecondsLeft is what the account's call_seconds limits of a day, week or cycle have left of their Max plus Burst
+// at now: less their counted usage and the time each call not counted yet (its duration line has not come) spent
+// since its answer within the period. ok is false with no such limit.
+func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (float64,
+	bool, error) {
+	left, ok := math.Inf(1), false
+	for _, l := range a.settings.Limits {
+		if l.Metric != contract.DimensionCallSeconds || l.Period == contract.PeriodRequest ||
+			l.Period == contract.PeriodCall {
+			continue
+		}
+		_, exhausted, err := limitCaps(l)
+		if err != nil {
+			return 0, false, err
+		}
+		start, _, err := budgetWindow(l.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle, now)
+		if err != nil {
+			return 0, false, err
+		}
+		used, err := c.Store.Spent(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)))
+		if err != nil {
+			return 0, false, err
+		}
+		for _, call := range a.calls {
+			used += call.uncountedSeconds(start, now)
+		}
+		left, ok = min(left, exhausted-used), true
+	}
+	return left, ok, nil
+}
+
+// uncountedSeconds is the time the call spent since its answer and since from, until it ended or now, while its
+// duration line has not counted.
+func (call *Call) uncountedSeconds(from, now time.Time) float64 {
+	if call.Counted || call.AnsweredAt.IsZero() {
+		return 0
+	}
+	end := now
+	if !call.EndedAt.IsZero() {
+		end = call.EndedAt
+	}
+	start := call.AnsweredAt
+	if from.After(start) {
+		start = from
+	}
+	return max(end.Sub(start).Seconds(), 0)
+}
+
+// callLimitLeft is what the account's call_seconds limit per call has left of its Max plus Burst for a call at now;
+// ok is false with no such limit.
+func callLimitLeft(a *account, call *Call, now time.Time) (float64, bool, error) {
+	for _, l := range a.settings.Limits {
+		if l.Metric != contract.DimensionCallSeconds || l.Period != contract.PeriodCall {
+			continue
+		}
+		_, exhausted, err := limitCaps(l)
+		if err != nil {
+			return 0, false, err
+		}
+		return exhausted - call.uncountedSeconds(time.Time{}, now), true, nil
+	}
+	return 0, false, nil
+}
+
+// stopLimited stops the account's running calls that spent their call_seconds limit per call, Max plus Burst, once.
+func (c *Credit) stopLimited(ctx context.Context, a *account, now time.Time) error {
+	for id := range a.limitStopped {
+		if _, ok := a.calls[id]; !ok {
+			delete(a.limitStopped, id)
+		}
+	}
+	var errs []error
+	for id, call := range a.calls {
+		if !call.EndedAt.IsZero() || a.limitStopped[id] {
+			continue
+		}
+		left, ok, err := callLimitLeft(a, call, now)
+		if err != nil || !ok || left > 0 {
+			errs = append(errs, err)
+			continue
+		}
+		if err := c.Out.Command(ctx, id, CmdStop, contract.RefusedLimit); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		a.limitStopped[id] = true
+	}
+	return errors.Join(errs...)
 }
 
 // Reservation is a quantity of a metric held against the limits (Keys, the usage each counts in) it was reserved
@@ -125,7 +276,8 @@ type Reservation struct {
 	Period    string    `json:"period,omitempty"`
 }
 
-// Reserve holds a quantity of a metric on an account if every limit of the metric in its plan has room for it: a
+// Reserve holds a quantity of a metric on an account if every limit of the metric in its plan has room for it (its
+// Max plus its Burst): a
 // limit per usage line against the quantity alone, a call's (when the request names the call) and a period's
 // against what was used and is held in it, now. Asking again with a reservation's id answers as before.
 func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now time.Time) (contract.ReserveReply,
@@ -166,11 +318,10 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 		if l.Metric != req.Metric {
 			continue
 		}
-		limit, err := strconv.ParseFloat(string(l.Max), 64)
+		_, left, err := limitCaps(l)
 		if err != nil {
-			return reply, fmt.Errorf("limit max %q: %w", l.Max, err)
+			return reply, err
 		}
-		left := limit
 		switch l.Period {
 		case contract.PeriodRequest:
 		case contract.PeriodCall:

@@ -218,12 +218,32 @@ period, and a charge is counted once even when applied again (`-prefix` + `spent
 percentage publishes a `budget_warning` notice (scope, resource, period, percent, budget, spent). At 0 left the scope
 is exhausted, its calls stop and grants for it are refused with `budget_exhausted`.
 
-An account's plan `limits` (`{metric, period, max, warn_at}`) bound how much of a metric it uses: in one usage line
-(`request`), one call (`call`), or a day, week or billing cycle (the budget periods, by the line's `occurred_at`).
-The holder counts each usage line once against the limits of its dimension (`-prefix` + `spent:limit:...`), and
-publishes `limit_warning` on crossing a `warn_at` percentage and `limit_reached` on reaching `max` (a request's limit:
-on a line over it), with the metric (`dimension`), period, percent, limit, used, and the call or line. It stops
-nothing: whoever runs the metered action decides what a reached limit means.
+An account's plan `limits` (`{metric, period, max, burst, warn_at}`) bound how much of a metric it uses: in one usage
+line (`request`), one call (`call`), or a day, week or billing cycle (the budget periods, by the line's
+`occurred_at`). The holder counts each usage line once against the limits of its dimension (`-prefix` +
+`spent:limit:...`) before applying it, and publishes `limit_warning` on crossing a `warn_at` percentage,
+`limit_reached` on reaching `max` and `limit_exhausted` on reaching `max` plus `burst` (a request's limit: on a line
+over it), with the metric (`dimension`), period, percent, limit, burst, used, and the call or line.
+
+Usage past `max` is taken and charged a second time at the account's own card's burst price of the metric: dimension
+`<metric>_burst`, key `<line>/limit`, the most the line went past any one limit (kept in `spent:beyond:...`), billed
+whoever's key paid the provider, never at a parent's wholesale card. A card with no burst price for the metric adds
+nothing and tells `usage_unpriced`. Past `max` plus `burst`:
+
+- reservations are refused (`limit_exhausted`); usage still reported is still counted and charged;
+- `call_seconds` of a day, week or cycle (counted lines plus the time running calls spent since their answer, until
+  their duration line counts) exhausts the account: its calls are stopped (reason `limit_exhausted`) and grants
+  refused with `limit_exhausted`; a grant never holds past what the limit leaves;
+- `call_seconds` per call stops that call alone, once.
+
+Other metrics stop nothing in the holder: the service that runs the action reserves before it and is refused.
+
+The active holder answers `billing.limit.reserve` (request/reply, contract `ReserveRequest`: id, tenant, account,
+metric, quantity, call): the quantity is held for 10 minutes if every limit of the metric has room for it within
+`max` plus `burst` (a request's limit: the quantity alone; a call's and a period's: what was used and is held). The
+reply says what the tightest limit has left and its period; asking again with the id answers the same. A usage line
+naming the `reservation` lets it go once counted; `billing.limit.release` lets go of one no line will use. Holds live
+in `-prefix` + `reserved:<tenant>:<account>`.
 
 ## Charge feed
 
@@ -238,7 +258,7 @@ the usage history: the holder stores no CDRs.
 The active holder answers `billing.grant` (request/reply): call time up to what the account and its parent can
 still pay for, held from both until spent or released by a final `billing.grant.report`. A repeated request (same
 call id and sequence) gets the same reply; a grant is also capped by what the org's and each of the call's resources' budgets
-leave. Refusals: `insufficient_credit`, `budget_exhausted`, `suspended`, `invalid_request`. Grants
+leave. Refusals: `insufficient_credit`, `budget_exhausted`, `limit_exhausted`, `suspended`, `invalid_request`. Grants
 are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
 
 ## Stream and bucket

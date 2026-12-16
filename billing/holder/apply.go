@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"slices"
 	"strconv"
@@ -70,6 +71,8 @@ type state struct {
 	Cards Cards
 	// Sheets asks what a card charges for a model.
 	Sheets Sheets
+	// Limits tells how much of a line was past its metric's limits; nil charges nothing past them.
+	Limits Limits
 	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.
 	Log *slog.Logger
 	// Now is when a line is applied: a tiered row counts it in the billing cycle holding it.
@@ -82,6 +85,11 @@ type state struct {
 	// none.
 	Waits    *bool
 	Released *[]contract.Usage
+}
+
+// Limits reads how much of a usage line was past its metric's limits when it was counted.
+type Limits interface {
+	Beyond(ctx context.Context, u contract.Usage) (float64, error)
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -237,11 +245,8 @@ type payer struct {
 // per-minute items only priced. Either way both are priced, so the methods can be compared on real calls. Only
 // lines paid with the seller's key take money. The seller's other own items (contract.RoleBase) are charged under
 // either method too.
+// The part of a line past its metric's limits is charged a second time at the card's burst price (limitBurstOf).
 func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
-	payers, err := payersOf(ctx, st, m)
-	if err != nil {
-		return nil, err
-	}
 	pr := pricing{eng: eng, st: st, callID: stampKey(m), at: m.OccurredAt}
 	stamp, err := st.Cards.Stamped(ctx, stampKey(m))
 	if err != nil {
@@ -251,6 +256,25 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		pr.at = stamp.At
 	}
 	pr.applied = pr.now().UTC().Truncate(time.Second)
+	out, err := applyLine(ctx, pr, m)
+	if err != nil {
+		return nil, err
+	}
+	burst, err := limitBurstOf(ctx, pr, m)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, burst...), nil
+}
+
+// applyLine charges a line at its own dimension, and the items it brings (a burst call's premium, its models'
+// minutes, the provider's cost).
+func applyLine(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Charge, error) {
+	st := pr.st
+	payers, err := payersOf(ctx, st, m)
+	if err != nil {
+		return nil, err
+	}
 	if m.Dimension == contract.DimensionCallSeconds {
 		duration, err := st.Calls.Duration(ctx, *m)
 		if err != nil {
@@ -371,6 +395,37 @@ func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Cha
 	out, err := chargeItem(ctx, pr, payers, &item, item.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		unpriced(ctx, st, &item, err)
+		return nil, nil
+	}
+	return out, err
+}
+
+// limitBurstOf charges the part of a line past its metric's limits (Limits.Beyond) a second time, as dimension
+// contract.BurstDimension (key <line>/limit), at the account's own card: its burst price of the metric. The limits are
+// the account's plan, so a parent's wholesale card never charges it, and it is the seller's charge whoever's key
+// paid the provider. A card with no burst price for the metric adds nothing and is told (usage_unpriced).
+func limitBurstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Charge, error) {
+	if pr.st.Limits == nil {
+		return nil, nil
+	}
+	beyond, err := pr.st.Limits.Beyond(ctx, *m)
+	if err != nil {
+		return nil, fmt.Errorf("read what line %s took past its limits: %w", m.LineID, err)
+	}
+	if beyond <= 0 {
+		return nil, nil
+	}
+	payers, err := payersOf(ctx, pr.st, m)
+	if err != nil {
+		return nil, err
+	}
+	item := *m
+	item.Dimension, item.LineID = contract.BurstDimension(m.Dimension), m.LineID+"/limit"
+	item.KeyOwner, item.Count = contract.KeyOwnerSeller, contract.Decimal(strconv.FormatFloat(
+		math.Round(beyond*unitScale)/unitScale, 'f', -1, 64))
+	out, err := chargeItem(ctx, pr, payers[:1], &item, item.LineID, anyMethod)
+	if errors.Is(err, errNoPrice) {
+		unpriced(ctx, pr.st, &item, err)
 		return nil, nil
 	}
 	return out, err

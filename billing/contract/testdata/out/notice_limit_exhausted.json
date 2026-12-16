@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"acc-1","kind":"limit_exhausted","dimension":"call_seconds","period":"cycle","percent":100,"limit":"36000","burst":"3600","used":"39612","at":"2026-12-16T14:00:00Z"}

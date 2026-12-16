@@ -335,13 +335,20 @@ type Budget struct {
 
 // Limit is how much of a metric (a usage line's dimension) an account may use: in one usage line (PeriodRequest), in
 // one call (PeriodCall), or in a budget period holding the line's time (PeriodDay, PeriodWeek, PeriodCycle). WarnAt
-// are the percentages of Max whose crossing the owner is told of.
+// are the percentages of Max whose crossing the owner is told of. Burst is how much more is taken past Max, each unit
+// past Max charged a second time at the card's burst price of the metric (BurstDimension); past Max plus Burst the
+// limit is exhausted: reservations are refused and, for call_seconds, calls are refused and running ones stopped.
 type Limit struct {
 	Metric string  `json:"metric"`
 	Period string  `json:"period"`
 	Max    Decimal `json:"max"`
+	Burst  Decimal `json:"burst,omitempty"`
 	WarnAt []int   `json:"warn_at,omitempty"`
 }
+
+// BurstDimension is the dimension usage of a metric past a limit's Max is charged under a second time: the card's
+// burst price of the metric.
+func BurstDimension(metric string) string { return metric + "_burst" }
 
 // Limit periods beside the budget periods day, week and cycle.
 const (
@@ -362,6 +369,9 @@ func checkLimits(limits []Limit) error {
 		}
 		if !l.Max.valid() || l.Max[0] == '-' || strings.Trim(string(l.Max), "0.") == "" {
 			return fmt.Errorf("limits[%d].max %q is not a decimal above zero", i, l.Max)
+		}
+		if l.Burst != "" && (!l.Burst.valid() || l.Burst[0] == '-') {
+			return fmt.Errorf("limits[%d].burst %q is not a decimal of zero or more", i, l.Burst)
 		}
 		for _, w := range l.WarnAt {
 			if w < 1 || w > 99 {
@@ -879,7 +889,8 @@ const (
 	RefusedBudget             = "budget_exhausted" // a budget of the account or of one of the call's resources is spent
 	RefusedSuspended          = "suspended"
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
-	RefusedLimit              = "limit_reached"   // (a reservation) the quantity is past a limit of the metric
+	// RefusedLimit: a reservation's quantity, or a grant's call time, is past a limit's Max plus its Burst.
+	RefusedLimit = "limit_exhausted"
 )
 
 // GrantRequest asks for call time on an account in the low state; the key is (CallID, Seq).
@@ -1100,7 +1111,9 @@ const (
 	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
 	NoticeLimitWarning  = "limit_warning"  // the usage of a metric crossed one of its limit's warning percentages
 	NoticeLimitReached  = "limit_reached"  // the usage of a metric reached its limit (a request: went over it)
-	NoticeUsageUnpriced = "usage_unpriced" // a usage line moved no money: its card has no price for it, or it was refused
+	// NoticeLimitExhausted: the usage of a metric reached its limit's Max plus its Burst (a request: went over it).
+	NoticeLimitExhausted = "limit_exhausted"
+	NoticeUsageUnpriced  = "usage_unpriced" // a usage line moved no money: its card has no price for it, or it was refused
 	// NoticeUsageWaiting: a call's usage lines have waited an hour for the call's answer or end, which price them.
 	NoticeUsageWaiting = "usage_waiting"
 )
@@ -1121,9 +1134,11 @@ type Notice struct {
 	Percent int     `json:"percent,omitempty"`
 	Budget  Decimal `json:"budget,omitempty"`
 	Spent   string  `json:"spent,omitempty"`
-	// Dimension (the metric), Period, Percent, Limit and Used describe a limit's warning or its being reached;
+	// Dimension (the metric), Period, Percent, Limit (its Max), Burst and Used describe a limit's warning, its being
+	// reached or exhausted;
 	// CallID names the call of a call's limit, Line the line of a request's.
 	Limit Decimal `json:"limit,omitempty"`
+	Burst Decimal `json:"burst,omitempty"`
 	Used  string  `json:"used,omitempty"`
 	// Line, Provider, Model, Dimension and Reason describe a usage line no card priced; CallID, Line (the first) and
 	// Lines (how many) describe a call's waiting lines.

@@ -79,6 +79,7 @@ type fakePublisher struct {
 	last     map[string]contract.Entitlement
 	notices  []contract.Notice
 	commands []command
+	reasons  []string // each command's reason
 	charges  []contract.Charge
 	fills    []contract.Fill
 }
@@ -110,8 +111,9 @@ func (p *fakePublisher) Notify(_ context.Context, n contract.Notice) error {
 	return nil
 }
 
-func (p *fakePublisher) Command(_ context.Context, callID, cmd, _ string) error {
+func (p *fakePublisher) Command(_ context.Context, callID, cmd, reason string) error {
 	p.commands = append(p.commands, command{callID, cmd})
+	p.reasons = append(p.reasons, reason)
 	return nil
 }
 

@@ -110,7 +110,8 @@ func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 		"out/notice_credit_state.json": new(Notice), "out/notice_budget_warning.json": new(Notice),
 		"out/notice_usage_unpriced.json": new(Notice), "out/notice_usage_waiting.json": new(Notice),
 		"out/notice_limit_warning.json": new(Notice), "out/notice_limit_reached.json": new(Notice),
-		"out/fill.json": new(Fill)} {
+		"out/notice_limit_exhausted.json": new(Notice),
+		"out/fill.json":                   new(Fill)} {
 		data, err := os.ReadFile(filepath.Join("testdata", path))
 		if err != nil {
 			t.Fatal(err)
@@ -243,6 +244,8 @@ func TestLimitsAreChecked(t *testing.T) {
 		{Metric: "input_text", Period: PeriodDay, Max: "0"},
 		{Metric: "input_text", Period: PeriodDay, Max: "-1"},
 		{Metric: "input_text", Period: PeriodDay, Max: "1", WarnAt: []int{100}},
+		{Metric: "input_text", Period: PeriodDay, Max: "1", Burst: "-1"},
+		{Metric: "input_text", Period: PeriodDay, Max: "1", Burst: "x"},
 	} {
 		if err := checkLimits([]Limit{bad}); err == nil {
 			t.Fatalf("limit %+v accepted", bad)
@@ -253,7 +256,8 @@ func TestLimitsAreChecked(t *testing.T) {
 	if err := checkLimits(twice); err == nil {
 		t.Fatal("two day limits of one metric accepted")
 	}
-	if err := checkLimits([]Limit{{Metric: "input_text", Period: PeriodCall, Max: "0.5", WarnAt: []int{50}}}); err != nil {
+	if err := checkLimits([]Limit{{Metric: "input_text", Period: PeriodCall, Max: "0.5", Burst: "0",
+		WarnAt: []int{50}}}); err != nil {
 		t.Fatal(err)
 	}
 }

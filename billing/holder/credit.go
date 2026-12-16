@@ -58,6 +58,9 @@ type Call struct {
 	EndedAt       time.Time `json:"ended_at,omitzero"`
 	// GrantedUntil is the end of the call time its grants hold; the part still ahead is held from the account.
 	GrantedUntil time.Time `json:"granted_until,omitzero"`
+	// Counted is set once the call's duration line counted against its account's limits: its time no longer counts
+	// towards them as running time.
+	Counted bool `json:"counted,omitempty"`
 	// Grants are the replies already given, by request sequence, so a repeated request gets the same grant.
 	Grants map[int]contract.GrantReply `json:"grants,omitempty"`
 }
@@ -131,9 +134,14 @@ type account struct {
 	calls map[string]*Call
 	// stopping holds the running calls the account's state would stop while a grant still covers them, with the
 	// reason: each is stopped once its grant runs out (Tick), unless the state recovers first.
-	stopping  map[string]string
-	loaded    bool
-	published bool
+	stopping map[string]string
+	// limitOut is set while the account's call_seconds limits of a day, week or cycle are spent (Max plus Burst):
+	// its state is exhausted for them, not for its credit.
+	limitOut bool
+	// limitStopped holds the running calls stopped for their call_seconds limit per call, so each is stopped once.
+	limitStopped map[string]bool
+	loaded       bool
+	published    bool
 }
 
 // Credit derives each account's credit state from its balance, its limit and its running calls.
@@ -174,7 +182,8 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a, ok := c.accounts[ref]; ok && a.loaded {
 		return a, nil
 	}
-	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]string{}}
+	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]string{},
+		limitStopped: map[string]bool{}}
 	settings, err := c.Store.Settings(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -373,7 +382,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 		errs = append(errs, c.refresh(ctx, ref, now))
 	}
 	for _, a := range c.accounts {
-		errs = append(errs, c.stopOverrun(ctx, a, now))
+		errs = append(errs, c.stopOverrun(ctx, a, now), c.stopLimited(ctx, a, now))
 	}
 	return errors.Join(errs...)
 }
@@ -437,6 +446,14 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 	left := within(accountUses, held)
 	acct.avail = min(credit, left)
 	acct.lowAvail = min(credit-a.soon, left)
+	seconds, limited, err := c.callSecondsLeft(ctx, ref, a, now)
+	if err != nil {
+		return scope{}, nil, 0, err
+	}
+	a.limitOut = limited && seconds <= 0
+	if a.limitOut { // the plan's call time is spent: exhausted whatever the credit
+		acct.avail, acct.lowAvail = min(acct.avail, 0), min(acct.lowAvail, 0)
+	}
 	out := make(map[string]scope, len(camp))
 	for id, s := range camp {
 		uses, err := c.budgets(ctx, ref, a, contract.ScopeResource, id, now)
@@ -673,8 +690,11 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 		switch {
 		case after == StateExhausted:
 			reason := "credit_exhausted"
-			if state != StateExhausted || (a.own == StateExhausted && a.credit > 0 &&
-				a.settings.Status == contract.AccountActive) { // a resource's budget, or the account's, is spent
+			switch {
+			case a.limitOut && a.settings.Status == contract.AccountActive: // the plan's call time is spent
+				reason = contract.RefusedLimit
+			case state != StateExhausted || (a.own == StateExhausted && a.credit > 0 &&
+				a.settings.Status == contract.AccountActive): // a resource's budget, or the account's, is spent
 				reason = "budget_exhausted"
 			}
 			if call.GrantedUntil.After(now) && a.settings.Status == contract.AccountActive {

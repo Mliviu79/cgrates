@@ -68,16 +68,22 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		seconds = min(seconds, int(math.Floor(parentOrg.avail/call.WholesaleRate)))
 		creditSeconds = min(creditSeconds, int(math.Floor(parentCredit/call.WholesaleRate)))
 	}
+	limitSeconds, err := c.limitSeconds(ctx, ref, a, call, now)
+	if err != nil {
+		return contract.GrantReply{}, err
+	}
 	next := *call
 	switch {
 	case a.settings.Status != contract.AccountActive:
 		reply.Refused = contract.RefusedSuspended
 	case parentOwn == StateExhausted || creditSeconds <= 0:
 		reply.Refused = contract.RefusedInsufficientCredit
+	case limitSeconds <= 0:
+		reply.Refused = contract.RefusedLimit
 	case seconds <= 0:
 		reply.Refused = contract.RefusedBudget
 	default:
-		granted := min(seconds, req.WantSeconds)
+		granted := min(seconds, req.WantSeconds, limitSeconds)
 		from := now
 		if call.GrantedUntil.After(now) {
 			from = call.GrantedUntil
@@ -136,4 +142,32 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 		return c.refresh(ctx, ref, now)
 	}
 	return nil
+}
+
+// limitSeconds is the call time the account's call_seconds limits (per call, and of a day, week or cycle) still allow
+// the call past what its grants hold already, their Burst included; math.MaxInt with no such limit.
+func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *account, call *Call,
+	now time.Time) (int, error) {
+	left := math.Inf(1)
+	period, ok, err := c.callSecondsLeft(ctx, ref, a, now)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		left = period
+	}
+	perCall, ok, err := callLimitLeft(a, call, now)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		left = min(left, perCall)
+	}
+	if math.IsInf(left, 1) {
+		return math.MaxInt, nil
+	}
+	if call.GrantedUntil.After(now) {
+		left -= call.GrantedUntil.Sub(now).Seconds()
+	}
+	return int(math.Floor(left)), nil
 }

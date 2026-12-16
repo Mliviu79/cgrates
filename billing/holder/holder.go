@@ -277,7 +277,7 @@ var (
 
 // state is what applying a message reads and keeps beside the engine.
 func (h *Holder) state() state {
-	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
+	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets, Limits: h.Credit,
 		Log: h.Log, Now: time.Now}
 }
 

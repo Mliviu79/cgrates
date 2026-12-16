@@ -1,0 +1,176 @@
+// Command throughputload drives the billing holder throughput benchmark: stream setup, price answers, accounts, calls
+// (call.answered, 22 usage lines, call.ended) and a watch of the applied position.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strconv"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/redis/go-redis/v9"
+)
+
+const tenant = "t-bench"
+const card = "card-bench-1"
+
+type row struct{ Dimension, Unit, UnitPrice string }
+
+var sheets = map[string][]row{
+	"gpt-4o-mini":       {{"call_seconds", "60", "0.02"}, {"text_in", "1000000", "0.3"}, {"text_out", "1000000", "1.2"}},
+	"nova-3":            {{"call_seconds", "60", "0.01"}, {"seconds", "60", "0.0043"}},
+	"eleven_flash_v2_5": {{"call_seconds", "60", "0.01"}, {"characters", "1000", "0.15"}},
+	"platform":          {{"call_seconds", "60", "0.05"}},
+	"outbound":          {{"seconds", "60", "0.01"}},
+}
+
+func main() {
+	mode := os.Args[1]
+	fs := flag.NewFlagSet(mode, flag.ExitOnError)
+	url := fs.String("nats", "nats://127.0.0.1:24222", "")
+	accounts := fs.Int("accounts", 1000, "")
+	calls := fs.Int("calls", 1000, "")
+	start := fs.Int("start", 0, "first call number")
+	turns := fs.Int("turns", 6, "")
+	method := fs.String("method", "minute", "")
+	redisAddr := fs.String("redis", "127.0.0.1:26379", "")
+	fs.Parse(os.Args[2:])
+	nc, err := nats.Connect(*url)
+	must(err)
+	defer nc.Close()
+	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(8192))
+	must(err)
+	ctx := context.Background()
+	switch mode {
+	case "setup":
+		for _, s := range []jetstream.StreamConfig{{Name: "BILLING", Subjects: []string{"billing.in.>"}, Storage: jetstream.FileStorage},
+			{Name: "BILLING_OUT", Subjects: []string{"billing.out.>"}, Storage: jetstream.FileStorage}} {
+			_, err := js.CreateOrUpdateStream(ctx, s)
+			must(err)
+		}
+		_, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "billing_holder", TTL: 15 * time.Second})
+		must(err)
+		_, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "entitle"})
+		must(err)
+		fmt.Println("setup done")
+	case "prices":
+		_, err := nc.Subscribe("billing.prices.sheet", func(m *nats.Msg) {
+			var req map[string]any
+			json.Unmarshal(m.Data, &req)
+			rows := []map[string]string{}
+			for _, r := range sheets[fmt.Sprint(req["model"])] {
+				rows = append(rows, map[string]string{"dimension": r.Dimension, "unit": r.Unit, "unit_price": r.UnitPrice})
+			}
+			req["prices"], req["costs"] = rows, []any{}
+			b, _ := json.Marshal(req)
+			m.Respond(b)
+		})
+		must(err)
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt)
+		<-sig
+	case "accounts":
+		for i := range *accounts {
+			acc := fmt.Sprintf("acc-%05d", i)
+			send(js, "billing.in.account", map[string]any{"v": 1, "tenant": tenant, "account": acc, "status": "active",
+				"budgets": []any{}, "billing_method": *method, "card_version": card})
+			send(js, "billing.in.credit", map[string]any{"v": 1, "credit_id": "tu-" + acc, "tenant": tenant, "account": acc,
+				"amount": "100000", "source": "topup"})
+		}
+		wait(js)
+	case "calls":
+		// per call: answered, 22 usage lines, ended. Calls interleaved like concurrent calls.
+		t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+		type call struct{ id, acc string }
+		var cs []call
+		for n := *start; n < *start+*calls; n++ {
+			cs = append(cs, call{fmt.Sprintf("call-%07d", n), fmt.Sprintf("acc-%05d", n%*accounts)})
+		}
+		msgs := 0
+		for _, c := range cs {
+			send(js, "billing.in.call.answered", map[string]any{"v": 1, "call_id": c.id, "tenant": tenant, "account": c.acc,
+				"card_version": card, "rate": "0.0015", "models": []string{"platform", "gpt-4o-mini", "nova-3", "eleven_flash_v2_5"},
+				"answered_at": t0})
+			msgs++
+		}
+		line := func(c call, id, role, prov, model, dim, count string) {
+			send(js, "billing.in.usage", map[string]any{"v": 1, "line_id": c.id + "/" + id, "call_id": c.id, "tenant": tenant,
+				"account": c.acc, "occurred_at": t0.Add(30 * time.Second), "role": role, "provider": prov, "model": model,
+				"dimension": dim, "count": count, "key_owner": "seller"})
+			msgs++
+		}
+		for t := range *turns {
+			for _, c := range cs {
+				ts := strconv.Itoa(t)
+				line(c, "llm/text_in/"+ts, "llm", "openai", "gpt-4o-mini", "text_in", "1250")
+				line(c, "llm/text_out/"+ts, "llm", "openai", "gpt-4o-mini", "text_out", "180")
+				line(c, "tts/characters/"+ts, "tts", "elevenlabs", "eleven_flash_v2_5", "characters", "312")
+			}
+		}
+		for _, c := range cs {
+			line(c, "stt/seconds", "stt", "deepgram", "nova-3", "seconds", "67.4")
+			line(c, "telephony/seconds", "base", "sip", "outbound", "seconds", "67.4")
+			line(c, "call_seconds", "base", "platform", "platform", "call_seconds", "67.42")
+			line(c, "recording_seconds", "base", "platform", "platform", "recording_seconds", "67.42")
+			send(js, "billing.in.call.ended", map[string]any{"v": 1, "call_id": c.id, "ended_at": t0.Add(70 * time.Second), "answered": true})
+			msgs++
+		}
+		wait(js)
+		s, _ := js.Stream(ctx, "BILLING")
+		info, _ := s.Info(ctx)
+		fmt.Printf("published %d msgs (%d calls), last seq %d\n", msgs, len(cs), info.State.LastSeq)
+	case "rtt":
+		// round-trip time of PING to Redis, 2,000 in a row
+		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
+		must(rdb.Ping(ctx).Err())
+		t := time.Now()
+		for range 2000 {
+			must(rdb.Ping(ctx).Err())
+		}
+		fmt.Printf("redis PING round trip %.3f ms\n", time.Since(t).Seconds()*1000/2000)
+	case "watch":
+		// print applied position rate every 5s until position >= target
+		target, _ := strconv.ParseUint(fs.Arg(0), 10, 64)
+		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
+		get := func() uint64 { v, _ := rdb.Get(ctx, "billing_holder:position").Uint64(); return v }
+		first, t := get(), time.Now()
+		prev, pt := first, t
+		for {
+			time.Sleep(5 * time.Second)
+			p, now := get(), time.Now()
+			fmt.Printf("%s pos %d  %.1f msg/s (5s)\n", now.Format("15:04:05"), p, float64(p-prev)/now.Sub(pt).Seconds())
+			prev, pt = p, now
+			if p >= target {
+				fmt.Printf("DONE %d msgs in %s = %.1f msg/s\n", p-first, now.Sub(t).Round(time.Millisecond), float64(p-first)/now.Sub(t).Seconds())
+				return
+			}
+		}
+	}
+}
+
+func send(js jetstream.JetStream, subj string, v any) {
+	b, err := json.Marshal(v)
+	must(err)
+	_, err = js.PublishAsync(subj, b)
+	must(err)
+}
+
+func wait(js jetstream.JetStream) {
+	select {
+	case <-js.PublishAsyncComplete():
+	case <-time.After(5 * time.Minute):
+		panic("acks timed out")
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}

@@ -7,6 +7,7 @@
 package engine
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -365,5 +366,39 @@ func testMoneyTopUpFillsTheNegativeFirst(t *testing.T, backend string) {
 	}
 	if got := moneyBalance(t, dmMoney); got != 6 {
 		t.Errorf("total %v, want 6", got)
+	}
+}
+
+// A money record is kept as long as the DataDB says, then dropped: its request can no longer come again.
+func TestRedisMoneyRecordsExpire(t *testing.T) {
+	rs, err := NewRedisStorage("127.0.0.1:6379", 12, "", "", utils.MsgPack, 10, 20, "", false,
+		5*time.Second, 0, 5*time.Second, 0, 0, false, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	if err = rs.Flush(""); err != nil {
+		t.Fatal(err)
+	}
+	ttl := func(key string) int64 {
+		t.Helper()
+		ms, err := rs.client.Do(context.Background(), rs.client.B().Pttl().Key(redisMoneyRecordPrefix+key).Build()).AsInt64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ms
+	}
+	if err = rs.SetAccountsWithRecordDrv(nil, &MoneyRecord{Key: "kept", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ttl("kept"); got != -1 {
+		t.Errorf("record without a lifetime has PTTL %d, want -1 (kept)", got)
+	}
+	rs.moneyRecordTTL = time.Hour
+	if err = rs.SetAccountsWithRecordDrv(nil, &MoneyRecord{Key: "expiring", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ttl("expiring"); got <= 0 || got > time.Hour.Milliseconds() {
+		t.Errorf("record PTTL %d, want up to an hour", got)
 	}
 }

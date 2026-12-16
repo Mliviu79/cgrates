@@ -316,6 +316,7 @@ func TestDfDataDbJsonCfg(t *testing.T) {
 			RedisClientCertificate:    utils.StringPointer(utils.EmptyString),
 			RedisClientKey:            utils.StringPointer(utils.EmptyString),
 			RedisCACertificate:        utils.StringPointer(utils.EmptyString),
+			RedisMoneyRecordTTL:       utils.StringPointer("0"),
 		},
 		Items: &map[string]*ItemOptJson{
 			utils.MetaAccounts: {

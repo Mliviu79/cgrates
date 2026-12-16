@@ -2415,6 +2415,7 @@ const (
 	InternalDBFileSizeLimitCfg   = "internalDBFileSizeLimit"
 	RedisBatchSizeCfg            = "redisBatchSize"
 	RedisMaxConnsCfg             = "redisMaxConns"
+	RedisMoneyRecordTTLCfg       = "redisMoneyRecordTTL"
 	RedisConnectAttemptsCfg      = "redisConnectAttempts"
 	RedisSentinelNameCfg         = "redisSentinel"
 	RedisClusterCfg              = "redisCluster"

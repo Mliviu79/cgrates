@@ -34,8 +34,10 @@ type DataDBOpts struct {
 	RedisClientCertificate    string
 	RedisClientKey            string
 	RedisCACertificate        string
-	MongoQueryTimeout         time.Duration
-	MongoConnScheme           string
+	// RedisMoneyRecordTTL is how long a money record is kept after its write: 0 keeps it for good.
+	RedisMoneyRecordTTL time.Duration
+	MongoQueryTimeout   time.Duration
+	MongoConnScheme     string
 }
 
 // DataDbCfg Database config
@@ -119,6 +121,11 @@ func (dbOpts *DataDBOpts) loadFromJSONCfg(jsnCfg *DBOptsJson) (err error) {
 	}
 	if jsnCfg.RedisPoolPipelineWindow != nil {
 		if dbOpts.RedisPoolPipelineWindow, err = utils.ParseDurationWithNanosecs(*jsnCfg.RedisPoolPipelineWindow); err != nil {
+			return
+		}
+	}
+	if jsnCfg.RedisMoneyRecordTTL != nil {
+		if dbOpts.RedisMoneyRecordTTL, err = utils.ParseDurationWithNanosecs(*jsnCfg.RedisMoneyRecordTTL); err != nil {
 			return
 		}
 	}
@@ -257,6 +264,7 @@ func (dbOpts *DataDBOpts) Clone() *DataDBOpts {
 		RedisClientCertificate:    dbOpts.RedisClientCertificate,
 		RedisClientKey:            dbOpts.RedisClientKey,
 		RedisCACertificate:        dbOpts.RedisCACertificate,
+		RedisMoneyRecordTTL:       dbOpts.RedisMoneyRecordTTL,
 		MongoQueryTimeout:         dbOpts.MongoQueryTimeout,
 		MongoConnScheme:           dbOpts.MongoConnScheme,
 	}
@@ -316,6 +324,7 @@ func (dbcfg *DataDbCfg) AsMapInterface() (mp map[string]any) {
 		utils.RedisClientCertificate:       dbcfg.Opts.RedisClientCertificate,
 		utils.RedisClientKey:               dbcfg.Opts.RedisClientKey,
 		utils.RedisCACertificate:           dbcfg.Opts.RedisCACertificate,
+		utils.RedisMoneyRecordTTLCfg:       dbcfg.Opts.RedisMoneyRecordTTL.String(),
 		utils.MongoQueryTimeoutCfg:         dbcfg.Opts.MongoQueryTimeout.String(),
 		utils.MongoConnSchemeCfg:           dbcfg.Opts.MongoConnScheme,
 	}

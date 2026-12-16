@@ -22,7 +22,8 @@ const (
 
 // redisMoneyWrite stores the accounts and the record in one script, which Redis runs atomically.
 // KEYS: record, then account and version key per account. ARGV: record (empty for none), then
-// the version read and the new account per account. Durable only with appendfsync always.
+// the version read and the new account per account, then the record's lifetime in milliseconds (0 for good).
+// Durable only with appendfsync always.
 var redisMoneyWrite = rueidis.NewLuaScript(`
 if ARGV[1] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then return 'EXISTS' end
 local n = (#KEYS - 1) / 2
@@ -34,7 +35,10 @@ for i = 1, n do
   redis.call('SET', KEYS[2 * i], ARGV[2 * i + 1])
   redis.call('SET', KEYS[2 * i + 1], tostring(tonumber(ARGV[2 * i]) + 1))
 end
-if ARGV[1] ~= '' then redis.call('SET', KEYS[1], ARGV[1]) end
+if ARGV[1] ~= '' then
+  local ttl = tonumber(ARGV[#ARGV])
+  if ttl > 0 then redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl) else redis.call('SET', KEYS[1], ARGV[1]) end
+end
 return 'OK'
 `)
 
@@ -62,6 +66,7 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
 		args = append(args, strconv.FormatInt(acc.Version, 10), string(b))
 	}
+	args = append(args, strconv.FormatInt(rs.moneyRecordTTL.Milliseconds(), 10))
 	res, err := redisMoneyWrite.Exec(context.Background(), rs.client, keys, args).ToString()
 	if err != nil {
 		return err

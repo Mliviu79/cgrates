@@ -27,6 +27,8 @@ import (
 type RedisStorage struct {
 	client rueidis.Client
 	ms     Marshaler
+	// moneyRecordTTL is how long a money record is kept: 0 keeps it for good (see MoneyRecord).
+	moneyRecordTTL time.Duration
 }
 
 // Redis commands

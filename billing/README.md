@@ -218,6 +218,13 @@ period, and a charge is counted once even when applied again (`-prefix` + `spent
 percentage publishes a `budget_warning` notice (scope, resource, period, percent, budget, spent). At 0 left the scope
 is exhausted, its calls stop and grants for it are refused with `budget_exhausted`.
 
+An account's plan `limits` (`{metric, period, max, warn_at}`) bound how much of a metric it uses: in one usage line
+(`request`), one call (`call`), or a day, week or billing cycle (the budget periods, by the line's `occurred_at`).
+The holder counts each usage line once against the limits of its dimension (`-prefix` + `spent:limit:...`), and
+publishes `limit_warning` on crossing a `warn_at` percentage and `limit_reached` on reaching `max` (a request's limit:
+on a line over it), with the metric (`dimension`), period, percent, limit, used, and the call or line. It stops
+nothing: whoever runs the metered action decides what a reached limit means.
+
 ## Charge feed
 
 Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,

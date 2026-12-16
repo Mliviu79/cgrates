@@ -69,6 +69,7 @@ type Settings struct {
 	BillingMethod string            `json:"billing_method,omitempty"`
 	Concurrency   *int              `json:"concurrency,omitempty"`
 	Budgets       []contract.Budget `json:"budgets,omitempty"`
+	Limits        []contract.Limit  `json:"limits,omitempty"`
 	TimeZone      string            `json:"time_zone,omitempty"`
 	Anchor        *time.Time        `json:"anchor,omitempty"`
 	Cycle         *contract.Cycle   `json:"cycle,omitempty"`
@@ -217,7 +218,7 @@ func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64,
 func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	s := Settings{Status: m.Status, CardVersion: m.CardVersion, BillingMethod: m.BillingMethod, Concurrency: m.Concurrency,
-		Budgets: m.Budgets, TimeZone: m.TimeZone, Anchor: m.Anchor, Cycle: m.Cycle,
+		Budgets: m.Budgets, Limits: m.Limits, TimeZone: m.TimeZone, Anchor: m.Anchor, Cycle: m.Cycle,
 		Options: m.Options}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err

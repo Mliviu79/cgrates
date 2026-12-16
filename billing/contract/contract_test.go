@@ -109,6 +109,7 @@ func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 		"out/entitlement_options.json": new(Entitlement), "out/entitlement_reseller_customer.json": new(Entitlement),
 		"out/notice_credit_state.json": new(Notice), "out/notice_budget_warning.json": new(Notice),
 		"out/notice_usage_unpriced.json": new(Notice), "out/notice_usage_waiting.json": new(Notice),
+		"out/notice_limit_warning.json": new(Notice), "out/notice_limit_reached.json": new(Notice),
 		"out/fill.json": new(Fill)} {
 		data, err := os.ReadFile(filepath.Join("testdata", path))
 		if err != nil {
@@ -232,5 +233,27 @@ func TestAUsageLineOfNoCall(t *testing.T) {
 	duration := strings.Replace(string(data), `"dimension":"input_text"`, `"dimension":"call_seconds"`, 1)
 	if _, err := Decode(SubjectUsage, []byte(duration)); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Decode = %v, want a call's duration with no call refused", err)
+	}
+}
+
+func TestLimitsAreChecked(t *testing.T) {
+	for _, bad := range []Limit{
+		{Metric: "Input", Period: PeriodDay, Max: "1"},
+		{Metric: "input_text", Period: PeriodOverall, Max: "1"},
+		{Metric: "input_text", Period: PeriodDay, Max: "0"},
+		{Metric: "input_text", Period: PeriodDay, Max: "-1"},
+		{Metric: "input_text", Period: PeriodDay, Max: "1", WarnAt: []int{100}},
+	} {
+		if err := checkLimits([]Limit{bad}); err == nil {
+			t.Fatalf("limit %+v accepted", bad)
+		}
+	}
+	twice := []Limit{{Metric: "input_text", Period: PeriodDay, Max: "1"}, {Metric: "input_text", Period: PeriodDay,
+		Max: "2"}}
+	if err := checkLimits(twice); err == nil {
+		t.Fatal("two day limits of one metric accepted")
+	}
+	if err := checkLimits([]Limit{{Metric: "input_text", Period: PeriodCall, Max: "0.5", WarnAt: []int{50}}}); err != nil {
+		t.Fatal(err)
 	}
 }

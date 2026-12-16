@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"acc-1","kind":"limit_warning","dimension":"tool_calls","period":"cycle","percent":90,"limit":"1000","used":"901","at":"2026-12-16T14:00:00Z"}

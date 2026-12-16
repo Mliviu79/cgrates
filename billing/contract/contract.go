@@ -221,6 +221,10 @@ type Account struct {
 	Anchor   *time.Time `json:"anchor,omitempty"`
 	// Cycle is the subscription's billing cycle; absent, a cycle is a month from the Anchor's anniversaries.
 	Cycle *Cycle `json:"cycle,omitempty"`
+	// Limits are how much of a metric the account's plan allows; the holder counts the account's usage against them
+	// and tells the account's owner (NoticeLimitWarning, NoticeLimitReached). It never stops anything: whoever runs
+	// the metered action decides what reaching a limit means.
+	Limits []Limit `json:"limits,omitempty"`
 	// Options are what the account's plan includes (recording, burst lines, events, add-ons, ...), as billing's
 	// operator defines them. The holder does not read them: it hands them to the runtime with the entitlement.
 	Options json.RawMessage `json:"options,omitempty"`
@@ -324,6 +328,50 @@ type Budget struct {
 	Amount Decimal `json:"amount"`
 	Period string  `json:"period"`
 	WarnAt []int   `json:"warn_at"`
+}
+
+// Limit is how much of a metric (a usage line's dimension) an account may use: in one usage line (PeriodRequest), in
+// one call (PeriodCall), or in a budget period holding the line's time (PeriodDay, PeriodWeek, PeriodCycle). WarnAt
+// are the percentages of Max whose crossing the owner is told of.
+type Limit struct {
+	Metric string  `json:"metric"`
+	Period string  `json:"period"`
+	Max    Decimal `json:"max"`
+	WarnAt []int   `json:"warn_at,omitempty"`
+}
+
+// Limit periods beside the budget periods day, week and cycle.
+const (
+	PeriodRequest = "request"
+	PeriodCall    = "call"
+)
+
+func checkLimits(limits []Limit) error {
+	seen := map[[2]string]bool{}
+	for i, l := range limits {
+		if !kindPattern.MatchString(l.Metric) {
+			return fmt.Errorf("limits[%d].metric %q is not a metric key", i, l.Metric)
+		}
+		switch l.Period {
+		case PeriodRequest, PeriodCall, PeriodDay, PeriodWeek, PeriodCycle:
+		default:
+			return fmt.Errorf("limits[%d].period %q is not request, call, day, week or cycle", i, l.Period)
+		}
+		if !l.Max.valid() || l.Max[0] == '-' || strings.Trim(string(l.Max), "0.") == "" {
+			return fmt.Errorf("limits[%d].max %q is not a decimal above zero", i, l.Max)
+		}
+		for _, w := range l.WarnAt {
+			if w < 1 || w > 99 {
+				return fmt.Errorf("limits[%d].warn_at %d is not 1 to 99", i, w)
+			}
+		}
+		k := [2]string{l.Metric, l.Period}
+		if seen[k] {
+			return fmt.Errorf("limits[%d]: a second %s limit of %s", i, l.Period, l.Metric)
+		}
+		seen[k] = true
+	}
+	return nil
 }
 
 // Budget scopes and periods.
@@ -712,6 +760,9 @@ func (m *Account) check() error {
 	if err := checkBudgets(m.Budgets); err != nil {
 		return err
 	}
+	if err := checkLimits(m.Limits); err != nil {
+		return err
+	}
 	if m.TimeZone != "" {
 		if _, err := time.LoadLocation(m.TimeZone); err != nil {
 			return fmt.Errorf("time_zone: %w", err)
@@ -964,6 +1015,8 @@ type ResourceState struct {
 const (
 	NoticeCreditState   = "credit_state"   // the account's, or one resource's, credit state changed
 	NoticeBudgetWarning = "budget_warning" // a budget's spend crossed one of its warning percentages
+	NoticeLimitWarning  = "limit_warning"  // the usage of a metric crossed one of its limit's warning percentages
+	NoticeLimitReached  = "limit_reached"  // the usage of a metric reached its limit (a request: went over it)
 	NoticeUsageUnpriced = "usage_unpriced" // a usage line moved no money: its card has no price for it, or it was refused
 	// NoticeUsageWaiting: a call's usage lines have waited an hour for the call's answer or end, which price them.
 	NoticeUsageWaiting = "usage_waiting"
@@ -985,6 +1038,10 @@ type Notice struct {
 	Percent int     `json:"percent,omitempty"`
 	Budget  Decimal `json:"budget,omitempty"`
 	Spent   string  `json:"spent,omitempty"`
+	// Dimension (the metric), Period, Percent, Limit and Used describe a limit's warning or its being reached;
+	// CallID names the call of a call's limit, Line the line of a request's.
+	Limit Decimal `json:"limit,omitempty"`
+	Used  string  `json:"used,omitempty"`
 	// Line, Provider, Model, Dimension and Reason describe a usage line no card priced; CallID, Line (the first) and
 	// Lines (how many) describe a call's waiting lines.
 	CallID    string    `json:"call_id,omitempty"`

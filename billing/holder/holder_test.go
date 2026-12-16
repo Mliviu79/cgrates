@@ -74,7 +74,7 @@ func readFixture(t *testing.T, name string) []byte {
 func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
 	eng := &flakyEngine{fakeEngine: fakeEngine{cost: 0.1}, failures: 2}
 	pos := &fakePositions{applied: 6}
-	if err := newTestHolder(eng, pos).handle(t.Context(), 6, 7, time.Now(), contract.SubjectUsage,
+	if err := newTestHolder(eng, pos).handle(t.Context(), 6, 7, contract.SubjectUsage,
 		readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
 func TestHandleRefusesAnInvalidMessageAndMovesOn(t *testing.T) {
 	eng := &fakeEngine{}
 	pos := &fakePositions{}
-	if err := newTestHolder(eng, pos).handle(t.Context(), 0, 3, time.Now(), contract.SubjectUsage,
+	if err := newTestHolder(eng, pos).handle(t.Context(), 0, 3, contract.SubjectUsage,
 		readFixture(t, "refused/usage_unknown_key_owner.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestHandleWaitsOnANewerContractVersion(t *testing.T) {
 	pos := &fakePositions{applied: 2}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	err := newTestHolder(eng, pos).handle(ctx, 2, 3, time.Now(), contract.SubjectCredit,
+	err := newTestHolder(eng, pos).handle(ctx, 2, 3, contract.SubjectCredit,
 		readFixture(t, "refused/credit_unknown_version.json"))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("handle error = %v, want the deadline", err)
@@ -124,7 +124,7 @@ func TestHandleRefusesWhatTheStateRefuses(t *testing.T) {
 	h.Parents.(fakeParents)[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
 		contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
 	h.Cards = answeredCards(h.Parents) // the call was answered while linked
-	if err := h.handle(t.Context(), 0, 4, time.Now(), contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
+	if err := h.handle(t.Context(), 0, 4, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
 	if len(pos.refused) != 1 || pos.applied != 4 {
@@ -135,7 +135,7 @@ func TestHandleRefusesWhatTheStateRefuses(t *testing.T) {
 func TestHandleStopsWhenThePositionMovedBack(t *testing.T) {
 	eng := &fakeEngine{cost: 0.1}
 	pos := &fakePositions{applied: 3} // Redis lost the writes of 4 and 5
-	err := newTestHolder(eng, pos).handle(t.Context(), 5, 6, time.Now(), contract.SubjectUsage, readFixture(t, "usage.json"))
+	err := newTestHolder(eng, pos).handle(t.Context(), 5, 6, contract.SubjectUsage, readFixture(t, "usage.json"))
 	if !errors.Is(err, ErrPositionMoved) {
 		t.Fatalf("handle error = %v, want ErrPositionMoved", err)
 	}
@@ -149,7 +149,7 @@ func TestHandlePublishesWhatACreditFilled(t *testing.T) {
 	eng := &fakeEngine{filled: 0.5}
 	pos := &fakePositions{}
 	h := newTestHolder(eng, pos)
-	if err := h.handle(t.Context(), 0, 1, time.Now(), contract.SubjectCredit, readFixture(t, "credit_plan.json")); err != nil {
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectCredit, readFixture(t, "credit_plan.json")); err != nil {
 		t.Fatal(err)
 	}
 	fills := h.Credit.Out.(*fakePublisher).fills

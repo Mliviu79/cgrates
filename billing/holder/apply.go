@@ -75,8 +75,7 @@ type state struct {
 	Limits Limits
 	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.
 	Log *slog.Logger
-	// Now is when a line is applied: when its message reached the stream, the same on a retry or a replay. A tiered
-	// row counts it in the billing cycle holding it.
+	// Now is when a line is applied: a tiered row counts it in the billing cycle holding it.
 	Now func() time.Time
 	// Unpriced collects a notice for each usage line no card priced, published once the message is applied; nil
 	// keeps none.
@@ -601,10 +600,9 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 // rate debits a line's amount at a sheet in the engine, place by place (amountParts), when billed; otherwise it is
 // only rated. A line that adds nothing asks nothing of the engine. Each place is an event of its own (key#place), so
 // a replay is answered from the account's money records place by place.
-// The engine judges which credits are spendable at the event's time, so the event is at applied, when the line's
-// message reached the stream, never when the usage happened: a late line spends what was spendable when it came (the
-// credits current then, the top-ups, below zero past them), never a credit whose period had closed. The time is part
-// of what the engine's money records know a repeat by, so it is the same on every retry and replay. Its price is the call's sheet, chosen
+// The engine judges which credits are spendable at the event's time, so the event is at applied, when the line is
+// applied, never when the usage happened: a late line spends what is spendable now (the current credits, the
+// top-ups, below zero past them), never a credit whose period has closed. Its price is the call's sheet, chosen
 // when the call was answered (ratingActivation).
 func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
 	key string, applied time.Time, bill bool) (contract.Charge, error) {

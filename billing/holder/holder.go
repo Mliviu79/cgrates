@@ -156,7 +156,7 @@ func (h *Holder) consume(ctx context.Context) error {
 		msgCtx, span := telemetry.Received(ctx, "apply "+msg.Subject(), msg.Headers(),
 			attribute.Int64("messaging.nats.stream.sequence", int64(seq)))
 		start := time.Now()
-		err = h.handle(msgCtx, applied, seq, meta.Timestamp, msg.Subject(), msg.Data())
+		err = h.handle(msgCtx, applied, seq, msg.Subject(), msg.Data())
 		telemetry.Fail(span, err)
 		span.End()
 		applyTime.Record(ctx, time.Since(start).Seconds())
@@ -168,10 +168,8 @@ func (h *Holder) consume(ctx context.Context) error {
 }
 
 // handle applies one message, retrying until it is applied or refused, and records seq as applied if the stored
-// position is still prev. Only ctx ending or the stored position moving (ErrPositionMoved) stops it. The message is
-// applied at at, when the stream took it: a retry or a replay is at the same time, so the engine's money records
-// answer it and nothing is charged twice.
-func (h *Holder) handle(ctx context.Context, prev, seq uint64, at time.Time, subject string, data []byte) error {
+// position is still prev. Only ctx ending or the stored position moving (ErrPositionMoved) stops it.
+func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
 	log := h.Log.With("seq", seq, "subject", subject)
 	refuse := func(reason error) error {
 		log.ErrorContext(ctx, "message refused", "error", reason)
@@ -203,7 +201,6 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, at time.Time, sub
 			return h.credit(ctx, msg)
 		}
 		st := h.state()
-		st.Now = func() time.Time { return at }
 		var unpriced []contract.Notice
 		var released []contract.Usage
 		var waits bool

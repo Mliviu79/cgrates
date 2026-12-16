@@ -53,6 +53,13 @@ func (f *fakeCards) Accrue(_ context.Context, key, chargeKey, _ string, total Ac
 	return nil
 }
 
+func (f *fakeCards) RefuseCharge(_ context.Context, chargeKey, _ string, a Accrual) error {
+	if _, ok := f.accruals[chargeKey]; !ok {
+		f.accruals[chargeKey] = a
+	}
+	return nil
+}
+
 func (f *fakeCards) Stamp(_ context.Context, callID string, s Stamp) (Stamp, error) {
 	if old, ok := f.stamps[callID]; ok {
 		return old, nil

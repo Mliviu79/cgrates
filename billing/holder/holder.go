@@ -238,7 +238,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		charges, applyErr := apply(ctx, h.Engine, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
-			if len(made) == 0 {
+			if !st.tookMoney(0) { // rated only: nothing moved, a plain refusal
 				return nil
 			}
 			// money already taken is published like any charge and the refusal told; the message is then kept

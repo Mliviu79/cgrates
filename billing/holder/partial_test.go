@@ -175,8 +175,8 @@ func (e *placeRefusingEngine) Call(ctx context.Context, method string, args, rep
 }
 
 // A charge is debited place by place; one refused after an earlier place was taken leaves that place's money taken:
-// the charge of what was taken is kept (published as partially applied), its tier is not counted, and a replay comes
-// to the same.
+// the charge of what was taken is kept (published as partially applied), its tier is not counted, and the outcome is
+// kept: a replay reports the same without asking the engine.
 func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 	s := tieredState(t, contract.AccumulateCycle)
 	eng := &placeRefusingEngine{place: "3"} // 4.5 is 4 whole units (place 0), then 500 thousandths (place 3)
@@ -192,6 +192,12 @@ func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 			t.Fatalf("run %d: taken %+v: want the line's charge of its first place", run, taken)
 		}
 		places := eng.charges()
+		if run == 1 { // the outcome was kept: the replay asks the engine nothing and reports the same
+			if len(places) != 0 {
+				t.Fatalf("replay asked the engine %d times, want none", len(places))
+			}
+			continue
+		}
 		if len(places) != 2 {
 			t.Fatalf("run %d: %d engine requests, want place 0 then place 3", run, len(places))
 		}
@@ -313,5 +319,54 @@ func TestAParentWithNoPriceKeepsTheChildsCharge(t *testing.T) {
 	}
 	if unpricedN != 1 {
 		t.Fatalf("notices %+v: want one usage_unpriced", out.notices)
+	}
+}
+
+// A line partially applied keeps its outcome for good: sent again at a later position, after the refused parent's
+// account came to exist, the parent is refused again and never charged; the child's charge is answered as before.
+func TestARefusedParentIsNeverChargedByTheSameLineLater(t *testing.T) {
+	eng := &parentlessEngine{fakeEngine: fakeEngine{cost: 0.1}, tenant: "platform", account: "acc-acme"}
+	pos := &fakePositions{}
+	h, data := linkedHolder(t, eng, pos)
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
+		t.Fatal(err)
+	}
+	eng.account = "" // the parent's account now exists
+	if err := h.handle(t.Context(), 1, 9, contract.SubjectUsage, data); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range h.Credit.Out.(*fakePublisher).charges {
+		if c.Account == "acc-acme" {
+			t.Fatalf("the parent was charged by the line sent again: %+v", c)
+		}
+	}
+	parentAsks := 0
+	for _, c := range eng.charges() {
+		if c.args.(*engine.ArgV1ProcessEvent).Tenant == "platform" {
+			parentAsks++
+		}
+	}
+	if parentAsks != 1 {
+		t.Fatalf("the parent was asked %d times, want once (the first run, refused)", parentAsks)
+	}
+	if len(pos.refused) != 2 || pos.refused[1].Outcome != OutcomePartiallyApplied {
+		t.Fatalf("refused %+v: want the line partially applied both times", pos.refused)
+	}
+}
+
+// A line that only rated its child (per-minute account: the usage takes no money) before the parent was refused
+// moved no money: a plain refusal, nothing published.
+func TestARefusalAfterOnlyRatingIsAPlainRefusal(t *testing.T) {
+	eng := &parentlessEngine{fakeEngine: fakeEngine{cost: 0.1}, tenant: "platform", account: "acc-acme"}
+	pos := &fakePositions{}
+	h, data := linkedHolder(t, eng, pos)
+	h.Credit.Store.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
+		Settings{Status: contract.AccountActive, BillingMethod: contract.MethodMinute}
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
+		t.Fatal(err)
+	}
+	if len(pos.refused) != 1 || pos.refused[0].Outcome != OutcomeRefused || len(pos.refused[0].Charges) != 0 ||
+		len(h.Credit.Out.(*fakePublisher).charges) != 0 {
+		t.Fatalf("refused %+v, charges %+v: want a plain refusal", pos.refused, h.Credit.Out.(*fakePublisher).charges)
 	}
 }

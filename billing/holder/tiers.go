@@ -42,6 +42,11 @@ type Accrual struct {
 	Amount     string `json:"amount"`
 	Adjustment string `json:"adjustment,omitempty"`
 	Hash       string `json:"hash,omitempty"`
+	// Refused is why the charge was refused after its line took money for another charge (partially applied): the
+	// outcome is for good, so the same line sent again, at any position, is refused again and never charged.
+	Refused string `json:"refused,omitempty"`
+	// Taken is the charge of the places taken before the refusal, if any: the same line sent again reports it again.
+	Taken *contract.Charge `json:"taken,omitempty"`
 }
 
 // chargeHash is the SHA-256 of what a charge is of: the line as sent and the payer it is charged to.
@@ -72,6 +77,8 @@ type Accruals interface {
 	// Accrue sets an accumulation to total and keeps what the charge accrued, once per charge; keep 0 keeps the
 	// accumulation for good.
 	Accrue(ctx context.Context, key, chargeKey, call string, total Accrued, a Accrual, keep time.Duration) error
+	// RefuseCharge keeps, once, that a charge was refused for good (a.Refused); kept like an accrual.
+	RefuseCharge(ctx context.Context, chargeKey, call string, a Accrual) error
 }
 
 // rowOf returns the sheet's price row of a dimension.
@@ -420,6 +427,21 @@ if redis.call('SET', KEYS[2], ARGV[1], 'NX') then
   if ARGV[5] == '1' then redis.call('SADD', KEYS[3], KEYS[1]) end
 end
 return 1`)
+
+// refuseScript keeps ARGV[1] under KEYS[1] unless the charge has a record, and lists it among the call's keys KEYS[2].
+var refuseScript = rueidis.NewLuaScript(`
+if redis.call('SET', KEYS[1], ARGV[1], 'NX') then redis.call('SADD', KEYS[2], KEYS[1]) end
+return 1`)
+
+// RefuseCharge implements Accruals.
+func (r *RedisCards) RefuseCharge(ctx context.Context, chargeKey, call string, a Accrual) error {
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return refuseScript.Exec(ctx, r.Client, []string{r.accrualKey(chargeKey), callKeysKey(r.Prefix, call)},
+		[]string{string(b)}).Error()
+}
 
 // Accrue implements Accruals.
 func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey, call string, total Accrued, a Accrual,

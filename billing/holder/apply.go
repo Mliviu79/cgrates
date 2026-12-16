@@ -112,6 +112,16 @@ func (st state) takenSince(n int) []contract.Charge {
 	return slices.Clone((*st.Taken)[n:])
 }
 
+// tookMoney tells whether a charge made since the first n took money (Billed), not only rated a line.
+func (st state) tookMoney(n int) bool {
+	for _, c := range st.takenSince(n) {
+		if c.Billed {
+			return true
+		}
+	}
+	return false
+}
+
 // takenCount is how many charges were made so far.
 func (st state) takenCount() int {
 	if st.Taken == nil {
@@ -234,7 +244,7 @@ func release(ctx context.Context, eng Engine, st state, callID string) ([]contra
 		if errors.Is(err, errRefused) {
 			// one refused line must not hold up the call's others or the answer that released it. It is told, like a
 			// line no card prices; what it took before the refusal is published with the answer's charges
-			if taken := st.takenSince(before); len(taken) > 0 {
+			if taken := st.takenSince(before); st.tookMoney(before) {
 				out = append(out, taken...)
 				if st.Unpriced != nil {
 					*st.Unpriced = append(*st.Unpriced, partiallyApplied(line, taken, err, pricing{st: st}.now().UTC()))
@@ -301,7 +311,7 @@ type payer struct {
 // either method too.
 // The part of a line past its metric's limits is charged a second time at the card's burst price (limitBurstOf).
 func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
-	pr := pricing{eng: eng, st: st, callID: stampKey(m), at: m.OccurredAt}
+	pr := pricing{eng: eng, st: st, callID: stampKey(m), at: m.OccurredAt, lineStart: st.takenCount()}
 	stamp, err := st.Cards.Stamped(ctx, stampKey(m))
 	if err != nil {
 		return nil, fmt.Errorf("read the stamp of %s: %w", stampKey(m), err)
@@ -610,6 +620,8 @@ type pricing struct {
 	at     time.Time
 	// applied is when the line is applied: what it spends is the credit spendable then, and its charges say so.
 	applied time.Time
+	// lineStart is how many charges the message made before this line (state.Taken).
+	lineStart int
 }
 
 // now is when the line is applied.
@@ -635,6 +647,14 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	earlier, err := chargedBefore(ctx, pr, m, p, key, billed)
 	if err != nil {
+		return contract.Charge{}, err
+	}
+	if earlier.done != nil && earlier.done.Refused != "" {
+		err := fmt.Errorf("%w: %s: refused before, for good: %s", errRefused, key, earlier.done.Refused)
+		if t := earlier.done.Taken; t != nil {
+			pr.st.took(*t)
+			return *t, err
+		}
 		return contract.Charge{}, err
 	}
 	sheet, err := pr.sheet(ctx, p, m)
@@ -663,8 +683,29 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	}
 	c.CardVersion = p.card
 	c.Layer = p.layer
+	if err != nil && errors.Is(err, errRefused) {
+		if c.Key != "" {
+			c.Partial = true
+			pr.st.took(c)
+		}
+		// after money was taken for the line (an earlier payer or place), the refusal is its outcome for good: the
+		// same line sent again is refused again, never charged for what it was refused
+		if pr.st.tookMoney(pr.lineStart) {
+			refusal := Accrual{Hash: earlier.hash, Refused: err.Error()}
+			if c.Key != "" {
+				refusal.Taken = &c
+			}
+			if err := pr.st.Cards.RefuseCharge(ctx, key, stampKey(m), refusal); err != nil {
+				return contract.Charge{}, fmt.Errorf("keep the refusal of %s: %w", key, err)
+			}
+		}
+		if c.Key != "" {
+			return c, err
+		}
+		return contract.Charge{}, err
+	}
 	if err != nil {
-		if c.Key == "" || !errors.Is(err, errRefused) && !errors.Is(err, errNoPrice) {
+		if c.Key == "" || !errors.Is(err, errNoPrice) {
 			return contract.Charge{}, err
 		}
 		// places taken before one was refused or lost its price: returned with the error, never counted in a tier

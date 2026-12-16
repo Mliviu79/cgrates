@@ -38,6 +38,7 @@ func TestMoneyWrite(t *testing.T) {
 		"ReusedIDIsRefused":             testMoneyReusedIDIsRefused,
 		"FailedWriteIsAskedAgainWhole":  testMoneyFailedWriteIsAskedAgainWhole,
 		"ReplayReturnsItsOwnEvidence":   testMoneyReplayReturnsItsOwnEvidence,
+		"OldRecordRepeatHasNoEvidence":  testMoneyOldRecordRepeatHasNoEvidence,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -205,6 +206,30 @@ func testMoneyReplayReturnsItsOwnEvidence(t *testing.T, backend string) {
 		if want, got := utils.ToJSON(cc.AccountSummary), utils.ToJSON(again.AccountSummary); got != want {
 			t.Errorf("%s: repeat evidence:\nwant %s\ngot  %s", name, want, got)
 		}
+	}
+}
+
+// A record stored before replies kept their evidence answers a repeat without any: which balances paid cannot be
+// rebuilt, and the account as it stands now is another debit's evidence.
+func testMoneyOldRecordRepeatHasNoEvidence(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	cd := moneyCD()
+	acc, err := dmMoney.GetAccount(cd.GetAccountKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := moneyRequestOf(utils.ResponderDebitMonetary, cd, "2.5")
+	if err := dmMoney.setAccountsForRequest([]*Account{acc}, req, &CallCost{Cost: 2.5}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := moneyCD().DebitMonetary(nil, 2.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.FromRecord || again.AccountSummary != nil {
+		t.Errorf("repeat of an old record: want FromRecord and no summary, got FromRecord %v summary %s",
+			again.FromRecord, utils.ToJSON(again.AccountSummary))
 	}
 }
 

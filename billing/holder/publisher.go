@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/telemetry"
@@ -59,14 +60,31 @@ func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 }
 
 // Charged implements Publisher: the charge key is the message id, so the stream drops a resend within its
-// duplicate window; a reader keeps one charge per key for any resend after it.
-func (p *NATSPublisher) Charged(ctx context.Context, c contract.Charge) error {
-	b, err := json.Marshal(c)
-	if err != nil {
-		return err
+// duplicate window; a reader keeps one charge per key for any resend after it. The charges go out together and their
+// acknowledgements are awaited once, so a message pays one stream round trip however many charges it made.
+func (p *NATSPublisher) Charged(ctx context.Context, cs []contract.Charge) error {
+	acks := make([]jetstream.PubAckFuture, 0, len(cs))
+	for _, c := range cs {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		ack, err := p.JS.PublishMsgAsync(traced(ctx, contract.SubjectCharge, b), jetstream.WithMsgID(c.Key))
+		if err != nil {
+			return fmt.Errorf("publish charge %s: %w", c.Key, err)
+		}
+		acks = append(acks, ack)
 	}
-	_, err = p.JS.PublishMsg(ctx, traced(ctx, contract.SubjectCharge, b), jetstream.WithMsgID(c.Key))
-	return err
+	for i, ack := range acks {
+		select {
+		case <-ack.Ok():
+		case err := <-ack.Err():
+			return fmt.Errorf("publish charge %s: %w", cs[i].Key, err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // Filled implements Publisher: the fill key is the message id, as for charges.

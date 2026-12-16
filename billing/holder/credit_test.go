@@ -92,8 +92,8 @@ func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
 	return nil
 }
 
-func (p *fakePublisher) Charged(_ context.Context, c contract.Charge) error {
-	p.charges = append(p.charges, c)
+func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge) error {
+	p.charges = append(p.charges, cs...)
 	return nil
 }
 

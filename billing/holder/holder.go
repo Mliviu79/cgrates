@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -61,6 +62,7 @@ func (h *Holder) Run(ctx context.Context) error {
 		return err
 	}
 	h.Log.Info("lease taken", "holder", h.Lease.Holder)
+	h.forget() // what an earlier lease of this process read may have been changed by another holder since
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	kept := make(chan struct{})
@@ -106,6 +108,7 @@ func (h *Holder) Run(ctx context.Context) error {
 		// Redis came back from a crash without its last writes: the money it lost is charged again from the stream,
 		// and the credit states are read again from what it kept.
 		h.Log.Warn("applied position moved back, reading the stream again", "error", err)
+		h.forget()
 		if err = h.Credit.Load(runCtx); err != nil {
 			break
 		}
@@ -216,7 +219,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 					return fmt.Errorf("publish fill %s: %w", fill.Key, err)
 				}
 			}
-			return h.credit(ctx, msg)
+			return h.credit(ctx, msg, nil)
 		}
 		h.applying.Lock()
 		defer h.applying.Unlock()
@@ -259,10 +262,10 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 				return fmt.Errorf("list the call %s as busy: %w", call, err)
 			}
 		}
+		if err := h.Credit.Out.Charged(ctx, charges); err != nil {
+			return err
+		}
 		for _, c := range charges {
-			if err := h.Credit.Out.Charged(ctx, c); err != nil {
-				return fmt.Errorf("publish charge %s: %w", c.Key, err)
-			}
 			if err := h.Credit.OnCharge(ctx, c); err != nil {
 				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
 			}
@@ -276,11 +279,11 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			return nil
 		}
 		// the answer first, then the lines it released: a released duration line settles the answered call
-		if err := h.credit(ctx, msg); err != nil {
+		if err := h.credit(ctx, msg, charges); err != nil {
 			return err
 		}
 		for i := range released {
-			if err := h.credit(ctx, &released[i]); err != nil {
+			if err := h.credit(ctx, &released[i], charges); err != nil {
 				return err
 			}
 		}
@@ -325,8 +328,8 @@ func (h *Holder) state() state {
 		Log: h.Log, Now: time.Now}
 }
 
-// credit tells the credit states what a message changed.
-func (h *Holder) credit(ctx context.Context, msg any) error {
+// credit tells the credit states what msg changed; charges are the charges applying it made.
+func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge) error {
 	switch m := msg.(type) {
 	case *contract.Usage:
 		if m.Dimension == contract.DimensionCallSeconds {
@@ -334,15 +337,21 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 				return err
 			}
 		}
-		ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
-		if err := h.Credit.OnMoney(ctx, ref); err != nil {
-			return err
+		// the credit states follow the money: the line's own account, and whichever accounts its charges took money
+		// from (the parent stamped on the call, not the account's parent of today)
+		refs := []contract.AccountRef{{Tenant: m.Tenant, Account: m.Account}}
+		for _, c := range charges {
+			ref := contract.AccountRef{Tenant: c.Tenant, Account: c.Account}
+			if c.Billed && c.LineID == m.LineID && !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
 		}
-		parent, err := h.Parents.Parent(ctx, m.Tenant, m.Account)
-		if err != nil || parent == nil {
-			return err
+		for _, ref := range refs {
+			if err := h.Credit.OnMoney(ctx, ref); err != nil {
+				return err
+			}
 		}
-		return h.Credit.OnMoney(ctx, *parent)
+		return nil
 	case *contract.Credit:
 		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
 	case *contract.Account:
@@ -353,6 +362,18 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 		return h.Credit.OnEnded(ctx, m)
 	}
 	return nil
+}
+
+// forget drops what the holder kept in memory from Redis, once Redis came back without its last writes.
+func (h *Holder) forget() {
+	for _, s := range []any{h.Parents, h.Credit.Parents, h.Cards, h.Credit.Store} {
+		if f, ok := s.(forgetter); ok {
+			f.Forget()
+		}
+	}
+	if h.Archive != nil {
+		h.Archive.recent.clear()
+	}
 }
 
 // answerGrants answers grant requests and reports, reservations and releases, until the subscriptions are closed.

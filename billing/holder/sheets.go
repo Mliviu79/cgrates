@@ -255,11 +255,18 @@ func (r *RedisCards) callSheetsKey(callID string) string { return r.Prefix + "sh
 
 // CallSheet implements Cards.
 func (r *RedisCards) CallSheet(ctx context.Context, callID, key string) (string, error) {
+	if id, ok := r.callSheets.get(callID + "|" + key); ok {
+		return id, nil
+	}
 	id, err := r.Client.Do(ctx, r.Client.B().Hget().Key(r.callSheetsKey(callID)).Field(key).Build()).ToString()
 	if rueidis.IsRedisNil(err) {
 		return "", nil
 	}
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	r.callSheets.put(callID+"|"+key, id)
+	return id, nil
 }
 
 // SetCallSheet implements Cards; the call's sheets are kept for good, as its lines are.
@@ -271,7 +278,19 @@ func (r *RedisCards) SetCallSheet(ctx context.Context, callID, key, id string) (
 	if err := res[0].Error(); err != nil {
 		return "", err
 	}
-	return res[1].ToString()
+	got, err := res[1].ToString()
+	if err != nil {
+		return "", err
+	}
+	r.callSheets.put(callID+"|"+key, got)
+	return got, nil
+}
+
+// Forget implements forgetter.
+func (r *RedisCards) Forget() {
+	r.stamps.clear()
+	r.callSheets.clear()
+	r.sheets.clear()
 }
 
 func (r *RedisCards) appliedKey(callID string) string { return r.Prefix + "applied:" + callID }
@@ -302,8 +321,14 @@ func (r *RedisCards) PutSheet(ctx context.Context, id string, s *contract.Sheet)
 	return r.Client.Do(ctx, r.Client.B().Set().Key(r.sheetKey(id)).Value(string(b)).Build()).Error()
 }
 
+// Sheets read from Redis are kept in the process (sheets): an id names its content. One only put is not: it is
+// kept once read back, so a sheet Redis lost is never taken as kept.
+
 // Sheet implements Cards.
 func (r *RedisCards) Sheet(ctx context.Context, id string) (*contract.Sheet, error) {
+	if s, ok := r.sheets.get(id); ok {
+		return s, nil
+	}
 	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.sheetKey(id)).Build()).ToString()
 	if rueidis.IsRedisNil(err) {
 		return nil, nil
@@ -315,5 +340,6 @@ func (r *RedisCards) Sheet(ctx context.Context, id string) (*contract.Sheet, err
 	if err := json.Unmarshal([]byte(s), &out); err != nil {
 		return nil, err
 	}
+	r.sheets.put(id, &out)
 	return &out, nil
 }

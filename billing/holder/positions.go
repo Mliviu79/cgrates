@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -120,9 +121,20 @@ type Parents interface {
 }
 
 // RedisParents keeps each account's parent under Prefix+"parent:"+tenant+":"+account; ids hold no ':'.
+//
+// Parents and child sets read are kept in the process (kept): the holder is the only writer of these keys.
 type RedisParents struct {
 	Client rueidis.Client
 	Prefix string
+
+	parents kept[contract.AccountRef, string] // the stored JSON, "" for none
+	kids    kept[contract.AccountRef, []contract.AccountRef]
+}
+
+// Forget implements forgetter.
+func (p *RedisParents) Forget() {
+	p.parents.clear()
+	p.kids.clear()
 }
 
 func (p *RedisParents) key(tenant, account string) string {
@@ -131,12 +143,21 @@ func (p *RedisParents) key(tenant, account string) string {
 
 // Parent implements Parents.
 func (p *RedisParents) Parent(ctx context.Context, tenant, account string) (*contract.AccountRef, error) {
-	s, err := p.Client.Do(ctx, p.Client.B().Get().Key(p.key(tenant, account)).Build()).ToString()
-	if rueidis.IsRedisNil(err) {
-		return nil, nil
+	ref := contract.AccountRef{Tenant: tenant, Account: account}
+	s, ok := p.parents.get(ref)
+	if !ok {
+		var err error
+		s, err = p.Client.Do(ctx, p.Client.B().Get().Key(p.key(tenant, account)).Build()).ToString()
+		if rueidis.IsRedisNil(err) {
+			s, err = "", nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		p.parents.put(ref, s)
 	}
-	if err != nil {
-		return nil, err
+	if s == "" {
+		return nil, nil
 	}
 	var parent contract.AccountRef
 	if err := json.Unmarshal([]byte(s), &parent); err != nil {
@@ -172,17 +193,33 @@ func (p *RedisParents) SetParent(ctx context.Context, tenant, account string, pa
 			b.Sadd().Key(p.children(parent.Tenant, parent.Account)).Member(child).Build())
 	}
 	cmds = append(cmds, b.Exec().Build())
+	// dropped after the write, whatever its outcome, so a reader that kept the old value meanwhile reads again
+	defer p.drop(contract.AccountRef{Tenant: tenant, Account: account}, old, parent)
 	return doAll(ctx, p.Client, cmds)
+}
+
+// drop forgets the account's parent and the child sets of its old and new parents.
+func (p *RedisParents) drop(ref contract.AccountRef, parents ...*contract.AccountRef) {
+	p.parents.drop(ref)
+	for _, parent := range parents {
+		if parent != nil {
+			p.kids.drop(*parent)
+		}
+	}
 }
 
 // HasChildren implements Parents.
 func (p *RedisParents) HasChildren(ctx context.Context, tenant, account string) (bool, error) {
-	n, err := p.Client.Do(ctx, p.Client.B().Scard().Key(p.children(tenant, account)).Build()).AsInt64()
-	return n > 0, err
+	children, err := p.Children(ctx, tenant, account)
+	return len(children) > 0, err
 }
 
 // Children implements Parents.
 func (p *RedisParents) Children(ctx context.Context, tenant, account string) ([]contract.AccountRef, error) {
+	ref := contract.AccountRef{Tenant: tenant, Account: account}
+	if children, ok := p.kids.get(ref); ok {
+		return slices.Clone(children), nil
+	}
 	members, err := p.Client.Do(ctx, p.Client.B().Smembers().Key(p.children(tenant, account)).Build()).AsStrSlice()
 	if err != nil {
 		return nil, err
@@ -195,7 +232,8 @@ func (p *RedisParents) Children(ctx context.Context, tenant, account string) ([]
 		}
 		refs = append(refs, contract.AccountRef{Tenant: t, Account: a})
 	}
-	return refs, nil
+	p.kids.put(ref, refs)
+	return slices.Clone(refs), nil
 }
 
 func doAll(ctx context.Context, c rueidis.Client, cmds rueidis.Commands) error {

@@ -14,10 +14,17 @@ import (
 
 // RedisCredit keeps running calls in the hash Prefix+"calls" and account settings under
 // Prefix+"settings:"+tenant+":"+account, in the engine's Redis beside the position.
+//
+// Settings read are kept in the process (kept): the holder is the only writer of them.
 type RedisCredit struct {
 	Client rueidis.Client
 	Prefix string
+
+	settings kept[contract.AccountRef, string] // the stored JSON, "" for none
 }
+
+// Forget implements forgetter.
+func (r *RedisCredit) Forget() { r.settings.clear() }
 
 // Calls implements CreditStore.
 func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
@@ -57,12 +64,20 @@ func (r *RedisCredit) settingsKey(a contract.AccountRef) string {
 
 // Settings implements CreditStore.
 func (r *RedisCredit) Settings(ctx context.Context, a contract.AccountRef) (*Settings, error) {
-	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.settingsKey(a)).Build()).ToString()
-	if rueidis.IsRedisNil(err) {
-		return nil, nil
+	s, ok := r.settings.get(a)
+	if !ok {
+		var err error
+		s, err = r.Client.Do(ctx, r.Client.B().Get().Key(r.settingsKey(a)).Build()).ToString()
+		if rueidis.IsRedisNil(err) {
+			s, err = "", nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.settings.put(a, s)
 	}
-	if err != nil {
-		return nil, err
+	if s == "" {
+		return nil, nil
 	}
 	var out Settings
 	if err := json.Unmarshal([]byte(s), &out); err != nil {
@@ -77,6 +92,7 @@ func (r *RedisCredit) PutSettings(ctx context.Context, a contract.AccountRef, s 
 	if err != nil {
 		return err
 	}
+	defer r.settings.drop(a) // after the write, whatever its outcome
 	return r.Client.Do(ctx, r.Client.B().Set().Key(r.settingsKey(a)).Value(string(b)).Build()).Error()
 }
 

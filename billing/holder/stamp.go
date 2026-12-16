@@ -248,6 +248,13 @@ func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequ
 type RedisCards struct {
 	Client rueidis.Client
 	Prefix string
+
+	// stamps, call sheet ids and sheets read are kept in the process (kept): a call's stamp and sheet ids are
+	// written once, and a sheet id names its content. Only what is in Redis is kept: an archived call's keys come
+	// back from the archive as they were.
+	stamps     kept[string, string] // the stored JSON
+	callSheets kept[string, string] // by call + "|" + key
+	sheets     kept[string, *contract.Sheet]
 }
 
 // Stamp implements Cards.
@@ -267,18 +274,24 @@ func (r *RedisCards) Stamp(ctx context.Context, callID string, s Stamp) (Stamp, 
 	if err != nil {
 		return Stamp{}, err
 	}
+	r.stamps.put(callID, stored)
 	var out Stamp
 	return out, json.Unmarshal([]byte(stored), &out)
 }
 
 // Stamped implements Cards.
 func (r *RedisCards) Stamped(ctx context.Context, callID string) (*Stamp, error) {
-	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.Prefix+"stamp:"+callID).Build()).ToString()
-	if rueidis.IsRedisNil(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
+	s, ok := r.stamps.get(callID)
+	if !ok {
+		var err error
+		s, err = r.Client.Do(ctx, r.Client.B().Get().Key(r.Prefix+"stamp:"+callID).Build()).ToString()
+		if rueidis.IsRedisNil(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.stamps.put(callID, s)
 	}
 	var out Stamp
 	if err := json.Unmarshal([]byte(s), &out); err != nil {

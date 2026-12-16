@@ -93,7 +93,8 @@ type Archiver struct {
 	// Window is how long a call stays in Redis after it was last touched.
 	Window time.Duration
 	// Batch bounds the calls one sweep moves.
-	Batch int64
+	Batch  int64
+	recent touchCache
 }
 
 func (a *Archiver) touchedKey() string { return a.Prefix + "touched" }
@@ -109,12 +110,22 @@ func evidenceNames(call string) []string {
 
 // Touch lists the call as busy now.
 func (a *Archiver) Touch(ctx context.Context, call string, now time.Time) error {
-	return a.Client.Do(ctx, a.Client.B().Zadd().Key(a.touchedKey()).ScoreMember().
-		ScoreMember(float64(now.Unix()), call).Build()).Error()
+	if a.recent.fresh(call, now, a.Window) {
+		return nil
+	}
+	if err := a.Client.Do(ctx, a.Client.B().Zadd().Key(a.touchedKey()).ScoreMember().
+		ScoreMember(float64(now.Unix()), call).Build()).Error(); err != nil {
+		return err
+	}
+	a.recent.put(call, now)
+	return nil
 }
 
 // Restore brings an archived call's evidence back into Redis, unless the call is there. It returns whether it did.
 func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (bool, error) {
+	if a.recent.fresh(call, now, a.Window) {
+		return false, nil
+	}
 	err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.touchedKey()).Member(call).Build()).Error()
 	if err == nil {
 		return false, nil
@@ -188,6 +199,7 @@ func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, error) {
 				return moved, fmt.Errorf("drop the archived call %s: %w", call, err)
 			}
 		}
+		a.recent.drop(call)
 		moved++
 	}
 	return moved, nil

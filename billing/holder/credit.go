@@ -108,8 +108,8 @@ type Publisher interface {
 	Notify(ctx context.Context, n contract.Notice) error
 	// Command sends a command to a running call of account.
 	Command(ctx context.Context, account contract.AccountRef, callID, cmd, reason string) error
-	// Charged publishes a charge the holder applied.
-	Charged(ctx context.Context, c contract.Charge) error
+	// Charged publishes the charges the holder applied for one message, in order, and returns once all are stored.
+	Charged(ctx context.Context, cs []contract.Charge) error
 	// Filled publishes what a credit filled of its account's balance below zero.
 	Filled(ctx context.Context, f contract.Fill) error
 }

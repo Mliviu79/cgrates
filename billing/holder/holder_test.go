@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -191,5 +192,46 @@ func TestHandleChargesTheBurstOfALinePastItsLimit(t *testing.T) {
 		past[0].Count != "500" {
 		t.Fatalf("refused %+v, burst charges %+v; want 500 past the max charged once, on the second line",
 			pos.refused, past)
+	}
+}
+
+// The credit states follow the money: a line whose call was stamped under one parent refreshes that parent's state,
+// not the parent the account has since moved to.
+func TestALineRefreshesThePayersItCharged(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1}
+	pos := &fakePositions{}
+	h := newTestHolder(eng, pos)
+	stamped := &contract.AccountRef{Tenant: "platform", Account: "r-old"}
+	cards := h.Cards.(*fakeCards)
+	s := cards.stamps["01JF8Z5Q3T"]
+	s.Parent, s.WholesaleCard = stamped, "card-7"
+	cards.stamps["01JF8Z5Q3T"] = s
+	if err := h.Parents.SetParent(t.Context(), "r-acme", "acc-1",
+		&contract.AccountRef{Tenant: "platform", Account: "r-new"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []contract.AccountRef{{Tenant: "r-acme", Account: "acc-1"}, *stamped} {
+		if err := h.Credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: ref.Tenant, Account: ref.Account,
+			Status: contract.AccountActive, CardVersion: "card-7", BillingMethod: contract.MethodUsage}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng.calls = nil
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{}
+	for _, c := range eng.calls {
+		if a, ok := c.args.(*utils.AttrGetAccount); ok {
+			read[a.Tenant+"/"+a.Account] = true
+		}
+	}
+	var payers []string
+	for _, c := range h.Credit.Out.(*fakePublisher).charges {
+		payers = append(payers, fmt.Sprintf("%s/%s billed=%v", c.Tenant, c.Account, c.Billed))
+	}
+	if len(pos.refused) != 0 || !read["r-acme/acc-1"] || !read["platform/r-old"] || read["platform/r-new"] {
+		t.Fatalf("refused %+v, charged %v, balances read %v; want the account and its stamped parent read",
+			pos.refused, payers, read)
 	}
 }

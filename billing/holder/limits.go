@@ -260,7 +260,7 @@ func (c *Credit) stopLimited(ctx context.Context, a *account, now time.Time) err
 			errs = append(errs, err)
 			continue
 		}
-		if err := c.Out.Command(ctx, id, CmdStop, contract.RefusedLimit); err != nil {
+		if err := c.Out.Command(ctx, call.Account, id, CmdStop, contract.RefusedLimit); err != nil {
 			errs = append(errs, err)
 			continue
 		}

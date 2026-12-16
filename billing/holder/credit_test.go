@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -79,9 +80,11 @@ type fakePublisher struct {
 	last     map[string]contract.Entitlement
 	notices  []contract.Notice
 	commands []command
-	reasons  []string // each command's reason
-	charges  []contract.Charge
-	fills    []contract.Fill
+	// commandAccounts are the accounts the commands named, in order
+	commandAccounts []contract.AccountRef
+	reasons         []string // each command's reason
+	charges         []contract.Charge
+	fills           []contract.Fill
 }
 
 func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
@@ -111,8 +114,9 @@ func (p *fakePublisher) Notify(_ context.Context, n contract.Notice) error {
 	return nil
 }
 
-func (p *fakePublisher) Command(_ context.Context, callID, cmd, reason string) error {
+func (p *fakePublisher) Command(_ context.Context, account contract.AccountRef, callID, cmd, reason string) error {
 	p.commands = append(p.commands, command{callID, cmd})
+	p.commandAccounts = append(p.commandAccounts, account)
 	p.reasons = append(p.reasons, reason)
 	return nil
 }
@@ -188,6 +192,12 @@ func TestRunningCallDrainsAnAccountToLowThenExhausted(t *testing.T) {
 	want := []command{{"c1", CmdGrantRequired}, {"c1", CmdStop}}
 	if len(f.out.commands) != 2 || f.out.commands[0] != want[0] || f.out.commands[1] != want[1] {
 		t.Fatalf("commands %v, want %v", f.out.commands, want)
+	}
+	// each command names the call's account, so a reader limited to some accounts passes on only theirs
+	for _, a := range f.out.commandAccounts {
+		if a != (contract.AccountRef{Tenant: "platform", Account: "a"}) {
+			t.Fatalf("command accounts %v, want platform/a", f.out.commandAccounts)
+		}
 	}
 }
 
@@ -364,8 +374,13 @@ func TestFinalReportReleasesTheRestOfAGrant(t *testing.T) {
 	if _, err := f.credit.Grant(t.Context(), grantRequest(0, 100), f.start); err != nil {
 		t.Fatal(err)
 	}
+	// a reporter limited to other accounts cannot release it
 	if err := f.credit.Report(t.Context(), &contract.GrantReport{V: 1, GrantID: "g1/0", CallID: "g1",
-		UsedSeconds: 0, Final: true}, f.start); err != nil {
+		Final: true, Accounts: []string{"b"}}, f.start); !errors.Is(err, contract.ErrInvalid) {
+		t.Fatalf("a report limited to account b: %v, want refused", err)
+	}
+	if err := f.credit.Report(t.Context(), &contract.GrantReport{V: 1, GrantID: "g1/0", CallID: "g1",
+		UsedSeconds: 0, Final: true, Accounts: []string{"a"}}, f.start); err != nil {
 		t.Fatal(err)
 	}
 	other := grantRequest(0, 50)

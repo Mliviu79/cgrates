@@ -928,6 +928,9 @@ type GrantReport struct {
 	CallID      string `json:"call_id"`
 	UsedSeconds int    `json:"used_seconds"`
 	Final       bool   `json:"final"`
+	// Accounts, when set, are the only accounts the reporter may report for (a key limited to them): a grant of
+	// another account's call is refused.
+	Accounts []string `json:"accounts,omitempty"`
 }
 
 // DecodeGrantRequest reads a grant request; errors wrap ErrUnknownVersion or ErrInvalid like Decode.

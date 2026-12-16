@@ -190,7 +190,7 @@ account's `concurrency` (its plan's lines plus extra lines) goes to the runtime 
 
 Each account is healthy, low or exhausted, from what it can still spend: its credits less its calls' estimated cost
 (rate stamped at answer times seconds, kept after the end until the call's duration line is charged, for
-`-settle-grace` at most; a final grant report ends the call) and
+`-settle-grace` at most; a final grant report ends the call; a report naming `accounts` is refused for a call of any other account) and
 the call time its grants hold, capped by what is left of its org budgets after the same calls. Low: what is left
 would not cover one more `-grant-window` for each running call and one new call, at the highest running rate (with
 no call running, the highest rate the account has seen, else `-idle-rate`); credit expiring within one grant window
@@ -205,7 +205,7 @@ campaign, an assistant, a number; billing never knows what a kind means). Each b
 worse of the account's and what its own budgets leave after the calls belonging to it. Each change is written to the
 `entitle` bucket (key `tenant.account`, with `resources` listing each budgeted resource's `{kind, id, state}`; a
 resource not listed follows `credit_state`) and published on `billing.out.state`. A call is held to the worst state
-of its resources. Running calls whose state got worse get `{"v":1,"cmd":"grant-required"|"stop","reason":...}` on
+of its resources. Running calls whose state got worse get `{"v":1,"account":...,"cmd":"grant-required"|"stop","reason":...}` on
 `billing.call.<id>`: a resource's budget stops only its calls (reason `budget_exhausted`), the account's credit or
 org budget all of them.
 

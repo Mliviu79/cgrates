@@ -29,11 +29,13 @@ type NATSPublisher struct {
 	Entitlements jetstream.KeyValue
 }
 
-// CallCommand is the message sent to a running call.
+// CallCommand is the message sent to a running call; Account is the call's account (of the subject's tenant), so a
+// reader limited to some accounts passes on only theirs.
 type CallCommand struct {
-	V      int    `json:"v"`
-	Cmd    string `json:"cmd"`
-	Reason string `json:"reason"`
+	V       int    `json:"v"`
+	Account string `json:"account"`
+	Cmd     string `json:"cmd"`
+	Reason  string `json:"reason"`
 }
 
 // Entitle implements Publisher.
@@ -86,8 +88,8 @@ func traced(ctx context.Context, subject string, data []byte) *nats.Msg {
 }
 
 // Command implements Publisher.
-func (p *NATSPublisher) Command(_ context.Context, callID, cmd, reason string) error {
-	b, err := json.Marshal(CallCommand{V: 1, Cmd: cmd, Reason: reason})
+func (p *NATSPublisher) Command(_ context.Context, account contract.AccountRef, callID, cmd, reason string) error {
+	b, err := json.Marshal(CallCommand{V: 1, Account: account.Account, Cmd: cmd, Reason: reason})
 	if err != nil {
 		return err
 	}

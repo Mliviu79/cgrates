@@ -106,8 +106,8 @@ type Publisher interface {
 	Entitle(ctx context.Context, e contract.Entitlement) error
 	// Notify publishes a state change or a warning for the account's owner.
 	Notify(ctx context.Context, n contract.Notice) error
-	// Command sends a command to a running call.
-	Command(ctx context.Context, callID, cmd, reason string) error
+	// Command sends a command to a running call of account.
+	Command(ctx context.Context, account contract.AccountRef, callID, cmd, reason string) error
 	// Charged publishes a charge the holder applied.
 	Charged(ctx context.Context, c contract.Charge) error
 	// Filled publishes what a credit filled of its account's balance below zero.
@@ -702,9 +702,9 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 				a.stopping[id] = reason
 				continue
 			}
-			errs = append(errs, c.Out.Command(ctx, id, CmdStop, reason))
+			errs = append(errs, c.Out.Command(ctx, call.Account, id, CmdStop, reason))
 		case after == StateLow && before == StateHealthy:
-			errs = append(errs, c.Out.Command(ctx, id, CmdGrantRequired, "credit_low"))
+			errs = append(errs, c.Out.Command(ctx, call.Account, id, CmdGrantRequired, "credit_low"))
 		}
 	}
 	return errors.Join(errs...)
@@ -722,7 +722,7 @@ func (c *Credit) stopOverrun(ctx context.Context, a *account, now time.Time) err
 		if call.GrantedUntil.After(now) {
 			continue
 		}
-		if err := c.Out.Command(ctx, id, CmdStop, reason); err != nil {
+		if err := c.Out.Command(ctx, call.Account, id, CmdStop, reason); err != nil {
 			errs = append(errs, err)
 			continue
 		}

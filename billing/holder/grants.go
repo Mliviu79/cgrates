@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -129,6 +130,9 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 		call, ok := a.calls[rep.CallID]
 		if !ok {
 			continue
+		}
+		if rep.Accounts != nil && !slices.Contains(rep.Accounts, ref.Account) {
+			return fmt.Errorf("%w: grant %s is not of the reporter's accounts", contract.ErrInvalid, rep.GrantID)
 		}
 		next := *call
 		next.GrantedUntil = now

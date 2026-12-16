@@ -5,7 +5,10 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/engine"
@@ -152,5 +155,121 @@ func TestAReleasedLineRefusedForItsParentKeepsItsChildsCharge(t *testing.T) {
 	if len(notices) != 1 || notices[0].Kind != contract.NoticePartiallyApplied || notices[0].Line != line.LineID ||
 		len(notices[0].Charges) != 1 || notices[0].Charges[0] != charges[0].Key {
 		t.Fatalf("notices %+v: want the line told as partially applied", notices)
+	}
+}
+
+// placeRefusingEngine refuses one amount place of every charge (key#place) for want of an account, as a place the
+// engine cannot take after it took the earlier ones.
+type placeRefusingEngine struct {
+	fakeEngine
+	place string
+}
+
+func (e *placeRefusingEngine) Call(ctx context.Context, method string, args, reply any) error {
+	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent &&
+		strings.HasSuffix(ev.Event[utils.OriginID].(string), "#"+e.place) {
+		e.calls = append(e.calls, call{method, args})
+		return utils.ErrAccountNotFound
+	}
+	return e.fakeEngine.Call(ctx, method, args, reply)
+}
+
+// A charge is debited place by place; one refused after an earlier place was taken leaves that place's money taken:
+// the charge of what was taken is kept (published as partially applied), its tier is not counted, and a replay comes
+// to the same.
+func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
+	s := tieredState(t, contract.AccumulateCycle)
+	eng := &placeRefusingEngine{place: "3"} // 4.5 is 4 whole units (place 0), then 500 thousandths (place 3)
+	for run := range 2 {
+		var taken []contract.Charge
+		s.Taken = &taken
+		eng.calls = nil
+		_, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500"))
+		if !errors.Is(err, errRefused) {
+			t.Fatalf("run %d: apply = %v, want refused", run, err)
+		}
+		if len(taken) != 1 || taken[0].Key != "c1/llm/text_in/1" || !taken[0].Billed {
+			t.Fatalf("run %d: taken %+v: want the line's charge of its first place", run, taken)
+		}
+		places := eng.charges()
+		if len(places) != 2 {
+			t.Fatalf("run %d: %d engine requests, want place 0 then place 3", run, len(places))
+		}
+		first := places[0].args.(*engine.ArgV1ProcessEvent)
+		if first.Event[utils.OriginID] != "c1/llm/text_in/1#0" || first.Event[utils.Usage] != time.Duration(4) {
+			t.Fatalf("run %d: first place %v / %v, want c1/llm/text_in/1#0 for 4 units", run,
+				first.Event[utils.OriginID], first.Event[utils.Usage])
+		}
+	}
+	if n := len(s.Cards.(*fakeCards).accrued); n != 0 {
+		t.Fatalf("a partially taken line counted in its tier: %+v", s.Cards.(*fakeCards).accrued)
+	}
+}
+
+// accrueFailsOnce loses the first tier count: the holder stops after the line's money was taken and before its tier
+// is counted.
+type accrueFailsOnce struct {
+	*fakeCards
+	failed bool
+}
+
+func (a *accrueFailsOnce) Accrue(ctx context.Context, key, chargeKey, call string, total Accrued, ac Accrual,
+	keep time.Duration) error {
+	if !a.failed {
+		a.failed = true
+		return errors.New("holder stopped")
+	}
+	return a.fakeCards.Accrue(ctx, key, chargeKey, call, total, ac, keep)
+}
+
+// A line whose money was taken and whose tier was not yet counted (the holder stopped in between) is applied again
+// on replay: it asks the engine the same requests, so the engine answers them from their money records and takes
+// nothing more, and its tier is counted exactly once, at the same amount.
+func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
+	s := tieredState(t, contract.AccumulateCycle)
+	cards := &accrueFailsOnce{fakeCards: s.Cards.(*fakeCards)}
+	s.Cards = cards
+	eng := &fakeEngine{}
+	if _, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500")); err == nil ||
+		errors.Is(err, errRefused) {
+		t.Fatalf("first run = %v, want a retried failure", err)
+	}
+	firstRequests := eng.charges()
+	eng.calls = nil
+	charges, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := eng.charges()
+	if len(firstRequests) == 0 || len(replay) != len(firstRequests) {
+		t.Fatalf("requests %d then %d, want the same", len(firstRequests), len(replay))
+	}
+	for i := range replay {
+		a, b := firstRequests[i].args.(*engine.ArgV1ProcessEvent), replay[i].args.(*engine.ArgV1ProcessEvent)
+		for _, f := range []string{utils.CGRID, utils.OriginID, utils.Usage, utils.Subject, utils.Category,
+			utils.AnswerTime} {
+			if a.Event[f] != b.Event[f] {
+				t.Fatalf("request %d field %s: %v then %v; the engine would not know it as a repeat", i, f,
+					a.Event[f], b.Event[f])
+			}
+		}
+	}
+	if len(charges) != 1 || charges[0].Cost != "4.500000000" {
+		t.Fatalf("charges %+v, want 4.5 as the first line of the cycle", charges)
+	}
+	var counted []Accrued
+	for k, a := range cards.accrued {
+		if !strings.Contains(k, "/cost") { // the provider cost's own running total
+			counted = append(counted, a)
+		}
+	}
+	if len(counted) != 1 || counted[0].Count.Cmp(rat(t, "1500")) != 0 || counted[0].Amount.Cmp(rat(t, "4.5")) != 0 {
+		t.Fatalf("accumulation %+v, want the line counted once: 1500 for 4.5", counted)
+	}
+	// the next line is priced on it: 2500 reach the second tier, all at 1 per 1000; the line pays its 1000 at 1 and the
+	// earlier 1500 are owed back what they paid above it (4.5 - 1.5)
+	next, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/2", "1000"))
+	if err != nil || len(next) != 1 || next[0].Cost != "1.000000000" || next[0].Adjustment != "3.000000000" {
+		t.Fatalf("next line %+v (%v): want cost 1 and adjustment 3", next, err)
 	}
 }

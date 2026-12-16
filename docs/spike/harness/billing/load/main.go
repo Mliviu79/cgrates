@@ -182,10 +182,10 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 		r := rows[k]
 		count := 1 + rng.IntN(maxCount[k])
 		call := fmt.Sprintf("call-%06d", n)
-		b, err := json.Marshal(map[string]any{"v": 1, "line_id": call + "/" + r.dimension, "call_id": call, "tenant": tenant,
+		b, err := json.Marshal(map[string]any{"v": 1, "line_id": call + "/" + r.dimension, "tenant": tenant,
 			"account": acc, "org_id": "org-" + acc, "occurred_at": "2026-12-05T10:00:00Z", "role": "load",
 			"provider": "load", "model": r.model, "dimension": r.dimension, "count": strconv.Itoa(count),
-			"key_owner": "platform", "card_version": card})
+			"key_owner": "seller", "card_version": card})
 		if err != nil {
 			return err
 		}

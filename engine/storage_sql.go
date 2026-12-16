@@ -919,33 +919,52 @@ func (sqls *SQLStorage) GetSMCosts(cgrid, runid, originHost, originIDPrefix stri
 	return smCosts, nil
 }
 
+// SetCDR stores cdr, or with allowUpdate updates the stored one it duplicates. The CDR is stored only once its
+// transaction commits: a failed commit (a deferred constraint, a lost connection) is returned, a duplicate found at
+// commit as utils.ErrExists.
 func (sqls *SQLStorage) SetCDR(cdr *CDR, allowUpdate bool) error {
-	tx := sqls.db.Begin()
 	cdrSQL, err := cdr.AsCDRsql(sqls.ms)
 	if err != nil {
 		return err
 	}
 	cdrSQL.CreatedAt = time.Now()
-	saved := tx.Save(cdrSQL)
-	if saved.Error != nil {
-		tx.Rollback()
-		if !allowUpdate {
-			if strings.Contains(saved.Error.Error(), "1062") || strings.Contains(saved.Error.Error(), "duplicate key") { // returns 1062/pq when key is duplicated
-				return utils.ErrExists
-			}
-			return saved.Error
-		}
-		tx = sqls.db.Begin()
-		cdrSQL.UpdatedAt = time.Now()
-		updated := tx.Model(&CDRsql{}).Where(
-			&CDRsql{Cgrid: cdr.CGRID, RunID: cdr.RunID, OriginID: cdr.OriginID}).Updates(cdrSQL.AsMapStringInterface())
-		if updated.Error != nil {
-			tx.Rollback()
-			return updated.Error
-		}
+	tx := sqls.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
 	}
-	tx.Commit()
-	return nil
+	saved := tx.Save(cdrSQL)
+	if saved.Error == nil {
+		err = tx.Commit().Error
+	} else {
+		tx.Rollback()
+		err = saved.Error
+	}
+	if err == nil {
+		return nil
+	}
+	if !allowUpdate {
+		if isDuplicateKey(err) {
+			return utils.ErrExists
+		}
+		return err
+	}
+	tx = sqls.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	cdrSQL.UpdatedAt = time.Now()
+	updated := tx.Model(&CDRsql{}).Where(
+		&CDRsql{Cgrid: cdr.CGRID, RunID: cdr.RunID, OriginID: cdr.OriginID}).Updates(cdrSQL.AsMapStringInterface())
+	if updated.Error != nil {
+		tx.Rollback()
+		return updated.Error
+	}
+	return tx.Commit().Error
+}
+
+// isDuplicateKey tells a unique key violation: MySQL's 1062, Postgres's "duplicate key".
+func isDuplicateKey(err error) bool {
+	return strings.Contains(err.Error(), "1062") || strings.Contains(err.Error(), "duplicate key")
 }
 
 // GetCDRs has ability to remove the selected CDRs, count them or simply return them

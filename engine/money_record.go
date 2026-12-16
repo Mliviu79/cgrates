@@ -32,9 +32,11 @@ type MoneyRecord struct {
 type moneyRequest struct{ Key, Hash string }
 
 // moneyRequestOf names one charging request of cd for its money record. Its id is the account, the method, the
-// session run (CgrID, RunID) and where in the run it starts (TimeStart); its content is everything else the request
-// charges by: the subject, category and destination that price it, its type, end and usage, and the increments it
-// gives back. extra is content the call descriptor does not carry, such as the cost of a monetary
+// session run (CgrID, RunID) and where in the run it starts, as an offset into the run (DurationIndex less the
+// request's own length). Its content is what the request charges: the subject, category and destination that price
+// it, its type, its length and usage, and the increments it gives back. No clock time is in either: when a request is
+// processed is the engine's, not the request's, so the same request sent again in a later second is answered from its
+// record, never charged again. extra is content the call descriptor does not carry, such as the cost of a monetary
 // debit. Without a CgrID the request cannot be told apart from another one, so it gets no key and no record.
 func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyRequest {
 	if cd.CgrID == utils.EmptyString {
@@ -48,9 +50,9 @@ func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyReq
 	}
 	return moneyRequest{
 		Key: utils.ConcatenatedKey(cd.Tenant, cd.Account, method, cd.CgrID, cd.RunID,
-			strconv.FormatInt(cd.TimeStart.UnixNano(), 10)),
+			(cd.DurationIndex - cd.TimeEnd.Sub(cd.TimeStart)).String()),
 		Hash: contentHash(append([]string{cd.Subject, cd.Category, cd.Destination, cd.ToR,
-			strconv.FormatInt(cd.TimeEnd.UnixNano(), 10), cd.DurationIndex.String(), usage.String(),
+			cd.TimeEnd.Sub(cd.TimeStart).String(), cd.DurationIndex.String(), usage.String(),
 			strconv.FormatFloat(cost, 'g', -1, 64)}, extra...)...),
 	}
 }

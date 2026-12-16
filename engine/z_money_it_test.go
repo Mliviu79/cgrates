@@ -272,6 +272,11 @@ func testMoneyReusedIDIsRefused(t *testing.T, backend string) {
 	cd.Destination = "1003"
 	_, err = cd.DebitMonetary(nil, 2.5)
 	refused("debit to another destination", err)
+	cd = moneyCD() // the same debit sent again a second later is the same request: answered, not charged again
+	cd.TimeStart, cd.TimeEnd = cd.TimeStart.Add(time.Second), cd.TimeEnd.Add(time.Second)
+	if _, err = cd.DebitMonetary(nil, 2.5); err != nil {
+		t.Fatalf("debit sent again a second later: %v", err)
+	}
 	if _, err = moneyCD().DebitMonetary(nil, 2.5); err != nil { // the same request is still answered
 		t.Fatal(err)
 	}

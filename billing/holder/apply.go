@@ -264,7 +264,8 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 		pr.at = stamp.At
 	}
 	// the line's money is taken as of when it was first applied: its processed time, never its usage time nor when it
-	// reached billing, and the same on a retry or a replay, which the engine's money records know a repeat by
+	// reached billing, and the same on a retry or a replay. The engine's money records know a repeat by the line's id,
+	// never by this time
 	if pr.applied, err = st.Cards.Applied(ctx, stampKey(m), m.LineID, pr.now().UTC().Truncate(time.Second)); err != nil {
 		return nil, fmt.Errorf("record when line %s was applied: %w", m.LineID, err)
 	}

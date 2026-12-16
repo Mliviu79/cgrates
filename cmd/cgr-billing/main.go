@@ -40,6 +40,9 @@ type config struct {
 	archiveBatch                                  int64
 	prepareStorDB                                 string
 	debugAddr                                     string
+	publishRated, writeRated                      bool
+	ratedConsumer                                 string
+	ratedBatch                                    int
 }
 
 func main() {
@@ -73,6 +76,12 @@ func main() {
 	flag.Int64Var(&c.archiveBatch, "archive-batch", 20, "most calls one archive sweep moves")
 	flag.StringVar(&c.prepareStorDB, "prepare-stordb", "",
 		"make the engine's StorDB at CGR_BILLING_ARCHIVE_URL from the SQL files in this directory, once, and exit")
+	flag.BoolVar(&c.publishRated, "publish-rated", false,
+		"publish the engine's rated records with each message's charges, for an engine that does not store them (store_cdrs false)")
+	flag.BoolVar(&c.writeRated, "write-rated", false,
+		"run the rated record writer instead of the holder: keeps the published rated records in the StorDB (CGR_BILLING_ARCHIVE_URL)")
+	flag.StringVar(&c.ratedConsumer, "rated-consumer", "rated-writer", "durable consumer of the rated record writer")
+	flag.IntVar(&c.ratedBatch, "rated-batch", 200, "most rated records one write takes")
 	flag.StringVar(&c.debugAddr, "debug-addr", "",
 		"address of a debug listener serving pprof and counters (Redis round trips, engine calls); empty: none")
 	flag.Parse()
@@ -90,6 +99,8 @@ func main() {
 	log = telemetry.Logger(log.Handler())
 	if c.prepareStorDB != "" {
 		err = prepareStorDB(ctx, c, log)
+	} else if c.writeRated {
+		err = writeRated(ctx, c, log)
 	} else {
 		err = run(ctx, c, log)
 	}
@@ -123,9 +134,40 @@ func prepareStorDB(ctx context.Context, c config, log *slog.Logger) error {
 	return nil
 }
 
-func run(ctx context.Context, c config, log *slog.Logger) error {
+// writeRated runs the rated record writer (holder.RatedWriter).
+func writeRated(ctx context.Context, c config, log *slog.Logger) error {
+	if c.archiveURL == "" {
+		return errors.New("-write-rated needs CGR_BILLING_ARCHIVE_URL")
+	}
+	pool, err := pgxpool.New(ctx, c.archiveURL)
+	if err != nil {
+		return fmt.Errorf("connect to the StorDB: %w", err)
+	}
+	defer pool.Close()
+	if err := holder.PrepareRated(ctx, pool); err != nil {
+		return fmt.Errorf("prepare the rated record tables: %w", err)
+	}
+	nc, err := connectNATS(c)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return err
+	}
+	stream, err := js.Stream(ctx, holder.RatedStream)
+	if err != nil {
+		return fmt.Errorf("stream %s: %w", holder.RatedStream, err)
+	}
+	w := &holder.RatedWriter{Pool: pool, Stream: stream, Consumer: c.ratedConsumer, Batch: c.ratedBatch, Log: log}
+	return w.Run(ctx)
+}
+
+// connectNATS connects with the configured credentials and certificates.
+func connectNATS(c config) (*nats.Conn, error) {
 	if (c.natsCert == "") != (c.natsKey == "") {
-		return errors.New("-nats-cert and -nats-key go together")
+		return nil, errors.New("-nats-cert and -nats-key go together")
 	}
 	var opts []nats.Option
 	if c.natsCreds != "" {
@@ -139,7 +181,15 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	}
 	nc, err := nats.Connect(c.natsURL, opts...)
 	if err != nil {
-		return fmt.Errorf("connect to NATS: %w", err)
+		return nil, fmt.Errorf("connect to NATS: %w", err)
+	}
+	return nc, nil
+}
+
+func run(ctx context.Context, c config, log *slog.Logger) error {
+	nc, err := connectNATS(c)
+	if err != nil {
+		return err
 	}
 	defer nc.Close()
 	js, err := jetstream.New(nc)
@@ -209,12 +259,13 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents,
 			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
 			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
-		Conn:        nc,
-		TickEvery:   c.tickEvery,
-		Lease:       &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
-		Log:         log,
-		CallTimeout: c.callTimeout,
-		MaxBackoff:  c.maxBackoff,
+		Conn:         nc,
+		PublishRated: c.publishRated,
+		TickEvery:    c.tickEvery,
+		Lease:        &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
+		Log:          log,
+		CallTimeout:  c.callTimeout,
+		MaxBackoff:   c.maxBackoff,
 	}
 	if c.archiveURL != "" {
 		pool, err := pgxpool.New(ctx, c.archiveURL)

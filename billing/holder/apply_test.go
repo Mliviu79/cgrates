@@ -84,7 +84,7 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 			place := placeStep(fmt.Sprint(ev[utils.Category]))
 			cost = float64(ev[utils.Usage].(time.Duration)) * float64(place) / amountScale
 		}
-		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.Cost: cost}}}
+		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.RunID: ev[utils.RunID], utils.Cost: cost}}}
 	}
 	if p, ok := args.(*utils.AttrSetRatingProfile); ok {
 		delete(f.lost, p.Subject)

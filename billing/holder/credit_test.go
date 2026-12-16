@@ -84,6 +84,7 @@ type fakePublisher struct {
 	commandAccounts []contract.AccountRef
 	reasons         []string // each command's reason
 	charges         []contract.Charge
+	rated           []RatedRecord
 	fills           []contract.Fill
 }
 
@@ -92,8 +93,9 @@ func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
 	return nil
 }
 
-func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge) error {
+func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge, rated []RatedRecord) error {
 	p.charges = append(p.charges, cs...)
+	p.rated = append(p.rated, rated...)
 	return nil
 }
 

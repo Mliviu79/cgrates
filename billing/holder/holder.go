@@ -50,6 +50,9 @@ type Holder struct {
 	MaxBackoff time.Duration
 	// Archive, when set, moves quiet calls' evidence out of Redis and back for a late line.
 	Archive *Archiver
+	// PublishRated publishes the engine's rated records (RatedSubject) with each message's charges, for an engine
+	// that does not store them itself (store_cdrs false).
+	PublishRated bool
 
 	// applying keeps a message's apply and an archive sweep apart.
 	applying sync.Mutex
@@ -238,11 +241,22 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		var waits bool
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
 		refused, taken = nil, nil // what an earlier attempt found is found again
-		charges, applyErr := apply(ctx, h.Engine, st, msg)
+		eng, rated := h.Engine, (*ratedEngine)(nil)
+		if h.PublishRated {
+			rated = &ratedEngine{Engine: h.Engine}
+			eng = rated
+		}
+		records := func() []RatedRecord {
+			if rated == nil {
+				return nil
+			}
+			return rated.taken()
+		}
+		charges, applyErr := apply(ctx, eng, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
-			if !st.tookMoney(0) { // rated only: nothing moved, a plain refusal
-				return nil
+			if !st.tookMoney(0) { // rated only: nothing moved, a plain refusal; what was rated is kept
+				return h.Credit.Out.Charged(ctx, nil, records())
 			}
 			// money already taken is published like any charge and the refusal told; the message is then kept
 			// with its outcome and the position moves. A replay asks the engine again: the charges made are
@@ -262,7 +276,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 				return fmt.Errorf("list the call %s as busy: %w", call, err)
 			}
 		}
-		if err := h.Credit.Out.Charged(ctx, charges); err != nil {
+		if err := h.Credit.Out.Charged(ctx, charges, records()); err != nil {
 			return err
 		}
 		for _, c := range charges {

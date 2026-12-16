@@ -1,0 +1,144 @@
+//go:build integration
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cgrates/cgrates/utils"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+// TestRatedWriterKeepsEachRecordOnce needs NATS with JetStream at BILLING_NATS (default 127.0.0.1:4222) and a Postgres
+// at BILLING_RATED_PG (default postgres://postgres:pg@127.0.0.1:5433/postgres) where it may make a database.
+//
+// A record is written once whatever how often it comes; one whose CGRID and run come again with other billing fields
+// is kept in rated_conflicts, the first left as it was; one that is no rated event, and one Postgres refuses (here a
+// tenant longer than its column), are kept in rated_rejected while the records beside them are written.
+func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
+	ctx := t.Context()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	admin, err := pgx.Connect(ctx, envOr("BILLING_RATED_PG", "postgres://postgres:pg@127.0.0.1:5433/postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	db := "rated_it_" + run
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Exec(context.Background(), "DROP DATABASE "+db+" WITH (FORCE)") })
+	cfg, err := pgxpool.ParseConfig(envOr("BILLING_RATED_PG", "postgres://postgres:pg@127.0.0.1:5433/postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Database = db
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	schema, err := os.ReadFile("../../data/storage/postgres/create_cdrs_tables.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(schema), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareRated(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	nc, err := nats.Connect(envOr("BILLING_NATS", "127.0.0.1:4222"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{Name: RatedStream, Subjects: []string{RatedSubject},
+		Retention: jetstream.WorkQueuePolicy, Discard: jetstream.DiscardNew, MaxBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(ctx); err != nil {
+		t.Fatal(err)
+	}
+	record := func(id, tenant string, cost float64) map[string]any {
+		return map[string]any{utils.CGRID: utils.Sha1(run + id), utils.RunID: utils.MetaDefault,
+			utils.OriginID: id, utils.OriginHost: "billing", utils.ToR: utils.MetaGeneric,
+			utils.RequestType: utils.MetaPostpaid, utils.Tenant: tenant, utils.AccountField: "acc-1",
+			utils.Subject: "sheet", utils.Category: "text_in", utils.Destination: utils.MetaAny,
+			utils.SetupTime: "2026-12-16T20:00:00Z", utils.AnswerTime: "2026-12-16T20:00:00Z",
+			utils.Usage: int64(1000), utils.Cost: cost}
+	}
+	publish := func(msgID string, ev any) {
+		t.Helper()
+		data, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: RatedSubject, Data: data,
+			Header: nats.Header{jetstream.MsgIDHeader: []string{msgID}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("a-1", record("a", "r-acme", 0.5))
+	publish("a-2", record("a", "r-acme", 0.5)) // the same record again, past the stream's duplicate check
+	publish("b-1", record("b", "r-acme", 0.25))
+	publish("a-3", record("a", "r-acme", 0.7)) // the same CGRID and run, another cost
+	publish("bad", map[string]any{utils.CGRID: "x", utils.Usage: "not a duration"})
+	publish("long", record("c", strings.Repeat("t", 100), 0.1)) // longer than cdrs.tenant
+	publish("d-1", record("d", "r-acme", 0.1))
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- (&RatedWriter{Pool: pool, Stream: stream, Consumer: "rated-it-" + run, Batch: 200,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil))}).Run(runCtx)
+	}()
+	count := func(q string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, err := stream.Info(ctx); err == nil && info.State.Msgs == 0 && count(`SELECT count(*) FROM cdrs`) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if n := count(`SELECT count(*) FROM cdrs`); n != 3 {
+		t.Errorf("%d records written, want 3 (a, b, d)", n)
+	}
+	if n := count(`SELECT count(*) FROM cdrs WHERE origin_id = 'a' AND cost = 0.5`); n != 1 {
+		t.Errorf("record a: %d as first sent, want 1", n)
+	}
+	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 1 {
+		t.Errorf("%d conflicts, want 1 (a with another cost)", n)
+	}
+	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long')`); n != 2 {
+		t.Errorf("%d rejected, want 2 (not an event, too long a tenant)", n)
+	}
+}

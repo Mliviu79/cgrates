@@ -61,9 +61,12 @@ func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 
 // Charged implements Publisher: the charge key is the message id, so the stream drops a resend within its
 // duplicate window; a reader keeps one charge per key for any resend after it. The charges go out together and their
-// acknowledgements are awaited once, so a message pays one stream round trip however many charges it made.
-func (p *NATSPublisher) Charged(ctx context.Context, cs []contract.Charge) error {
-	acks := make([]jetstream.PubAckFuture, 0, len(cs))
+// acknowledgements are awaited once, so a message pays one stream round trip however many charges it made. Its rated
+// records go out with them (id: CGRID/run), awaited in the same wait: a stream full of records not yet written
+// refuses them, and the holder waits rather than lose one.
+func (p *NATSPublisher) Charged(ctx context.Context, cs []contract.Charge, rated []RatedRecord) error {
+	acks := make([]jetstream.PubAckFuture, 0, len(cs)+len(rated))
+	names := make([]string, 0, len(cs)+len(rated))
 	for _, c := range cs {
 		b, err := json.Marshal(c)
 		if err != nil {
@@ -73,13 +76,20 @@ func (p *NATSPublisher) Charged(ctx context.Context, cs []contract.Charge) error
 		if err != nil {
 			return fmt.Errorf("publish charge %s: %w", c.Key, err)
 		}
-		acks = append(acks, ack)
+		acks, names = append(acks, ack), append(names, "charge "+c.Key)
+	}
+	for _, r := range rated {
+		ack, err := p.JS.PublishMsgAsync(traced(ctx, RatedSubject, r.Data), jetstream.WithMsgID(r.ID))
+		if err != nil {
+			return fmt.Errorf("publish rated record %s: %w", r.ID, err)
+		}
+		acks, names = append(acks, ack), append(names, "rated record "+r.ID)
 	}
 	for i, ack := range acks {
 		select {
 		case <-ack.Ok():
 		case err := <-ack.Err():
-			return fmt.Errorf("publish charge %s: %w", cs[i].Key, err)
+			return fmt.Errorf("publish %s: %w", names[i], err)
 		case <-ctx.Done():
 			return ctx.Err()
 		}

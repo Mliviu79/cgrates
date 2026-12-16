@@ -235,3 +235,30 @@ func TestALineRefreshesThePayersItCharged(t *testing.T) {
 			pos.refused, payers, read)
 	}
 }
+
+// With PublishRated, the engine's rated records of a message go out with its charges, one per charging request.
+func TestHandlePublishesTheRatedRecordsWithTheCharges(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1}
+	pos := &fakePositions{}
+	h := newTestHolder(eng, pos)
+	h.PublishRated = true
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
+		t.Fatal(err)
+	}
+	pub := h.Credit.Out.(*fakePublisher)
+	requests := 0
+	for _, c := range eng.calls {
+		if c.method == utils.CDRsV2ProcessEvent {
+			requests++
+		}
+	}
+	if len(pub.charges) == 0 || len(pub.rated) != requests {
+		t.Fatalf("%d charges, %d rated records for %d charging requests; want one record per request",
+			len(pub.charges), len(pub.rated), requests)
+	}
+	for _, r := range pub.rated {
+		if !strings.HasSuffix(r.ID, "/"+utils.MetaDefault) || !strings.Contains(string(r.Data), `"Cost"`) {
+			t.Errorf("rated record %s %s: want CGRID/run and the rated event", r.ID, r.Data)
+		}
+	}
+}

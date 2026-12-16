@@ -3,6 +3,8 @@
 # message (from the holder's debug counters), and CPU and allocation profiles of the holder and the engine taken
 # while the calls apply. Same throwaway containers and ports as bench.sh. Results in run/prof-<label>/.
 # usage: ./prof.sh <label> [calls, default 1000]
+# RATED=1: the engine stores no rated records (store_cdrs false); the holder publishes them (-publish-rated) and the
+# rated record writer (cgr-billing -write-rated) keeps them in the StorDB.
 set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
 out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
 CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
@@ -12,7 +14,8 @@ cp "$root"/data/storage/postgres/create_cdrs_tables.sql "$root"/data/storage/pos
   "$root"/billing/engine/postgres.sql run/sql/
 export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
-stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
+rated=${RATED:-0}; holderflags=""; [ "$rated" = 1 ] && holderflags="-publish-rated"
+stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
 stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
 docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
@@ -20,10 +23,12 @@ docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
 ./bin/cgr-billing -prepare-stordb run/sql >/dev/null 2>&1 || { echo "prepare-stordb failed"; exit 1; }
 cp engine.json run/conf/cgrates.json
+[ "$rated" = 1 ] && sed -i 's/"store_cdrs": true/"store_cdrs": false/' run/conf/cgrates.json
 (./bin/cgr-engine -config_path=run/conf -logger='*stdout' > "$out/engine.log" 2>&1 &); sleep 4
 ./bin/load setup >/dev/null && (./bin/load prices > "$out/prices.log" 2>&1 &)
 (./bin/cgr-billing -nats nats://127.0.0.1:24222 -engine 127.0.0.1:32013 -redis 127.0.0.1:26379 -redis-db 10 \
-  -name throughput -debug-addr 127.0.0.1:36060 > "$out/holder.log" 2>&1 &); sleep 3
+  -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
+[ "$rated" = 1 ] && (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
 ./bin/load accounts -accounts 1000; sleep 10
 vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }
 before=$(vars)
@@ -43,5 +48,7 @@ d=[x-y for x,y in zip(a,b)]
 print(f"messages {n}: redis round trips/msg {d[0]/n:.1f}, redis commands/msg {d[1]/n:.1f}, engine calls/msg {d[2]/n:.2f}, alloc KB/msg {d[3]/n/1024:.1f}, mallocs/msg {d[4]/n:.0f}")
 PY
 echo "throughput: $(tail -1 "$out/watch.log")" | tee -a "$out/summary.txt"
+sleep 5; cdrs=$(docker exec cgrtp-pg psql -U postgres -d cgrates -tAc "SELECT count(*) FROM cdrs")
+echo "rated records in cdrs: $cdrs (rated=$rated)" | tee -a "$out/summary.txt"
 echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu" | tee -a "$out/summary.txt"
 stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1

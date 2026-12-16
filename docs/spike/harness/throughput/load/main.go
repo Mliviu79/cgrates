@@ -54,7 +54,10 @@ func main() {
 	switch mode {
 	case "setup":
 		for _, s := range []jetstream.StreamConfig{{Name: "BILLING", Subjects: []string{"billing.in.>"}, Storage: jetstream.FileStorage},
-			{Name: "BILLING_OUT", Subjects: []string{"billing.out.>"}, Storage: jetstream.FileStorage}} {
+			{Name: "BILLING_OUT", Subjects: []string{"billing.out.>"}, Storage: jetstream.FileStorage},
+			// rated records waiting for the writer (-publish-rated): work queue, refuses more once full
+			{Name: "BILLING_RATED", Subjects: []string{"billing.rated"}, Storage: jetstream.FileStorage,
+				Retention: jetstream.WorkQueuePolicy, Discard: jetstream.DiscardNew, MaxBytes: 1 << 30}} {
 			_, err := js.CreateOrUpdateStream(ctx, s)
 			must(err)
 		}

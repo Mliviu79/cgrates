@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"testing"
 	"time"
 
@@ -18,11 +19,13 @@ type fakeCreditStore struct {
 	settings map[contract.AccountRef]Settings
 	spent    map[string]float64
 	seen     map[string]bool
+	reserved map[contract.AccountRef]map[string]Reservation
 }
 
 func newFakeCreditStore() *fakeCreditStore {
 	return &fakeCreditStore{calls: map[string]Call{}, settings: map[contract.AccountRef]Settings{},
-		spent: map[string]float64{}, seen: map[string]bool{}}
+		spent: map[string]float64{}, seen: map[string]bool{},
+		reserved: map[contract.AccountRef]map[string]Reservation{}}
 }
 
 func (s *fakeCreditStore) Spent(_ context.Context, key string) (float64, error) {
@@ -506,4 +509,21 @@ func TestFinalReportEndsTheCall(t *testing.T) {
 	if call == nil || call.EndedAt.IsZero() {
 		t.Fatalf("call %+v after its final report, want ended", call)
 	}
+}
+
+func (s *fakeCreditStore) Reservations(_ context.Context, a contract.AccountRef) (map[string]Reservation, error) {
+	return maps.Clone(s.reserved[a]), nil
+}
+
+func (s *fakeCreditStore) PutReservation(_ context.Context, a contract.AccountRef, id string, r Reservation) error {
+	if s.reserved[a] == nil {
+		s.reserved[a] = map[string]Reservation{}
+	}
+	s.reserved[a][id] = r
+	return nil
+}
+
+func (s *fakeCreditStore) DropReservation(_ context.Context, a contract.AccountRef, id string) error {
+	delete(s.reserved[a], id)
+	return nil
 }

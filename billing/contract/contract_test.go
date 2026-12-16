@@ -257,3 +257,50 @@ func TestLimitsAreChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReservationFixturesDecodeAndEncodeUnchanged(t *testing.T) {
+	for path, decode := range map[string]func([]byte) (any, error){
+		"reserve/request.json": func(b []byte) (any, error) { return DecodeReserveRequest(b) },
+		"reserve/release.json": func(b []byte) (any, error) { return DecodeReleaseRequest(b) },
+		"reserve/reply.json": func(b []byte) (any, error) {
+			var r ReserveReply
+			return &r, json.Unmarshal(b, &r)
+		},
+		"reserve/refused.json": func(b []byte) (any, error) {
+			var r ReserveReply
+			return &r, json.Unmarshal(b, &r)
+		},
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := decode(data)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			again, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want, got map[string]any
+			if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(again, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("encoded again as\n%s\nwant\n%s", again, data)
+			}
+		})
+	}
+	for _, bad := range []string{`{"v":1,"id":"r","tenant":"t","account":"a","metric":"m","quantity":"0"}`,
+		`{"v":1,"tenant":"t","account":"a","metric":"m","quantity":"1"}`,
+		`{"v":1,"id":"r","tenant":"t","account":"a","quantity":"1"}`} {
+		if _, err := DecodeReserveRequest([]byte(bad)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: %v, want invalid", bad, err)
+		}
+	}
+}

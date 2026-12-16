@@ -89,6 +89,12 @@ type CreditStore interface {
 	// for keep (0: for good); it returns the total and whether it added.
 	AddSpent(ctx context.Context, key, chargeKey string, amount float64, keep, seen time.Duration) (float64, bool,
 		error)
+	// Reservations reads an account's reservations by id, lapsed ones included.
+	Reservations(ctx context.Context, a contract.AccountRef) (map[string]Reservation, error)
+	// PutReservation keeps a reservation; an account's reservations go once none was kept for ReservationLapse.
+	PutReservation(ctx context.Context, a contract.AccountRef, id string, r Reservation) error
+	// DropReservation lets a reservation go; an unknown one is already gone.
+	DropReservation(ctx context.Context, a contract.AccountRef, id string) error
 }
 
 // Publisher carries the credit states out.

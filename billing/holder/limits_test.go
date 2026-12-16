@@ -58,3 +58,74 @@ func TestUsageCountsOnceAgainstLimitsAndTells(t *testing.T) {
 		t.Fatalf("notices\n%v\nwant\n%v", got, want)
 	}
 }
+
+// Reservations hold a metric's quantity against its limits: two services asking for the last 100 units get 100
+// between them; a line naming its reservation counts once and lets it go; a release lets go of an unused one; a
+// lapsed one holds nothing. A limit per line refuses a quantity over it, and a metric no limit counts is allowed.
+func TestReservationsHoldTheLastUnitsOnce(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 100
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Limits: []contract.Limit{
+			{Metric: "input_text", Period: contract.PeriodRequest, Max: "2000"},
+			{Metric: "tool_calls", Period: contract.PeriodCycle, Max: "1000"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	reserve := func(id, metric, qty string, at time.Time) contract.ReserveReply {
+		t.Helper()
+		r, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: id, Tenant: "platform",
+			Account: "a", Metric: metric, Quantity: contract.Decimal(qty)}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	use := func(line, reservation, count string) {
+		t.Helper()
+		if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: line, Tenant: "platform", Account: "a",
+			OccurredAt: now, Dimension: "tool_calls", Count: contract.Decimal(count),
+			Reservation: reservation}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use("l0", "", "900")
+	if r := reserve("r1", "tool_calls", "100", now); !r.Allowed || r.Remaining != "0" || r.Period != "cycle" {
+		t.Fatalf("first: %+v", r)
+	}
+	if r := reserve("r2", "tool_calls", "100", now); r.Allowed || r.Refused != contract.RefusedLimit ||
+		r.Remaining != "0" {
+		t.Fatalf("second: %+v, want refused with nothing left", r)
+	}
+	if r := reserve("r1", "tool_calls", "100", now); !r.Allowed || r.Remaining != "0" {
+		t.Fatalf("asked again: %+v, want the same answer", r)
+	}
+	// the line uses r1: counted once, the hold gone
+	use("l1", "r1", "60")
+	if r := reserve("r3", "tool_calls", "41", now); r.Allowed || r.Remaining != "40" {
+		t.Fatalf("after the line: %+v, want 40 left", r)
+	}
+	if r := reserve("r4", "tool_calls", "40", now); !r.Allowed {
+		t.Fatalf("40: %+v", r)
+	}
+	if err := f.credit.Release(t.Context(), &contract.ReleaseRequest{V: 1, ID: "r4", Tenant: "platform",
+		Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := reserve("r5", "tool_calls", "30", now); !r.Allowed || r.Remaining != "10" {
+		t.Fatalf("after the release: %+v", r)
+	}
+	if r := reserve("r6", "tool_calls", "40", now.Add(contract.ReservationLapse)); !r.Allowed {
+		t.Fatalf("after r5 lapsed: %+v", r)
+	}
+	if r := reserve("p1", "input_text", "2001", now); r.Allowed || r.Period != "request" || r.Remaining != "2000" {
+		t.Fatalf("over a line's limit: %+v", r)
+	}
+	if r := reserve("p2", "input_text", "2000", now); !r.Allowed || r.Remaining != "0" {
+		t.Fatalf("a line's limit: %+v", r)
+	}
+	if r := reserve("o1", "output_text", "99999", now); !r.Allowed || r.Remaining != "" {
+		t.Fatalf("no limit: %+v", r)
+	}
+}

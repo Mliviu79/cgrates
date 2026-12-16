@@ -124,6 +124,9 @@ type Usage struct {
 	// stamp (Stamp).
 	CardVersion          string `json:"card_version,omitempty"`
 	WholesaleCardVersion string `json:"wholesale_card_version,omitempty"`
+	// Reservation is the id of the reservation (ReserveRequest) this line uses: counting the line against the
+	// account's limits lets the reservation go.
+	Reservation string `json:"reservation,omitempty"`
 }
 
 // Billing methods: how an account pays for its calls, kept by billing (Account.BillingMethod), never by the line.
@@ -791,12 +794,92 @@ const (
 	SubjectGrantReport = "billing.grant.report"
 )
 
+// Reservation subjects: request/reply, answered by the active holder only. Before an action whose metric a plan
+// limits, a service reserves the quantity (ReserveRequest); the usage line naming the reservation lets it go once
+// counted, and a release (ReleaseRequest) lets go of one never used. An unused reservation lapses after
+// ReservationLapse.
+const (
+	SubjectReserve = "billing.limit.reserve"
+	SubjectRelease = "billing.limit.release"
+)
+
+// ReservationLapse is how long a reservation holds its quantity when no line uses it and no release comes.
+const ReservationLapse = 10 * time.Minute
+
+// ReserveRequest asks to hold Quantity of a metric on an account against its plan's limits: a limit per usage line
+// against the quantity alone, a call's (when CallID names one) and a day's, week's or cycle's against what was used
+// and is held. ID is the caller's, unique per account: asking again with it answers the same without holding twice.
+type ReserveRequest struct {
+	V        int     `json:"v"`
+	ID       string  `json:"id"`
+	Tenant   string  `json:"tenant"`
+	Account  string  `json:"account"`
+	Metric   string  `json:"metric"`
+	Quantity Decimal `json:"quantity"`
+	CallID   string  `json:"call_id,omitempty"`
+}
+
+// ReserveReply says whether the quantity is held. Remaining is what the tightest limit of the metric has left once
+// it is (absent when no limit counts it), Period that limit's period; Refused says why not (RefusedLimit,
+// RefusedInvalid).
+type ReserveReply struct {
+	V          int       `json:"v"`
+	Allowed    bool      `json:"allowed"`
+	Remaining  Decimal   `json:"remaining,omitempty"`
+	Period     string    `json:"period,omitempty"`
+	ValidUntil time.Time `json:"valid_until,omitzero"`
+	Refused    string    `json:"refused,omitempty"`
+}
+
+// ReleaseRequest lets go of a reservation that no line will use.
+type ReleaseRequest struct {
+	V       int    `json:"v"`
+	ID      string `json:"id"`
+	Tenant  string `json:"tenant"`
+	Account string `json:"account"`
+}
+
+// DecodeReserveRequest reads and checks a reservation request.
+func DecodeReserveRequest(data []byte) (*ReserveRequest, error) {
+	var m ReserveRequest
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if err := missing(map[string]string{"id": m.ID, "tenant": m.Tenant, "account": m.Account,
+		"metric": m.Metric}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if !m.Quantity.positive() {
+		return nil, fmt.Errorf("%w: quantity %q is not above zero", ErrInvalid, m.Quantity)
+	}
+	return &m, nil
+}
+
+// DecodeReleaseRequest reads and checks a release.
+func DecodeReleaseRequest(data []byte) (*ReleaseRequest, error) {
+	var m ReleaseRequest
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if err := missing(map[string]string{"id": m.ID, "tenant": m.Tenant, "account": m.Account}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return &m, nil
+}
+
 // Refusal reasons of a grant.
 const (
 	RefusedInsufficientCredit = "insufficient_credit"
 	RefusedBudget             = "budget_exhausted" // a budget of the account or of one of the call's resources is spent
 	RefusedSuspended          = "suspended"
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
+	RefusedLimit              = "limit_reached"   // (a reservation) the quantity is past a limit of the metric
 )
 
 // GrantRequest asks for call time on an account in the low state; the key is (CallID, Seq).

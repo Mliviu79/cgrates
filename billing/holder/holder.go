@@ -311,7 +311,7 @@ func (h *Holder) credit(ctx context.Context, msg any) error {
 	return nil
 }
 
-// answerGrants answers grant requests and reports until the subscriptions are closed.
+// answerGrants answers grant requests and reports, reservations and releases, until the subscriptions are closed.
 func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error) {
 	grantSub, err := h.Conn.Subscribe(contract.SubjectGrant, func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "grant", m.Header)
@@ -369,7 +369,51 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grantSub.Unsubscribe())
 	}
-	return []*nats.Subscription{grantSub, reports}, nil
+	reserves, err := h.Conn.Subscribe(contract.SubjectReserve, func(m *nats.Msg) {
+		ctx, span := telemetry.Received(ctx, "reserve", m.Header)
+		defer span.End()
+		req, err := contract.DecodeReserveRequest(m.Data)
+		if err != nil {
+			h.respond(m, contract.ReserveReply{V: contract.Version, Refused: contract.RefusedInvalid})
+			return
+		}
+		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		reply, err := h.Credit.Reserve(callCtx, req, time.Now())
+		cancel()
+		if err != nil {
+			telemetry.Fail(span, err)
+			h.Log.ErrorContext(ctx, "reservation failed", "error", err)
+			return // no answer: the caller asks again with the same id
+		}
+		h.respond(m, reply)
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("answer reservations: %w", err), grantSub.Unsubscribe(),
+			reports.Unsubscribe())
+	}
+	releases, err := h.Conn.Subscribe(contract.SubjectRelease, func(m *nats.Msg) {
+		ctx, span := telemetry.Received(ctx, "release", m.Header)
+		defer span.End()
+		req, err := contract.DecodeReleaseRequest(m.Data)
+		if err != nil {
+			h.respond(m, map[string]any{"v": contract.Version, "ok": false, "error": err.Error()})
+			return
+		}
+		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		err = h.Credit.Release(callCtx, req)
+		cancel()
+		if err != nil {
+			telemetry.Fail(span, err)
+			h.Log.ErrorContext(ctx, "release failed", "error", err)
+			return // no answer: the caller may send it again
+		}
+		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("answer releases: %w", err), grantSub.Unsubscribe(),
+			reports.Unsubscribe(), reserves.Unsubscribe())
+	}
+	return []*nats.Subscription{grantSub, reports, reserves, releases}, nil
 }
 
 func (h *Holder) respond(m *nats.Msg, body any) {

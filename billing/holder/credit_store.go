@@ -124,3 +124,47 @@ func (r *RedisCredit) AddSpent(ctx context.Context, key, chargeKey string, amoun
 	total, err := strconv.ParseFloat(s, 64)
 	return total, added == 1, err
 }
+
+func (r *RedisCredit) reservationsKey(a contract.AccountRef) string {
+	return r.Prefix + "reserved:" + a.Tenant + ":" + a.Account
+}
+
+// Reservations implements CreditStore.
+func (r *RedisCredit) Reservations(ctx context.Context, a contract.AccountRef) (map[string]Reservation, error) {
+	all, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.reservationsKey(a)).Build()).AsStrMap()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Reservation, len(all))
+	for id, s := range all {
+		var v Reservation
+		if err := json.Unmarshal([]byte(s), &v); err != nil {
+			return nil, err
+		}
+		out[id] = v
+	}
+	return out, nil
+}
+
+// PutReservation implements CreditStore: the account's hash lives ReservationLapse past its last reservation, and
+// a lapsed one in it is dropped with it.
+func (r *RedisCredit) PutReservation(ctx context.Context, a contract.AccountRef, id string, v Reservation) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	key := r.reservationsKey(a)
+	for _, res := range r.Client.DoMulti(ctx,
+		r.Client.B().Hset().Key(key).FieldValue().FieldValue(id, string(b)).Build(),
+		r.Client.B().Pexpire().Key(key).Milliseconds(contract.ReservationLapse.Milliseconds()).Build()) {
+		if err := res.Error(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DropReservation implements CreditStore.
+func (r *RedisCredit) DropReservation(ctx context.Context, a contract.AccountRef, id string) error {
+	return r.Client.Do(ctx, r.Client.B().Hdel().Key(r.reservationsKey(a)).Field(id).Build()).Error()
+}

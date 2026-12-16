@@ -117,3 +117,34 @@ func TestRedisAccruesAChargeOnce(t *testing.T) {
 		t.Fatalf("accrual %+v (%v), want %+v", got, err, first)
 	}
 }
+
+func TestRedisKeepsAnAccountsReservations(t *testing.T) {
+	ctx := t.Context()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	st := &RedisCredit{Client: rc, Prefix: "reserve_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	until := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	if err := st.PutReservation(ctx, ref, "r1", Reservation{Metric: "tool_calls", Keys: []string{"k"}, Quantity: 2,
+		Until: until, Remaining: "8", Period: "cycle"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Reservations(ctx, ref)
+	if err != nil || len(got) != 1 || got["r1"].Quantity != 2 || !got["r1"].Until.Equal(until) {
+		t.Fatalf("reservations %+v (%v)", got, err)
+	}
+	ttl, err := rc.Do(ctx, rc.B().Pttl().Key(st.reservationsKey(ref)).Build()).AsInt64()
+	if err != nil || ttl <= 0 || ttl > contract.ReservationLapse.Milliseconds() {
+		t.Fatalf("ttl %d (%v)", ttl, err)
+	}
+	if err := st.DropReservation(ctx, ref, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Reservations(ctx, ref); err != nil || len(got) != 0 {
+		t.Fatalf("after drop %+v (%v)", got, err)
+	}
+}

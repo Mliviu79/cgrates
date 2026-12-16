@@ -105,6 +105,7 @@ func TestDecodeRefusesMissingVersion(t *testing.T) {
 func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 	for path, msg := range map[string]any{"out/charge.json": new(Charge), "out/charge_rated.json": new(Charge),
 		"out/charge_debits.json": new(Charge), "out/charge_adjustment.json": new(Charge),
+		"out/charge_evidence_missing.json": new(Charge), "out/notice_partially_applied.json": new(Notice),
 		"out/entitlement.json":         new(Entitlement),
 		"out/entitlement_options.json": new(Entitlement), "out/entitlement_reseller_customer.json": new(Entitlement),
 		"out/notice_credit_state.json": new(Notice), "out/notice_budget_warning.json": new(Notice),

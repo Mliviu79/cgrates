@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"acc-1","kind":"partially_applied","call_id":"01JF8Z5Q3T","line":"01JF8Z5Q3T/llm/text_in","provider":"openai","model":"gpt-4o-mini","dimension":"text_in","reason":"refused: 01JF8Z5Q3T/llm/text_in/w: account platform/acc-acme: ACCOUNT_NOT_FOUND","charges":["01JF8Z5Q3T/llm/text_in"],"at":"2026-12-16T20:40:00Z"}

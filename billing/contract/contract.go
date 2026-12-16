@@ -1028,6 +1028,10 @@ type Charge struct {
 	ProviderCost Decimal    `json:"provider_cost,omitempty"`
 	// Debits say which credits a billed charge was taken from, in the order spent.
 	Debits []Debit `json:"debits,omitempty"`
+	// EvidenceMissing marks a billed charge answered from a money record kept before records held which balances
+	// paid: it has a cost and no Debits. Its key was charged before; the system of record keeps that charge and holds
+	// this one for an operator rather than read it as a charge that took nothing.
+	EvidenceMissing bool `json:"evidence_missing,omitempty"`
 	// Adjustment is what the row's earlier lines in the same accumulation paid above the volume tier this line
 	// reached: owed back to the account, which the system of record posts as a credit (source adjustment). Earlier
 	// lines are never charged again; a tier priced higher than the one before has the line pay the difference in its
@@ -1119,6 +1123,10 @@ const (
 	NoticeUsageUnpriced  = "usage_unpriced" // a usage line moved no money: its card has no price for it, or it was refused
 	// NoticeUsageWaiting: a call's usage lines have waited an hour for the call's answer or end, which price them.
 	NoticeUsageWaiting = "usage_waiting"
+	// NoticePartiallyApplied: a usage line took money from some of its payers and was refused for another: Charges
+	// names the charges made (published as any charge), Line the line and Reason the refusal. What it did not take is
+	// never taken again by the line: a repair is an operator's own operation.
+	NoticePartiallyApplied = "partially_applied"
 )
 
 // Notice tells an account's owner its credit changed.
@@ -1145,12 +1153,14 @@ type Notice struct {
 	Used  string  `json:"used,omitempty"`
 	// Line, Provider, Model, Dimension and Reason describe a usage line no card priced; CallID, Line (the first) and
 	// Lines (how many) describe a call's waiting lines.
-	CallID    string    `json:"call_id,omitempty"`
-	Lines     int       `json:"lines,omitempty"`
-	Line      string    `json:"line,omitempty"`
-	Provider  string    `json:"provider,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Dimension string    `json:"dimension,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	At        time.Time `json:"at"`
+	CallID    string `json:"call_id,omitempty"`
+	Lines     int    `json:"lines,omitempty"`
+	Line      string `json:"line,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Dimension string `json:"dimension,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	// Charges are the keys of the charges a partially applied line made.
+	Charges []string  `json:"charges,omitempty"`
+	At      time.Time `json:"at"`
 }

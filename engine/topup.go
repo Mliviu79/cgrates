@@ -88,7 +88,7 @@ func topUpOnceLocked(accID, balanceID string, value float64, req moneyRequest, n
 	}
 	balance.AddValue(value - filled)
 	if err = dm.setAccountsWithRecord([]*Account{acc},
-		&MoneyRecord{Key: req.Key, Hash: req.Hash, Filled: filled, CreatedAt: time.Now()}); err != nil {
+		(&MoneyRecord{Key: req.Key, Hash: req.Hash, Filled: filled, CreatedAt: time.Now()}).sealed()); err != nil {
 		return 0, err
 	}
 	return filled, nil

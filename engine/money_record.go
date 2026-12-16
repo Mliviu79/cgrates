@@ -6,6 +6,7 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -26,6 +27,52 @@ type MoneyRecord struct {
 	// Filled is what a top-up put into the account's negative default balance before the balance it named.
 	Filled    float64 `json:",omitempty"`
 	CreatedAt time.Time
+	// Version is the record format: 0 before results were hashed, moneyRecordVersion since.
+	Version int `json:",omitempty"`
+	// ResultHash is the hash of what the request did (resultHash): its cost, the balances it debited from what to
+	// what, and what a top-up filled. Hash tells a request apart; ResultHash verifies the answer a repeat gets.
+	ResultHash string `json:",omitempty"`
+}
+
+// moneyRecordVersion is the format of the records written now: a request hash and a result hash.
+const moneyRecordVersion = 2
+
+// ErrMoneyRecordAltered is returned for a record whose result no longer matches its ResultHash: the evidence was
+// changed after it was written, so it answers nothing.
+var ErrMoneyRecordAltered = errors.New("MONEY_RECORD_ALTERED")
+
+// resultHash hashes what a request did as its record keeps it: the cost, and per debited balance its id, type and
+// value before and after, and what a top-up filled. Clock times are left out: a store may keep them at a coarser
+// precision than they were written with.
+func (rec *MoneyRecord) resultHash() string {
+	f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	fields := []string{strconv.Itoa(moneyRecordVersion), f(rec.Filled)}
+	if cc := rec.CallCost; cc != nil {
+		fields = append(fields, "cost", f(cc.Cost))
+		if as := cc.AccountSummary; as != nil {
+			fields = append(fields, "account", as.Tenant, as.AccountID)
+			for _, b := range as.BalanceSummaries {
+				fields = append(fields, b.UUID, b.ID, b.Type, f(b.Initial), f(b.Value))
+			}
+		}
+	}
+	return contentHash(fields...)
+}
+
+// sealed returns rec with its version and result hash set, ready to store.
+func (rec *MoneyRecord) sealed() *MoneyRecord {
+	rec.Version = moneyRecordVersion
+	rec.ResultHash = rec.resultHash()
+	return rec
+}
+
+// verified returns an error wrapping ErrMoneyRecordAltered when rec's result no longer matches its hash. Records
+// written before results were hashed (Version 0) have nothing to verify.
+func (rec *MoneyRecord) verified() error {
+	if rec.Version >= moneyRecordVersion && rec.resultHash() != rec.ResultHash {
+		return fmt.Errorf("%w: money record %s", ErrMoneyRecordAltered, rec.Key)
+	}
+	return nil
 }
 
 // moneyRequest is one charging request as its money record knows it: Key is its id, Hash the hash of its content.
@@ -106,6 +153,9 @@ func (dm *DataManager) recordOf(req moneyRequest) (*MoneyRecord, error) {
 	if err := rec.sameRequest(req); err != nil {
 		return nil, err
 	}
+	if err := rec.verified(); err != nil {
+		return nil, err
+	}
 	return rec, nil
 }
 
@@ -141,8 +191,8 @@ func (dm *DataManager) GetMoneyRecord(key string) (*MoneyRecord, error) {
 // setAccountsForRequest stores the accounts one charging request changed. With a MoneyWriter DataDB they are
 // stored together with the request's record, in one transaction; otherwise each account is stored on its own.
 func (dm *DataManager) setAccountsForRequest(accs []*Account, req moneyRequest, cc *CallCost) error {
-	return dm.setAccountsWithRecord(accs, &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc,
-		CreatedAt: time.Now()})
+	return dm.setAccountsWithRecord(accs, (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc,
+		CreatedAt: time.Now()}).sealed())
 }
 
 // setAccountsWithRecord stores accs together with rec, in one transaction, when the DataDB is a MoneyWriter and rec

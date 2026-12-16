@@ -40,6 +40,7 @@ func TestMoneyWrite(t *testing.T) {
 		"FailedWriteIsAskedAgainWhole":  testMoneyFailedWriteIsAskedAgainWhole,
 		"ReplayReturnsItsOwnEvidence":   testMoneyReplayReturnsItsOwnEvidence,
 		"OldRecordRepeatHasNoEvidence":  testMoneyOldRecordRepeatHasNoEvidence,
+		"AlteredRecordAnswersNothing":   testMoneyAlteredRecordAnswersNothing,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -610,5 +611,44 @@ func TestRedisMoneyRecordsExpire(t *testing.T) {
 	}
 	if got := ttl("expiring"); got <= 0 || got > time.Hour.Milliseconds() {
 		t.Errorf("record PTTL %d, want up to an hour", got)
+	}
+}
+
+// A record is written with the hash of its result, and a record whose result was changed since answers nothing: the
+// repeat is refused with ErrMoneyRecordAltered and charges nothing.
+func testMoneyAlteredRecordAnswersNothing(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	if _, err := moneyCD().DebitMonetary(nil, 2.5); err != nil {
+		t.Fatal(err)
+	}
+	req := moneyRequestOf(utils.ResponderDebitMonetary, moneyCD(), "2.5")
+	rec, err := dmMoney.GetMoneyRecord(req.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Version != moneyRecordVersion || rec.ResultHash == "" || rec.verified() != nil {
+		t.Fatalf("record version %d, result hash %q: want the current format, verified", rec.Version, rec.ResultHash)
+	}
+
+	_, dmMoney = newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	cd := moneyCD()
+	acc, err := dmMoney.GetAccount(cd.GetAccountKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	altered := (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: &CallCost{Cost: 2.5}}).sealed()
+	altered.CallCost.Cost = 0.5 // changed after it was hashed
+	mw, _ := dmMoney.moneyWriter()
+	if err := mw.SetAccountsWithRecordDrv([]*Account{acc}, altered); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := moneyCD().DebitMonetary(nil, 2.5); err == nil ||
+		!strings.Contains(err.Error(), ErrMoneyRecordAltered.Error()) {
+		t.Errorf("repeat answered by an altered record: %v, want %v", err, ErrMoneyRecordAltered)
+	}
+	if got := moneyBalance(t, dmMoney); got != 10 {
+		t.Errorf("balance %v, want 10 (nothing charged)", got)
 	}
 }

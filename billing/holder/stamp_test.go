@@ -424,7 +424,7 @@ func TestLinesWaitingForAnAnswerAreToldOnceThenPricedByIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
+	if err := h.handle(t.Context(), 0, 1, time.Now(), contract.SubjectUsage, data); err != nil {
 		t.Fatal(err)
 	}
 	out := h.Credit.Out.(*fakePublisher)
@@ -445,7 +445,7 @@ func TestLinesWaitingForAnAnswerAreToldOnceThenPricedByIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.handle(t.Context(), 1, 2, contract.SubjectCallAnswered, data); err != nil {
+	if err := h.handle(t.Context(), 1, 2, time.Now(), contract.SubjectCallAnswered, data); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.charges) != 1 || out.charges[0].Key != line.LineID {

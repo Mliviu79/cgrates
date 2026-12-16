@@ -61,10 +61,12 @@ func noPrice(v any) bool {
 }
 
 // idReused tells whether the engine's answer says the request reuses an id it has a money record of with other
-// content: the same line, credit or withdrawal sent again changed. It is neither charged again nor taken as the
-// earlier one, so the line is refused and kept for an operator.
+// content (the same line, credit or withdrawal sent again changed), or that the record's result was altered since it
+// was written. It is neither charged again nor taken as the earlier one, so the line is refused and kept for an
+// operator.
 func idReused(v any) bool {
-	return strings.Contains(fmt.Sprint(v), utils.ErrIDReused.Error())
+	s := fmt.Sprint(v)
+	return strings.Contains(s, utils.ErrIDReused.Error()) || strings.Contains(s, utils.ErrMoneyRecordAltered.Error())
 }
 
 // state is what the holder keeps beside the engine's money.

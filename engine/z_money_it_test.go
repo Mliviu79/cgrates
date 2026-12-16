@@ -615,7 +615,7 @@ func TestRedisMoneyRecordsExpire(t *testing.T) {
 }
 
 // A record is written with the hash of its result, and a record whose result was changed since answers nothing: the
-// repeat is refused with ErrMoneyRecordAltered and charges nothing.
+// repeat is refused with utils.ErrMoneyRecordAltered and charges nothing.
 func testMoneyAlteredRecordAnswersNothing(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
@@ -645,8 +645,8 @@ func testMoneyAlteredRecordAnswersNothing(t *testing.T, backend string) {
 		t.Fatal(err)
 	}
 	if _, err := moneyCD().DebitMonetary(nil, 2.5); err == nil ||
-		!strings.Contains(err.Error(), ErrMoneyRecordAltered.Error()) {
-		t.Errorf("repeat answered by an altered record: %v, want %v", err, ErrMoneyRecordAltered)
+		!strings.Contains(err.Error(), utils.ErrMoneyRecordAltered.Error()) {
+		t.Errorf("repeat answered by an altered record: %v, want %v", err, utils.ErrMoneyRecordAltered)
 	}
 	if got := moneyBalance(t, dmMoney); got != 10 {
 		t.Errorf("balance %v, want 10 (nothing charged)", got)

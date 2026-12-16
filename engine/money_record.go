@@ -6,7 +6,6 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -37,10 +36,6 @@ type MoneyRecord struct {
 // moneyRecordVersion is the format of the records written now: a request hash and a result hash.
 const moneyRecordVersion = 2
 
-// ErrMoneyRecordAltered is returned for a record whose result no longer matches its ResultHash: the evidence was
-// changed after it was written, so it answers nothing.
-var ErrMoneyRecordAltered = errors.New("MONEY_RECORD_ALTERED")
-
 // resultHash hashes what a request did as its record keeps it: the cost, and per debited balance its id, type and
 // value before and after, and what a top-up filled. Clock times are left out: a store may keep them at a coarser
 // precision than they were written with.
@@ -66,11 +61,11 @@ func (rec *MoneyRecord) sealed() *MoneyRecord {
 	return rec
 }
 
-// verified returns an error wrapping ErrMoneyRecordAltered when rec's result no longer matches its hash. Records
+// verified returns an error wrapping utils.ErrMoneyRecordAltered (the evidence was changed after it was written) when rec's result no longer matches its hash. Records
 // written before results were hashed (Version 0) have nothing to verify.
 func (rec *MoneyRecord) verified() error {
 	if rec.Version >= moneyRecordVersion && rec.resultHash() != rec.ResultHash {
-		return fmt.Errorf("%w: money record %s", ErrMoneyRecordAltered, rec.Key)
+		return fmt.Errorf("%w: money record %s", utils.ErrMoneyRecordAltered, rec.Key)
 	}
 	return nil
 }

@@ -77,6 +77,8 @@ var (
 	// ErrIDReused reports a request that reuses the id of an earlier one with other content: it is refused, neither
 	// applied again nor answered as a duplicate.
 	ErrIDReused = errors.New("ID_REUSED")
+	// ErrMoneyRecordAltered: a money record whose result no longer matches its result hash answers nothing.
+	ErrMoneyRecordAltered = errors.New("MONEY_RECORD_ALTERED")
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():                       ErrNoMoreData,

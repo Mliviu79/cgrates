@@ -245,7 +245,7 @@ func TestArchiverListsTheCallsAlreadyInRedis(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a := &Archiver{Client: rc, Prefix: prefix}
+	a := &Archiver{Client: rc, Prefix: prefix, Store: emptyArchive{}}
 	now := time.Now()
 	if err := a.Index(ctx, now); err != nil {
 		t.Fatal(err)
@@ -269,3 +269,12 @@ func TestArchiverListsTheCallsAlreadyInRedis(t *testing.T) {
 		t.Fatal("the calls were listed a second time")
 	}
 }
+
+// emptyArchive is an archive holding no call.
+type emptyArchive struct{}
+
+func (emptyArchive) Save(context.Context, string, Evidence, time.Time) error { return nil }
+
+func (emptyArchive) Load(context.Context, string) (*Evidence, error) { return nil, nil }
+
+func (emptyArchive) Calls(context.Context, func(string, time.Time) error) error { return nil }

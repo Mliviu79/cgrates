@@ -41,6 +41,8 @@ type CallArchive interface {
 	Save(ctx context.Context, call string, ev Evidence, at time.Time) error
 	// Load returns the call's stored evidence, nil when none is stored.
 	Load(ctx context.Context, call string) (*Evidence, error)
+	// Calls lists every stored call with when it was archived.
+	Calls(ctx context.Context, each func(call string, at time.Time) error) error
 }
 
 // PostgresArchive keeps calls' evidence in the table billing_calls of the engine's own database.
@@ -83,9 +85,35 @@ func (p *PostgresArchive) Load(ctx context.Context, call string) (*Evidence, err
 	return &ev, json.Unmarshal(b, &ev)
 }
 
+// Calls implements CallArchive.
+func (p *PostgresArchive) Calls(ctx context.Context, each func(call string, at time.Time) error) error {
+	rows, err := p.Pool.Query(ctx, `SELECT call, archived_at FROM billing_calls`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var call string
+		var at time.Time
+		if err := rows.Scan(&call, &at); err != nil {
+			return err
+		}
+		if err := each(call, at); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // Archiver moves quiet calls' evidence from the holder's Redis to the archive and back. Every call the holder
 // touches is listed in the sorted set Prefix+"touched" by when it was last touched; a call's per-call tier counts and
-// what each of its lines accrued are listed in the set Prefix+"callkeys:"+call.
+// what each of its lines accrued are listed in the set Prefix+"callkeys:"+call. Every archived call is listed in the
+// sorted set Prefix+"archived", by when it was archived, so a call in neither set is new and its first message reads
+// nothing from the archive.
+//
+// The archived set is written in the same MULTI that removes the call's keys. Redis's append-only file keeps a prefix
+// of its writes, so a Redis that comes back without its last writes has either both (the call archived and listed)
+// or neither (the call still in Redis): a call can never be gone from Redis and missing from the set.
 type Archiver struct {
 	Client rueidis.Client
 	Prefix string
@@ -98,6 +126,8 @@ type Archiver struct {
 }
 
 func (a *Archiver) touchedKey() string { return a.Prefix + "touched" }
+
+func (a *Archiver) archivedKey() string { return a.Prefix + "archived" }
 
 // callKeysKey lists a call's tier keys: the accrued keys of its per-call accumulations and the accrual key of each
 // of its lines.
@@ -133,12 +163,19 @@ func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (boo
 	if !rueidis.IsRedisNil(err) {
 		return false, err
 	}
+	err = a.Client.Do(ctx, a.Client.B().Zscore().Key(a.archivedKey()).Member(call).Build()).Error()
+	if rueidis.IsRedisNil(err) {
+		return false, a.Touch(ctx, call, now) // a new call: nothing to read from the archive
+	}
+	if err != nil {
+		return false, err
+	}
 	ev, err := a.Store.Load(ctx, call)
 	if err != nil {
 		return false, fmt.Errorf("load the archived call %s: %w", call, err)
 	}
 	if ev == nil {
-		return false, a.Touch(ctx, call, now) // a new call
+		return false, fmt.Errorf("the call %s is listed as archived and the archive has none of it", call)
 	}
 	cmds := rueidis.Commands{a.Client.B().Multi().Build()}
 	for name, k := range ev.Keys {
@@ -158,7 +195,8 @@ func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (boo
 		}
 	}
 	cmds = append(cmds, a.Client.B().Zadd().Key(a.touchedKey()).ScoreMember().
-		ScoreMember(float64(now.Unix()), call).Build(), a.Client.B().Exec().Build())
+		ScoreMember(float64(now.Unix()), call).Build(), a.Client.B().Zrem().Key(a.archivedKey()).Member(call).Build(),
+		a.Client.B().Exec().Build())
 	for _, r := range a.Client.DoMulti(ctx, cmds...) {
 		if err := r.Error(); err != nil {
 			return false, fmt.Errorf("restore the call %s: %w", call, err)
@@ -193,7 +231,9 @@ func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, error) {
 			return moved, fmt.Errorf("archive the call %s: %w", call, err)
 		}
 		cmds := rueidis.Commands{a.Client.B().Multi().Build(), a.Client.B().Del().Key(keys...).Build(),
-			a.Client.B().Zrem().Key(a.touchedKey()).Member(call).Build(), a.Client.B().Exec().Build()}
+			a.Client.B().Zrem().Key(a.touchedKey()).Member(call).Build(),
+			a.Client.B().Zadd().Key(a.archivedKey()).ScoreMember().ScoreMember(float64(now.Unix()), call).Build(),
+			a.Client.B().Exec().Build()}
 		for _, r := range a.Client.DoMulti(ctx, cmds...) {
 			if err := r.Error(); err != nil {
 				return moved, fmt.Errorf("drop the archived call %s: %w", call, err)
@@ -251,9 +291,13 @@ func (a *Archiver) evidence(ctx context.Context, call string) (Evidence, []strin
 	return ev, keys, nil
 }
 
-// Index lists the calls already in Redis, once: those kept before the archive came, each as touched now, with their
-// per-call tier counts.
+// Index lists, once each: the calls already in Redis (those kept before the archive came), each as touched now,
+// with their per-call tier counts; and the calls archived before the archived set came, from the archive. Until both
+// are listed no call is taken for new.
 func (a *Archiver) Index(ctx context.Context, now time.Time) error {
+	if err := a.indexArchived(ctx); err != nil {
+		return fmt.Errorf("list the archived calls: %w", err)
+	}
 	done := a.Prefix + "archive_indexed"
 	if n, err := a.Client.Do(ctx, a.Client.B().Exists().Key(done).Build()).AsInt64(); err != nil || n == 1 {
 		return err
@@ -273,6 +317,42 @@ func (a *Archiver) Index(ctx context.Context, now time.Time) error {
 		}
 		return a.Client.Do(ctx, a.Client.B().Sadd().Key(callKeysKey(a.Prefix, call)).Member(key).Build()).Error()
 	}); err != nil {
+		return err
+	}
+	return a.Client.Do(ctx, a.Client.B().Set().Key(done).Value("1").Build()).Error()
+}
+
+// indexArchived lists the calls the archive holds in the archived set, once: the set came after calls were archived.
+func (a *Archiver) indexArchived(ctx context.Context) error {
+	done := a.Prefix + "archived_indexed"
+	if n, err := a.Client.Do(ctx, a.Client.B().Exists().Key(done).Build()).AsInt64(); err != nil || n == 1 {
+		return err
+	}
+	const batch = 1000
+	var pending []string
+	var scores []float64
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		add := a.Client.B().Zadd().Key(a.archivedKey()).Nx().ScoreMember()
+		for i, call := range pending {
+			add = add.ScoreMember(scores[i], call)
+		}
+		pending, scores = pending[:0], scores[:0]
+		return a.Client.Do(ctx, add.Build()).Error()
+	}
+	if err := a.Store.Calls(ctx, func(call string, at time.Time) error {
+		// a call both archived and in Redis (a sweep stopped before it removed the keys) is found in Redis first
+		pending, scores = append(pending, call), append(scores, float64(at.Unix()))
+		if len(pending) == batch {
+			return flush()
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := flush(); err != nil {
 		return err
 	}
 	return a.Client.Do(ctx, a.Client.B().Set().Key(done).Value("1").Build()).Error()

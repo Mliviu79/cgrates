@@ -7,6 +7,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -71,12 +72,13 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A work-queue stream takes one consumer, so a consumer left by an earlier run would refuse this one.
+	if err := js.DeleteStream(ctx, RatedStream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
 	stream, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{Name: RatedStream, Subjects: []string{RatedSubject},
 		Retention: jetstream.WorkQueuePolicy, Discard: jetstream.DiscardNew, MaxBytes: 64 << 20})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(ctx); err != nil {
 		t.Fatal(err)
 	}
 	record := func(id, tenant string, cost float64) map[string]any {
@@ -122,6 +124,11 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("the writer stopped: %v", err)
+		default:
+		}
 		if info, err := stream.Info(ctx); err == nil && info.State.Msgs == 0 && count(`SELECT count(*) FROM cdrs`) > 0 {
 			break
 		}

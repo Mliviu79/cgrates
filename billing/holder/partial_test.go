@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/engine"
+	"github.com/cgrates/cgrates/utils"
+)
+
+// parentlessEngine has no account for the charges of one account: a parent the engine does not have.
+type parentlessEngine struct {
+	fakeEngine
+	tenant, account string
+}
+
+func (e *parentlessEngine) Call(ctx context.Context, method string, args, reply any) error {
+	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent && ev.Tenant == e.tenant &&
+		ev.Event[utils.AccountField] == e.account {
+		e.calls = append(e.calls, call{method, args})
+		return utils.ErrAccountNotFound
+	}
+	return e.fakeEngine.Call(ctx, method, args, reply)
+}
+
+// linkedHolder is a holder whose acc-1 is a child of platform/acc-acme, both billed per usage, and the usage line of
+// that call with its wholesale card.
+func linkedHolder(t *testing.T, eng Engine, pos Positions) (*Holder, []byte) {
+	t.Helper()
+	h := newTestHolder(eng, pos)
+	h.Parents.(fakeParents)[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
+		contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+	h.Cards = answeredCards(h.Parents)
+	settings := h.Credit.Store.(*fakeCreditStore).settings
+	for _, a := range []contract.AccountRef{{Tenant: "r-acme", Account: "acc-1"}, {Tenant: "platform", Account: "acc-acme"}} {
+		settings[a] = Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+	}
+	line := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+	line.WholesaleCardVersion = "wholesale-acme-2"
+	data, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, data
+}
+
+// A line whose parent is refused after its own account was charged is partially applied: the charge made is
+// published, the refusal told, and the message kept with that outcome and the charge it made; the position moves.
+// Sent again (a replay), it comes to the same outcome: the engine answers the charge made from its money record and
+// refuses the parent again, as nothing later in the stream, the parent's account message included, ran before it.
+func TestAParentRefusedAfterTheChildsChargeIsPartiallyApplied(t *testing.T) {
+	eng := &parentlessEngine{fakeEngine: fakeEngine{cost: 0.1}, tenant: "platform", account: "acc-acme"}
+	pos := &fakePositions{applied: 6}
+	h, data := linkedHolder(t, eng, pos)
+	out := h.Credit.Out.(*fakePublisher)
+	for _, prev := range []uint64{6, 6} {
+		pos.applied = prev
+		if err := h.handle(t.Context(), prev, 7, contract.SubjectUsage, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pos.applied != 7 || len(pos.refused) != 2 {
+		t.Fatalf("applied %d, refused %+v: want two entries (first run, replay) and the position at 7", pos.applied,
+			pos.refused)
+	}
+	for _, r := range pos.refused {
+		if r.Outcome != OutcomePartiallyApplied || len(r.Charges) != 1 || r.Charges[0] != "01JF8Z5Q3T/llm/text_in" {
+			t.Fatalf("refused entry %+v: want partially applied with the child's charge", r)
+		}
+	}
+	if len(out.charges) != 2 || out.charges[0].Account != "acc-1" || out.charges[0].Key != out.charges[1].Key {
+		t.Fatalf("charges published %+v: want the child's, once per run under one key", out.charges)
+	}
+	var notices []contract.Notice
+	for _, n := range out.notices {
+		if n.Kind == contract.NoticePartiallyApplied {
+			notices = append(notices, n)
+		}
+	}
+	if len(notices) != 2 || notices[0].Line != "01JF8Z5Q3T/llm/text_in" || len(notices[0].Charges) != 1 ||
+		notices[0].Reason == "" {
+		t.Fatalf("partially applied notices %+v", notices)
+	}
+}
+
+// A line refused before it took anything keeps today's outcome: refused, no charge.
+func TestALineRefusedBeforeAnyChargeIsRefused(t *testing.T) {
+	eng := &parentlessEngine{fakeEngine: fakeEngine{cost: 0.1}, tenant: "r-acme", account: "acc-1"}
+	pos := &fakePositions{}
+	h, data := linkedHolder(t, eng, pos)
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
+		t.Fatal(err)
+	}
+	if len(pos.refused) != 1 || pos.refused[0].Outcome != OutcomeRefused || len(pos.refused[0].Charges) != 0 ||
+		len(h.Credit.Out.(*fakePublisher).charges) != 0 {
+		t.Fatalf("refused %+v, charges %+v", pos.refused, h.Credit.Out.(*fakePublisher).charges)
+	}
+}
+
+// A tiered line refused counts nothing in its accumulation: the next line is priced as if it never came. Its accrual
+// is not kept either, so a replay prices it again on the same accumulation.
+func TestARefusedTieredLineMovesNoTier(t *testing.T) {
+	s := tieredState(t, contract.AccumulateCycle) // 2000 at 3 per 1000, past it 1
+	refused := &noAccountEngine{fakeEngine{}}
+	if _, err := apply(t.Context(), refused, s, usageLine(t, "c1/llm/text_in/1", "1500")); err == nil {
+		t.Fatal("want the line refused")
+	}
+	if n := len(s.Cards.(*fakeCards).accrued) + len(s.Cards.(*fakeCards).accruals); n != 0 {
+		t.Fatalf("a refused line counted: accrued %+v accruals %+v", s.Cards.(*fakeCards).accrued,
+			s.Cards.(*fakeCards).accruals)
+	}
+	charges, err := apply(t.Context(), &fakeEngine{}, s, usageLine(t, "c1/llm/text_in/2", "1500"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(charges) != 1 || charges[0].Cost != "4.500000000" {
+		t.Fatalf("charges %+v: want 1500 at 3 per 1000 (4.5), as the first line of the cycle", charges)
+	}
+}
+
+// A waiting line the answer releases, refused for its parent after its own account was charged, keeps that charge:
+// it is applied with the answer's, and told as partially applied; the answer itself applies.
+func TestAReleasedLineRefusedForItsParentKeepsItsChildsCharge(t *testing.T) {
+	s, answered, line := orderState(t)
+	parents := s.Parents.(fakeParents)
+	parent := contract.AccountRef{Tenant: "platform", Account: "acc-parent"}
+	parents[contract.AccountRef{Tenant: line.Tenant, Account: line.Account}] = parent
+	answered.WholesaleCardVersion = "wholesale-acme-2"
+	line.WholesaleCardVersion = "wholesale-acme-2"
+	s.Settings.(*fakeCreditStore).settings[parent] = Settings{Status: contract.AccountActive, CardVersion: "card-9",
+		BillingMethod: contract.MethodUsage}
+	var released []contract.Usage
+	var notices []contract.Notice
+	var taken []contract.Charge
+	var waits bool
+	s.Released, s.Waits, s.Unpriced, s.Taken = &released, &waits, &notices, &taken
+	eng := &parentlessEngine{fakeEngine: fakeEngine{cost: 0.0003}, tenant: parent.Tenant, account: parent.Account}
+	if _, err := apply(t.Context(), eng, s, line); err != nil || !waits {
+		t.Fatalf("line: %v, waits %v; want it kept for the answer", err, waits)
+	}
+	charges, err := apply(t.Context(), eng, s, answered)
+	if err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if len(charges) != 1 || charges[0].Account != line.Account || charges[0].Tenant != line.Tenant {
+		t.Fatalf("answer's charges %+v: want the released line's own charge", charges)
+	}
+	if len(notices) != 1 || notices[0].Kind != contract.NoticePartiallyApplied || notices[0].Line != line.LineID ||
+		len(notices[0].Charges) != 1 || notices[0].Charges[0] != charges[0].Key {
+		t.Fatalf("notices %+v: want the line told as partially applied", notices)
+	}
+}

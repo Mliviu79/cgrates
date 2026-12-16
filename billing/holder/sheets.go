@@ -236,8 +236,11 @@ func providerCost(ctx context.Context, pr pricing, p payer, s *contract.Sheet, m
 		if err != nil {
 			return "", nil, err
 		}
-		amount, _, err := accrue(ctx, pr, p, &cost, costTotal(r), chargeKey+"/cost", false, earlier)
+		amount, _, count, err := accrue(ctx, pr, p, &cost, costTotal(r), chargeKey+"/cost", false, earlier)
 		if err != nil {
+			return "", nil, err
+		}
+		if err := count(ctx); err != nil { // the line's charges are made: its cost counts
 			return "", nil, err
 		}
 		return contract.Decimal(amount.FloatString(MinRoundingDecimals)), r.From, nil

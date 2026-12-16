@@ -34,12 +34,22 @@ var ErrPositionMoved = errors.New("applied position moved")
 
 // Refused is a message the holder could not apply because it breaks the contract.
 type Refused struct {
-	Seq     uint64    `json:"seq"`
-	Subject string    `json:"subject"`
-	Data    string    `json:"data"`
-	Reason  string    `json:"reason"`
+	Seq     uint64 `json:"seq"`
+	Subject string `json:"subject"`
+	Data    string `json:"data"`
+	Reason  string `json:"reason"`
+	// Outcome is OutcomeRefused (it moved no money) or OutcomePartiallyApplied (Charges were made before the
+	// refusal and published). An entry kept before outcomes has none: refused.
+	Outcome string    `json:"outcome,omitempty"`
+	Charges []string  `json:"charges,omitempty"`
 	At      time.Time `json:"at"`
 }
+
+// Outcomes of a refused message.
+const (
+	OutcomeRefused          = "refused"
+	OutcomePartiallyApplied = "partially_applied"
+)
 
 // RedisPositions keeps positions under Prefix+"position" and refused messages in the list Prefix+"refused".
 type RedisPositions struct {

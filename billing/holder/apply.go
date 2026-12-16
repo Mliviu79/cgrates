@@ -92,6 +92,44 @@ type state struct {
 	// none.
 	Waits    *bool
 	Released *[]contract.Usage
+	// Taken collects every charge made, in order, including one whose line was then refused for another payer or
+	// place: a refused message's money already taken is published, never dropped (partially applied). nil keeps none.
+	Taken *[]contract.Charge
+}
+
+// took records a charge made.
+func (st state) took(c contract.Charge) {
+	if st.Taken != nil {
+		*st.Taken = append(*st.Taken, c)
+	}
+}
+
+// takenSince returns the charges made since the first n.
+func (st state) takenSince(n int) []contract.Charge {
+	if st.Taken == nil || len(*st.Taken) <= n {
+		return nil
+	}
+	return slices.Clone((*st.Taken)[n:])
+}
+
+// takenCount is how many charges were made so far.
+func (st state) takenCount() int {
+	if st.Taken == nil {
+		return 0
+	}
+	return len(*st.Taken)
+}
+
+// partiallyApplied tells of a line refused after some of its charges were made: what it names was taken and is
+// published; the rest never is.
+func partiallyApplied(m *contract.Usage, taken []contract.Charge, reason error, at time.Time) contract.Notice {
+	keys := make([]string, len(taken))
+	for i, c := range taken {
+		keys[i] = c.Key
+	}
+	return contract.Notice{V: contract.Version, Tenant: m.Tenant, Account: m.Account,
+		Kind: contract.NoticePartiallyApplied, CallID: m.CallID, Line: m.LineID, Provider: m.Provider, Model: m.Model,
+		Dimension: m.Dimension, Reason: reason.Error(), Charges: keys, At: at}
 }
 
 // Limits counts a usage line against its account's limits, once however often it is counted, and says how much of it
@@ -191,11 +229,19 @@ func release(ctx context.Context, eng Engine, st state, callID string) ([]contra
 		if _, err := stampUsage(ctx, eng, st, line); err != nil {
 			return nil, err
 		}
+		before := st.takenCount()
 		charges, err := applyUsage(ctx, eng, st, line)
 		if errors.Is(err, errRefused) {
-			// one refused line must not hold up the call's others or the answer that released it: it moves no
-			// money and is told, like a line no card prices
-			unpriced(ctx, st, line, err)
+			// one refused line must not hold up the call's others or the answer that released it. It is told, like a
+			// line no card prices; what it took before the refusal is published with the answer's charges
+			if taken := st.takenSince(before); len(taken) > 0 {
+				out = append(out, taken...)
+				if st.Unpriced != nil {
+					*st.Unpriced = append(*st.Unpriced, partiallyApplied(line, taken, err, pricing{st: st}.now().UTC()))
+				}
+			} else {
+				unpriced(ctx, st, line, err)
+			}
 		} else if err != nil {
 			return nil, err
 		}
@@ -590,7 +636,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
 			m.Dimension, m.Provider, m.Model)
 	}
-	amount, adjustment, err := accrue(ctx, pr, p, m, callTotal(row), key, billed, earlier)
+	amount, adjustment, count, err := accrue(ctx, pr, p, m, callTotal(row), key, billed, earlier)
 	if err != nil {
 		return contract.Charge{}, err
 	}
@@ -605,13 +651,21 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		}
 		c, err = rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill)
 	}
+	c.CardVersion = p.card
+	c.Layer = p.layer
 	if err != nil {
+		if errors.Is(err, errRefused) && c.Key != "" { // places taken before one was refused: never counted
+			pr.st.took(c)
+		}
 		return contract.Charge{}, err
 	}
-	c.CardVersion = p.card
+	if err := count(ctx); err != nil {
+		return contract.Charge{}, err
+	}
 	if adjustment.Sign() != 0 {
 		c.Adjustment = contract.Decimal(adjustment.FloatString(MinRoundingDecimals))
 	}
+	pr.st.took(c)
 	return c, nil
 }
 
@@ -622,20 +676,32 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 // applied, never when the usage happened: a late line spends what is spendable now (the current credits, the
 // top-ups, below zero past them), never a credit whose period has closed. Its price is the call's sheet, chosen
 // when the call was answered (ratingActivation).
+// A place refused after earlier ones were taken returns the charge of those (its Key set) with the error.
+// A billed place with a cost and no debits was answered from a money record that keeps no evidence: the charge
+// says so (EvidenceMissing).
 func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
 	key string, applied time.Time, bill bool) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	var total float64
 	var debits []contract.Debit
-	for _, part := range parts {
+	var missing bool
+	for i, part := range parts {
 		cost, d, err := ratePart(ctx, eng, m, part, tenant, account, sheetID, key, applied, billed)
 		if err != nil {
-			return contract.Charge{}, err
+			if i == 0 {
+				return contract.Charge{}, err
+			}
+			c := chargeOf(m, tenantAccount{tenant, account}, key, applied, billed, total, debits)
+			c.EvidenceMissing = missing
+			return c, err
 		}
 		total += cost
 		debits = mergeDebits(debits, d)
+		missing = missing || billed && cost > 0 && len(d) == 0
 	}
-	return chargeOf(m, tenantAccount{tenant, account}, key, applied, billed, total, debits), nil
+	c := chargeOf(m, tenantAccount{tenant, account}, key, applied, billed, total, debits)
+	c.EvidenceMissing = missing
+	return c, nil
 }
 
 // mergeDebits adds what a place took to what the line's earlier places took, balance by balance, keeping the order

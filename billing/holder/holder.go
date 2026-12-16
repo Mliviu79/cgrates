@@ -184,12 +184,17 @@ func (h *Holder) consume(ctx context.Context) error {
 // position is still prev. Only ctx ending or the stored position moving (ErrPositionMoved) stops it.
 func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
 	log := h.Log.With("seq", seq, "subject", subject)
+	var taken []string // the charges a refused message made before its refusal
 	refuse := func(reason error) error {
-		log.ErrorContext(ctx, "message refused", "error", reason)
-		messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "refused")))
+		outcome := OutcomeRefused
+		if len(taken) > 0 {
+			outcome = OutcomePartiallyApplied
+		}
+		log.ErrorContext(ctx, "message refused", "error", reason, "outcome", outcome, "charges", len(taken))
+		messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", outcome)))
 		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
 			return h.Positions.Refuse(ctx, prev, Refused{Seq: seq, Subject: subject, Data: string(data),
-				Reason: reason.Error(), At: time.Now().UTC()})
+				Reason: reason.Error(), Outcome: outcome, Charges: taken, At: time.Now().UTC()})
 		})
 	}
 	msg, err := contract.Decode(subject, data)
@@ -226,14 +231,27 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		st := h.state()
 		var unpriced []contract.Notice
 		var released []contract.Usage
+		var made []contract.Charge
 		var waits bool
-		st.Unpriced, st.Released, st.Waits = &unpriced, &released, &waits
+		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
+		refused, taken = nil, nil // what an earlier attempt found is found again
 		charges, applyErr := apply(ctx, h.Engine, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
-			return nil
-		}
-		if applyErr != nil {
+			if len(made) == 0 {
+				return nil
+			}
+			// money already taken is published like any charge and the refusal told; the message is then kept
+			// with its outcome and the position moves. A replay asks the engine again: the charges made are
+			// answered from their money records and the refusal comes again, as nothing later in the stream ran
+			if u, ok := msg.(*contract.Usage); ok {
+				unpriced = append(unpriced, partiallyApplied(u, made, applyErr, time.Now().UTC()))
+			}
+			for _, c := range made {
+				taken = append(taken, c.Key)
+			}
+			charges = made
+		} else if applyErr != nil {
 			return applyErr
 		}
 		if h.Archive != nil && call != "" {

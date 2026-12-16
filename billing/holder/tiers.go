@@ -114,39 +114,46 @@ func accrualKey(ctx context.Context, pr pricing, p payer, m *contract.Usage, row
 	return "", 0, fmt.Errorf("%w: row %s accumulates over %q", errRefused, row.Dimension, row.Accumulate)
 }
 
-// accrue returns what a line of a tiered row is charged and the adjustment it makes, counting it in its
-// accumulation; a replay returns what the charge accrued the first time.
+// accrue returns what a line of a tiered row is charged and the adjustment it makes, and count, which counts the line
+// in its accumulation. The caller counts it only once the line's money is taken: a refused line never moves a later
+// line's tier. A replay returns what the charge accrued the first time, and nothing to count. A line taken but not
+// yet counted (the holder stopped in between) is priced again on the same accumulation, so the same: lines of one
+// accumulation are applied one at a time, in the stream's order.
 func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row contract.SheetRow, key string,
-	billed bool, earlier earlierCharge) (*big.Rat, *big.Rat, error) {
+	billed bool, earlier earlierCharge) (amount, adjustment *big.Rat, count func(context.Context) error, err error) {
 	if earlier.done != nil {
-		return parseAccrual(*earlier.done)
+		amount, adjustment, err = parseAccrual(*earlier.done)
+		return amount, adjustment, func(context.Context) error { return nil }, err
 	}
 	if _, err := scaled(m.Count); err != nil {
-		return nil, nil, fmt.Errorf("count: %w", err)
+		return nil, nil, nil, fmt.Errorf("count: %w", err)
 	}
-	count, _ := new(big.Rat).SetString(string(m.Count))
+	quantity, _ := new(big.Rat).SetString(string(m.Count))
 	acc, keep, err := accrualKey(ctx, pr, p, m, row, billed, pr.applied)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	before, err := pr.st.Cards.Accrued(ctx, acc)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
+		return nil, nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
 	}
-	amount, adjustment, err := tieredCharge(row, before, count)
+	amount, adjustment, err = tieredCharge(row, before, quantity)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+		return nil, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	}
-	after := Accrued{Count: new(big.Rat).Add(before.Count, count), Amount: new(big.Rat).Add(before.Amount, amount)}
+	after := Accrued{Count: new(big.Rat).Add(before.Count, quantity), Amount: new(big.Rat).Add(before.Amount, amount)}
 	after.Amount.Sub(after.Amount, adjustment)
 	a := Accrual{Amount: amount.FloatString(MinRoundingDecimals), Hash: earlier.hash}
 	if adjustment.Sign() != 0 {
 		a.Adjustment = adjustment.FloatString(MinRoundingDecimals)
 	}
-	if err := pr.st.Cards.Accrue(ctx, acc, key, stampKey(m), after, a, keep); err != nil {
-		return nil, nil, fmt.Errorf("count %s in %s: %w", key, acc, err)
+	count = func(ctx context.Context) error {
+		if err := pr.st.Cards.Accrue(ctx, acc, key, stampKey(m), after, a, keep); err != nil {
+			return fmt.Errorf("count %s in %s: %w", key, acc, err)
+		}
+		return nil
 	}
-	return amount, adjustment, nil
+	return amount, adjustment, count, nil
 }
 
 // earlierCharge is what a charge's key was charged before, if anything, and the hash of the line it is now asked for.

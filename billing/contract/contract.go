@@ -1032,6 +1032,9 @@ type Charge struct {
 	// paid: it has a cost and no Debits. Its key was charged before; the system of record keeps that charge and holds
 	// this one for an operator rather than read it as a charge that took nothing.
 	EvidenceMissing bool `json:"evidence_missing,omitempty"`
+	// Partial marks a charge of which only some amount places were taken before one was refused or had no price: Cost
+	// is what was taken, Count the whole line's. A partially_applied or usage_unpriced notice tells the rest.
+	Partial bool `json:"partial,omitempty"`
 	// Adjustment is what the row's earlier lines in the same accumulation paid above the volume tier this line
 	// reached: owed back to the account, which the system of record posts as a credit (source adjustment). Earlier
 	// lines are never charged again; a tier priced higher than the one before has the line pay the difference in its

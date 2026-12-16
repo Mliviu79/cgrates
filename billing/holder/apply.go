@@ -370,12 +370,12 @@ func applyLine(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.C
 		// needs to price, and one unpriced dimension must not hold up every line behind it. It is told, so a model
 		// the catalogue lacks is not charged nothing unseen.
 		unpriced(ctx, st, m, err)
-		out, err = nil, nil
+		err = nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if m.KeyOwner == contract.KeyOwnerSeller && len(out) > 0 {
+	if m.KeyOwner == contract.KeyOwnerSeller && len(out) == len(payers) {
 		// the provider cost goes on the charge to the topmost payer, the account of the tenant whose key paid the
 		// provider: its margin is read there, and a child tenant never carries what the line cost its parent; a
 		// dimension with no base price has no known cost. The catalogue's cost is the same at every card, so that
@@ -429,7 +429,7 @@ func baseItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage
 	out, err := chargeItem(ctx, pr, payers, m, m.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		unpriced(ctx, pr.st, m, err)
-		return nil, nil
+		return out, nil
 	}
 	return out, err
 }
@@ -454,7 +454,7 @@ func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Cha
 	out, err := chargeItem(ctx, pr, payers, &item, item.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		unpriced(ctx, st, &item, err)
-		return nil, nil
+		return out, nil
 	}
 	return out, err
 }
@@ -486,7 +486,7 @@ func limitBurstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contrac
 	out, err := chargeItem(ctx, pr, payers[:1], &item, item.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
 		unpriced(ctx, pr.st, &item, err)
-		return nil, nil
+		return out, nil
 	}
 	return out, err
 }
@@ -554,17 +554,24 @@ func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, e
 const anyMethod = ""
 
 // chargeItem prices one item for every payer, taking money from those whose method is the item's.
+// A payer whose card has no price for the item (errNoPrice) after money was taken for an earlier payer, or for an
+// earlier place of its own, returns the charges made with the error: the caller tells the item unpriced and keeps
+// them, as money taken is never dropped.
 func chargeItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage, key,
 	itemMethod string) ([]contract.Charge, error) {
 	out := make([]contract.Charge, 0, len(payers))
 	for _, p := range payers {
 		bill := itemMethod == anyMethod || p.method == itemMethod
 		c, err := charge(ctx, pr, m, p, key+p.keySuffix, bill)
+		if c.Key != "" {
+			out = append(out, c)
+		}
+		if errors.Is(err, errNoPrice) && len(out) > 0 {
+			return out, err
+		}
 		if err != nil {
 			return nil, err
 		}
-		c.Layer = p.layer
-		out = append(out, c)
 	}
 	return out, nil
 }
@@ -581,6 +588,9 @@ func chargeMinutes(ctx context.Context, pr pricing, payers []payer, duration,
 		bill := p.method == contract.MethodMinute
 		c, err := charge(ctx, pr, &item, p, duration.LineID+"/"+model.Role+"/"+model.Model+p.keySuffix, bill)
 		if errors.Is(err, errNoPrice) {
+			if c.Key != "" { // places taken before the price went missing: kept
+				out = append(out, c)
+			}
 			continue
 		}
 		if err != nil {
@@ -654,10 +664,13 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	c.CardVersion = p.card
 	c.Layer = p.layer
 	if err != nil {
-		if errors.Is(err, errRefused) && c.Key != "" { // places taken before one was refused: never counted
-			pr.st.took(c)
+		if c.Key == "" || !errors.Is(err, errRefused) && !errors.Is(err, errNoPrice) {
+			return contract.Charge{}, err
 		}
-		return contract.Charge{}, err
+		// places taken before one was refused or lost its price: returned with the error, never counted in a tier
+		c.Partial = true
+		pr.st.took(c)
+		return c, err
 	}
 	if err := count(ctx); err != nil {
 		return contract.Charge{}, err

@@ -188,7 +188,7 @@ func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 		if !errors.Is(err, errRefused) {
 			t.Fatalf("run %d: apply = %v, want refused", run, err)
 		}
-		if len(taken) != 1 || taken[0].Key != "c1/llm/text_in/1" || !taken[0].Billed {
+		if len(taken) != 1 || taken[0].Key != "c1/llm/text_in/1" || !taken[0].Billed || !taken[0].Partial {
 			t.Fatalf("run %d: taken %+v: want the line's charge of its first place", run, taken)
 		}
 		places := eng.charges()
@@ -271,5 +271,47 @@ func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
 	next, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/2", "1000"))
 	if err != nil || len(next) != 1 || next[0].Cost != "1.000000000" || next[0].Adjustment != "3.000000000" {
 		t.Fatalf("next line %+v (%v): want cost 1 and adjustment 3", next, err)
+	}
+}
+
+// unpricedParentEngine has no rating plan for one account's charges: its card lacks the line's row in the engine.
+type unpricedParentEngine struct {
+	fakeEngine
+	tenant, account string
+}
+
+func (e *unpricedParentEngine) Call(ctx context.Context, method string, args, reply any) error {
+	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent && ev.Tenant == e.tenant &&
+		ev.Event[utils.AccountField] == e.account {
+		e.calls = append(e.calls, call{method, args})
+		return utils.ErrRatingPlanNotFound
+	}
+	return e.fakeEngine.Call(ctx, method, args, reply)
+}
+
+// A line charged to the child whose parent's card then has no price for it keeps the child's charge: it is published,
+// and the line is told unpriced for the parent. Money taken is never dropped as unpriced.
+func TestAParentWithNoPriceKeepsTheChildsCharge(t *testing.T) {
+	eng := &unpricedParentEngine{fakeEngine: fakeEngine{cost: 0.1}, tenant: "platform", account: "acc-acme"}
+	pos := &fakePositions{}
+	h, data := linkedHolder(t, eng, pos)
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
+		t.Fatal(err)
+	}
+	out := h.Credit.Out.(*fakePublisher)
+	if pos.applied != 1 || len(pos.refused) != 0 {
+		t.Fatalf("applied %d refused %+v: want applied", pos.applied, pos.refused)
+	}
+	if len(out.charges) != 1 || out.charges[0].Account != "acc-1" || out.charges[0].Partial {
+		t.Fatalf("charges %+v: want the child's whole charge", out.charges)
+	}
+	var unpricedN int
+	for _, n := range out.notices {
+		if n.Kind == contract.NoticeUsageUnpriced {
+			unpricedN++
+		}
+	}
+	if unpricedN != 1 {
+		t.Fatalf("notices %+v: want one usage_unpriced", out.notices)
 	}
 }

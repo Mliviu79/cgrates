@@ -9,6 +9,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"syscall"
 	"testing"
@@ -36,6 +37,7 @@ func TestMoneyWrite(t *testing.T) {
 		"DistinctRequestsAreAllCharged": testMoneyDistinctRequestsAreAllCharged,
 		"ReusedIDIsRefused":             testMoneyReusedIDIsRefused,
 		"FailedWriteIsAskedAgainWhole":  testMoneyFailedWriteIsAskedAgainWhole,
+		"ReplayReturnsItsOwnEvidence":   testMoneyReplayReturnsItsOwnEvidence,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -166,6 +168,43 @@ func testMoneyRepeatedDebitChargesOnce(t *testing.T, backend string) {
 	}
 	if got := moneyBalance(t, dmMoney); got != 5 {
 		t.Errorf("balance: want 5 (two debits), got %v", got)
+	}
+}
+
+// A repeated debit is answered with the evidence of the debit it repeats: the balances as they stood before and after
+// it, not as they stand now, after later debits. Billing reads which balances paid from that evidence.
+func testMoneyReplayReturnsItsOwnEvidence(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	debits := map[string]func(*CallDescriptor) (*CallCost, error){
+		"Debit":         func(cd *CallDescriptor) (*CallCost, error) { return cd.Debit(nil) },
+		"DebitMonetary": func(cd *CallDescriptor) (*CallCost, error) { return cd.DebitMonetary(nil, 2.5) },
+		"MaxDebit":      func(cd *CallDescriptor) (*CallCost, error) { return cd.MaxDebit(nil) },
+	}
+	n := 0
+	for name, debit := range debits {
+		first, later := moneyCD(), moneyCD()
+		first.CgrID, later.CgrID = fmt.Sprint("first-", n), fmt.Sprint("later-", n)
+		n++
+		cc, err := debit(first)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err = debit(later); err != nil {
+			t.Fatalf("%s: later debit: %v", name, err)
+		}
+		repeat := moneyCD()
+		repeat.CgrID = first.CgrID
+		again, err := debit(repeat)
+		if err != nil {
+			t.Fatalf("%s: repeat: %v", name, err)
+		}
+		if !again.FromRecord {
+			t.Fatalf("%s: repeat was charged again", name)
+		}
+		if want, got := utils.ToJSON(cc.AccountSummary), utils.ToJSON(again.AccountSummary); got != want {
+			t.Errorf("%s: repeat evidence:\nwant %s\ngot  %s", name, want, got)
+		}
 	}
 }
 

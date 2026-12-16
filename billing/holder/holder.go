@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -46,6 +47,11 @@ type Holder struct {
 	CallTimeout time.Duration
 	// MaxBackoff bounds the wait between attempts at a message that failed.
 	MaxBackoff time.Duration
+	// Archive, when set, moves quiet calls' evidence out of Redis and back for a late line.
+	Archive *Archiver
+
+	// applying keeps a message's apply and an archive sweep apart.
+	applying sync.Mutex
 }
 
 // Run waits for the lease, then applies the stream until ctx ends or the lease is lost.
@@ -66,6 +72,13 @@ func (h *Holder) Run(ctx context.Context) error {
 		cancel(nil)
 		<-kept
 		return err
+	}
+	if h.Archive != nil { // calls kept before the archive came are listed once, as touched now
+		if err := h.Archive.Index(runCtx, time.Now()); err != nil {
+			cancel(nil)
+			<-kept
+			return fmt.Errorf("list the calls in Redis for the archive: %w", err)
+		}
 	}
 	subs, err := h.answerGrants(runCtx)
 	if err != nil {
@@ -200,6 +213,16 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			}
 			return h.credit(ctx, msg)
 		}
+		h.applying.Lock()
+		defer h.applying.Unlock()
+		call := callOf(msg)
+		if h.Archive != nil && call != "" {
+			if restored, err := h.Archive.Restore(ctx, call, time.Now()); err != nil {
+				return err
+			} else if restored {
+				log.InfoContext(ctx, "archived call brought back", "call", call)
+			}
+		}
 		st := h.state()
 		var unpriced []contract.Notice
 		var released []contract.Usage
@@ -212,6 +235,11 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		}
 		if applyErr != nil {
 			return applyErr
+		}
+		if h.Archive != nil && call != "" {
+			if err := h.Archive.Touch(ctx, call, time.Now()); err != nil {
+				return fmt.Errorf("list the call %s as busy: %w", call, err)
+			}
 		}
 		for _, c := range charges {
 			if err := h.Credit.Out.Charged(ctx, c); err != nil {
@@ -264,6 +292,9 @@ var (
 	// applyTime is how long a message took to apply, its retries included.
 	applyTime, _ = telemetry.Meter().Float64Histogram("billing.holder.apply.duration",
 		metric.WithDescription("Time to apply one stream message, retries included."), metric.WithUnit("s"))
+	// archived counts the calls whose evidence moved to the archive.
+	archived, _ = telemetry.Meter().Int64Counter("billing.holder.calls.archived",
+		metric.WithDescription("Calls whose evidence moved from Redis to the archive."), metric.WithUnit("{call}"))
 	// grants counts grant requests by result: granted, refused or unanswered.
 	grants, _ = telemetry.Meter().Int64Counter("billing.holder.grants",
 		metric.WithDescription("Grant requests, by result: granted, refused or unanswered."),
@@ -425,6 +456,7 @@ func (h *Holder) respond(m *nats.Msg, body any) {
 func (h *Holder) tick(ctx context.Context) {
 	t := time.NewTicker(h.TickEvery)
 	defer t.Stop()
+	var swept time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -438,7 +470,32 @@ func (h *Holder) tick(ctx context.Context) {
 				h.Log.Error("waiting lines not told", "error", err)
 			}
 			cancel()
+			if now.Sub(swept) >= sweepEvery {
+				h.sweep(ctx, now)
+				swept = now
+			}
 		}
+	}
+}
+
+// sweepEvery is how often quiet calls are archived; each sweep moves at most the archiver's batch.
+const sweepEvery = 10 * time.Second
+
+// sweep archives the calls quiet for the archive window, between messages.
+func (h *Holder) sweep(ctx context.Context, now time.Time) {
+	if h.Archive == nil {
+		return
+	}
+	sweepCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+	defer cancel()
+	h.applying.Lock()
+	defer h.applying.Unlock()
+	moved, err := h.Archive.Sweep(sweepCtx, now)
+	if err != nil {
+		h.Log.Error("calls not archived", "error", err)
+	}
+	if moved > 0 {
+		archived.Add(sweepCtx, int64(moved))
 	}
 }
 

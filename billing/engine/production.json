@@ -1,13 +1,16 @@
 {
 // The engine as the billing holder runs it in production: listening only inside its pod, on Redis (append only,
-// fsync every second), money kept to 9 decimals, logs to stdout. Redis is named by the environment.
+// fsync every second) for live state and money, Postgres (its StorDB) for rated records, money kept to 9 decimals,
+// logs to stdout. Redis and Postgres are named by the environment. Money records are kept 30 days: a request can
+// come again only from the input stream, which keeps less.
 "general": {"node_id": "billing", "logger": "*stdout", "log_level": 6, "rounding_decimals": 9},
 "listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "http": "127.0.0.1:2080"},
 "data_db": {"db_type": "*redis", "db_host": "*env:BILLING_REDIS_HOST", "db_port": 6379, "db_name": "10",
-	"db_user": "default", "db_password": "*env:BILLING_REDIS_PASSWORD"},
-"stor_db": {"db_type": "*internal"},
+	"db_user": "default", "db_password": "*env:BILLING_REDIS_PASSWORD", "opts": {"redisMoneyRecordTTL": "720h"}},
+"stor_db": {"db_type": "*postgres", "db_host": "*env:BILLING_POSTGRES_HOST", "db_port": 5432, "db_name": "cgrates",
+	"db_user": "*env:BILLING_POSTGRES_USER", "db_password": "*env:BILLING_POSTGRES_PASSWORD"},
 "rals": {"enabled": true, "max_increments": 100000000},
-"cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": false},
+"cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": true},
 "apiers": {"enabled": true},
 "schedulers": {"enabled": true}
 }

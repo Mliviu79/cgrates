@@ -364,11 +364,13 @@ func (r *RedisCards) Accrued(ctx context.Context, key string) (Accrued, error) {
 }
 
 // accrueScript keeps what the charge KEYS[2] accrued (ARGV[1]) for ARGV[2] seconds and, the first time only, sets
-// the accumulation KEYS[1] to count ARGV[3] and amount ARGV[4], kept ARGV[5] seconds (0: for good).
+// the accumulation KEYS[1] to count ARGV[3] and amount ARGV[4], kept ARGV[5] seconds (0: for good). A per-call
+// accumulation is listed among its call's keys, KEYS[3], which the archive moves with the call.
 var accrueScript = rueidis.NewLuaScript(`
 if redis.call('SET', KEYS[2], ARGV[1], 'NX', 'EX', ARGV[2]) then
   redis.call('HSET', KEYS[1], 'count', ARGV[3], 'amount', ARGV[4])
   if tonumber(ARGV[5]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[5]) else redis.call('PERSIST', KEYS[1]) end
+  if KEYS[3] then redis.call('SADD', KEYS[3], KEYS[1]) end
 end
 return 1`)
 
@@ -379,7 +381,11 @@ func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey string, total Ac
 	if err != nil {
 		return err
 	}
-	return accrueScript.Exec(ctx, r.Client, []string{r.accruedKey(key), r.accrualKey(chargeKey)},
+	keys := []string{r.accruedKey(key), r.accrualKey(chargeKey)}
+	if call, ok := callOfAccrued(key); ok {
+		keys = append(keys, callKeysKey(r.Prefix, call))
+	}
+	return accrueScript.Exec(ctx, r.Client, keys,
 		[]string{string(b), strconv.Itoa(int(accrualSeenFor.Seconds())), total.Count.FloatString(6),
 			total.Amount.FloatString(MinRoundingDecimals), strconv.Itoa(int(keep.Seconds()))}).Error()
 }

@@ -27,7 +27,12 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 - `general.rounding_decimals` at least 9: amounts keep nine decimals. The holder checks it at start.
 - `rals.max_increments` at least 1000: the engine keeps one record per step it rates, and the holder rates at most
   999 steps per place below whole money units (see "Amounts" below), plus one per whole unit.
-- CDRs are not stored by the holder's calls; the money records answer repeats.
+- StorDB on Postgres with `cdrs.store_cdrs` true keeps each rated line (a CDR per place of its amount) in the
+  engine's own database. The DataDB's money records, not the stored CDRs, decide what was charged: a CDR kept from
+  before a Redis crash is brought up to date by the replay, and a CDR that fails to store refunds nothing (the retry
+  is answered from the money record). Upstream refunds in both cases, which on Redis + Postgres loses the charge.
+- `data_db.opts.redisMoneyRecordTTL`: how long a money record is kept (`0` for good). A request comes again only
+  from the input stream, so a little more than the stream keeps is enough; production keeps 30 days.
 - `billing/engine/cgrates.json` is a minimal engine config for tests.
 
 ## Positions and replay
@@ -112,16 +117,29 @@ the same however it is split into lines:
 - a tiered row: over its accumulation (call, cycle or account), as the row's charge model says.
 - the provider cost of a line: over the call, at the exact count, the same way.
 
-## A call's evidence is kept for good
+## A call's evidence: Redis while busy, then the archive
 
-A line may come any time after its call: billing accounts for every legitimate late line, with no window. So what
-prices a call is kept with no expiry in the holder's Redis (append only, fsync every second): its hash of lines
-(`<prefix>call:<call id>`), its stamp (`<prefix>stamp:<call id>`), its sheets (`<prefix>sheets:<call id>`) and its
-per-call tier counts. Each is about 1 KB a call: a million calls hold about a gigabyte. Revisit when that memory
-passes a quarter of the Redis host's: move closed calls to disk-backed storage, read back on a late line. Keys
-written before this kept a 90-day expiry; on upgrade remove it once, in the holder's database:
-`redis-cli -n 11 --scan --pattern '<prefix>call:*' | xargs -r -n 1 redis-cli -n 11 persist`, likewise for
-`<prefix>stamp:*`, `<prefix>sheets:*` and `<prefix>accrued:*/call/*`.
+A line may come any time after its call: billing accounts for every legitimate late line, with no window. What
+prices a call is its hash of lines (`<prefix>call:<call id>`), its stamp (`<prefix>stamp:<call id>`), its sheets
+(`<prefix>sheets:<call id>`), when each line was first applied (`<prefix>applied:<call id>`) and its per-call tier
+counts (listed in `<prefix>callkeys:<call id>`). Redis keeps them while the call may still be busy: every message of a
+call lists it in `<prefix>touched` by when. With an archive (`CGR_BILLING_ARCHIVE_URL`, the engine's own Postgres),
+a call untouched for `-archive-window` (72 hours by default) moves to the table `billing_calls`, saved before its keys
+go, a sweep every 10 seconds of at most `-archive-batch` calls, between messages. A call whose lines wait for its
+answer stays. A message of an archived call brings its evidence back first, then applies as it would have. The
+window only says how long a call stays in memory; it is no limit on late lines. Sheets themselves
+(`<prefix>sheet:<id>`) are kept once per content, shared by every call priced at them, and stay in Redis.
+
+The first holder with an archive lists the calls already in Redis once, as touched at its start (`<prefix>archive_indexed`
+marks it done). Without an archive every call stays in Redis, about 20 KB a priced call with its money records.
+
+## Postgres
+
+The engine's StorDB (database `cgrates`, `BILLING_POSTGRES_HOST`, `_USER`, `_PASSWORD`) is made once before the
+engine first starts, from the files the image keeps in `/usr/share/cgrates/postgres/`: `create_cdrs_tables.sql`,
+`create_tariffplan_tables.sql` (it holds the versions table the engine checks), then `postgres.sql` (costs to nine
+decimals, the archive table), then `cgr-migrator -exec=*set_versions -config_path=/etc/cgrates` to record the
+schema's versions. The holder reaches the same database through `CGR_BILLING_ARCHIVE_URL`.
 
 ## Stamps: which card prices a call
 
@@ -149,7 +167,7 @@ account on no card is refused. The stamp's time is the time its sheets are asked
 ## Late lines: usage time and apply time
 
 A line carries when its usage happened (`occurred_at`); the holder takes its money when it first applies it
-(`applied_at`, whole seconds, on every charge), recorded per line (`-prefix` + `applied:<call>`, kept for good like the
+(`applied_at`, whole seconds, on every charge), recorded per line (`-prefix` + `applied:<call>`, kept with the
 call's other evidence) so a retry or a replay takes it at the same time, which the engine's money records know a
 repeat by: a line applied again is never charged twice. Neither stands in for the other, nor for when billing
 received the line. No line is too old to apply: billing accounts for all legitimate

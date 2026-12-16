@@ -18,6 +18,7 @@ import (
 
 	"github.com/cgrates/cgrates/billing/holder"
 	"github.com/cgrates/cgrates/billing/telemetry"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/redis/rueidis"
@@ -34,6 +35,9 @@ type config struct {
 	entitleBucket                                 string
 	credit                                        holder.CreditConfig
 	tickEvery                                     time.Duration
+	archiveURL                                    string
+	archiveWindow                                 time.Duration
+	archiveBatch                                  int64
 }
 
 func main() {
@@ -62,8 +66,13 @@ func main() {
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", 2*time.Minute, "how long an ended call's estimated cost counts")
 	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")
 	flag.DurationVar(&c.tickEvery, "tick", time.Second, "how often running calls are checked against their credit")
+	flag.DurationVar(&c.archiveWindow, "archive-window", 72*time.Hour,
+		"how long a call's evidence stays in Redis after its last message before it moves to the archive")
+	flag.Int64Var(&c.archiveBatch, "archive-batch", 20, "most calls one archive sweep moves")
 	flag.Parse()
 	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")
+	// the engine's own Postgres database (its StorDB): finished calls' evidence; empty keeps every call in Redis
+	c.archiveURL = os.Getenv("CGR_BILLING_ARCHIVE_URL")
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -171,6 +180,19 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Log:         log,
 		CallTimeout: c.callTimeout,
 		MaxBackoff:  c.maxBackoff,
+	}
+	if c.archiveURL != "" {
+		pool, err := pgxpool.New(ctx, c.archiveURL)
+		if err != nil {
+			return fmt.Errorf("connect to the archive: %w", err)
+		}
+		defer pool.Close()
+		archive := &holder.PostgresArchive{Pool: pool}
+		if err := archive.Prepare(ctx); err != nil {
+			return fmt.Errorf("prepare the archive: %w", err)
+		}
+		h.Archive = &holder.Archiver{Client: rc, Prefix: c.prefix, Store: archive, Window: c.archiveWindow,
+			Batch: c.archiveBatch}
 	}
 	return h.Run(ctx)
 }

@@ -220,11 +220,11 @@ func stampKey(m *contract.Usage) string {
 	return "line:" + m.LineID
 }
 
-// usageFlags rate and debit a line without storing a CDR: a stored CDR would outlive a lost money write after a
-// Redis crash and turn the replay into a refund. The account's money records answer a repeat.
+// usageFlags rate and debit a line; the engine's cdrs.store_cdrs says whether it keeps the rated record in its
+// StorDB. The account's money records answer a repeat, so a record kept from before a Redis crash never undoes the
+// replay's charge (engine/cdrs.go).
 var usageFlags = []string{
 	utils.MetaRALs, utils.MetaReprocess,
-	utils.MetaStore + utils.InInFieldSep + utils.FalseStr,
 	utils.MetaExport + utils.InInFieldSep + utils.FalseStr,
 	utils.MetaChargers + utils.InInFieldSep + utils.FalseStr,
 	utils.MetaAttributes + utils.InInFieldSep + utils.FalseStr,

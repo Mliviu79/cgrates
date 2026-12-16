@@ -126,7 +126,8 @@ func decodeFixture(t *testing.T, subject, name string) any {
 	return msg
 }
 
-func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
+// A line is rated and debited; whether its rated record is kept is the engine's cdrs.store_cdrs.
+func TestUsageIsRatedAndDebitedStoringAsTheEngineSays(t *testing.T) {
 	eng := &fakeEngine{cost: 0.000375}
 	if _, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
 		t.Fatal(err)
@@ -135,10 +136,13 @@ func TestUsageIsRatedAndDebitedWithoutStoringACDR(t *testing.T) {
 		t.Fatalf("calls = %+v, want one %s", eng.calls, utils.CDRsV2ProcessEvent)
 	}
 	args := eng.charges()[0].args.(*engine.ArgV1ProcessEvent)
-	for _, flag := range []string{utils.MetaRALs, utils.MetaReprocess, "*store:false", "*chargers:false"} {
+	for _, flag := range []string{utils.MetaRALs, utils.MetaReprocess, "*chargers:false"} {
 		if !slices.Contains(args.Flags, flag) {
 			t.Errorf("flags %v lack %s", args.Flags, flag)
 		}
+	}
+	if slices.ContainsFunc(args.Flags, func(f string) bool { return strings.HasPrefix(f, utils.MetaStore) }) {
+		t.Errorf("flags %v say whether to store", args.Flags)
 	}
 	ev := args.Event
 	want := map[string]any{

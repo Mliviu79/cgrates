@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/rueidis"
+)
+
+// A call's evidence is what prices its lines: its hash of lines, its stamp, its sheets, when each line was first
+// applied and its per-call tier counts. Redis keeps it while the call may still be busy; once the call has been quiet
+// for the archive window it moves to durable storage (the engine's own database), and a line that comes later brings
+// it back before it is applied. Billing accepts late lines with no window; the archive window only says how long a
+// call's evidence stays in memory.
+
+// Evidence is a call's keys as they were in Redis, by name without the holder's prefix.
+type Evidence struct {
+	Keys map[string]EvidenceKey `json:"keys"`
+}
+
+// EvidenceKey is one Redis key of a call's evidence: a string, a hash or a set.
+type EvidenceKey struct {
+	String *string           `json:"string,omitempty"`
+	Hash   map[string]string `json:"hash,omitempty"`
+	Set    []string          `json:"set,omitempty"`
+}
+
+// CallArchive keeps finished calls' evidence durably.
+type CallArchive interface {
+	// Save stores the call's evidence, replacing what was stored for it before.
+	Save(ctx context.Context, call string, ev Evidence, at time.Time) error
+	// Load returns the call's stored evidence, nil when none is stored.
+	Load(ctx context.Context, call string) (*Evidence, error)
+}
+
+// PostgresArchive keeps calls' evidence in the table billing_calls of the engine's own database.
+type PostgresArchive struct {
+	Pool *pgxpool.Pool
+}
+
+// Prepare makes the table, unless it exists.
+func (p *PostgresArchive) Prepare(ctx context.Context) error {
+	_, err := p.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS billing_calls (
+		call        text PRIMARY KEY,
+		evidence    jsonb NOT NULL,
+		archived_at timestamptz NOT NULL)`)
+	return err
+}
+
+// Save implements CallArchive.
+func (p *PostgresArchive) Save(ctx context.Context, call string, ev Evidence, at time.Time) error {
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	_, err = p.Pool.Exec(ctx, `INSERT INTO billing_calls (call, evidence, archived_at) VALUES ($1, $2, $3)
+		ON CONFLICT (call) DO UPDATE SET evidence = excluded.evidence, archived_at = excluded.archived_at`,
+		call, b, at)
+	return err
+}
+
+// Load implements CallArchive.
+func (p *PostgresArchive) Load(ctx context.Context, call string) (*Evidence, error) {
+	var b []byte
+	err := p.Pool.QueryRow(ctx, `SELECT evidence FROM billing_calls WHERE call = $1`, call).Scan(&b)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ev Evidence
+	return &ev, json.Unmarshal(b, &ev)
+}
+
+// Archiver moves quiet calls' evidence from the holder's Redis to the archive and back. Every call the holder
+// touches is listed in the sorted set Prefix+"touched" by when it was last touched; a call's per-call tier counts
+// are listed in the set Prefix+"callkeys:"+call.
+type Archiver struct {
+	Client rueidis.Client
+	Prefix string
+	Store  CallArchive
+	// Window is how long a call stays in Redis after it was last touched.
+	Window time.Duration
+	// Batch bounds the calls one sweep moves.
+	Batch int64
+}
+
+func (a *Archiver) touchedKey() string { return a.Prefix + "touched" }
+
+// callKeysKey lists a call's tier counts: the accrued keys of its per-call accumulations.
+func callKeysKey(prefix, call string) string { return prefix + "callkeys:" + call }
+
+// evidenceNames are the keys of a call's evidence other than its tier counts, without the prefix.
+func evidenceNames(call string) []string {
+	return []string{"call:" + call, "stamp:" + call, "sheets:" + call, "applied:" + call, "callkeys:" + call}
+}
+
+// Touch lists the call as busy now.
+func (a *Archiver) Touch(ctx context.Context, call string, now time.Time) error {
+	return a.Client.Do(ctx, a.Client.B().Zadd().Key(a.touchedKey()).ScoreMember().
+		ScoreMember(float64(now.Unix()), call).Build()).Error()
+}
+
+// Restore brings an archived call's evidence back into Redis, unless the call is there. It returns whether it did.
+func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (bool, error) {
+	err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.touchedKey()).Member(call).Build()).Error()
+	if err == nil {
+		return false, nil
+	}
+	if !rueidis.IsRedisNil(err) {
+		return false, err
+	}
+	ev, err := a.Store.Load(ctx, call)
+	if err != nil {
+		return false, fmt.Errorf("load the archived call %s: %w", call, err)
+	}
+	if ev == nil {
+		return false, a.Touch(ctx, call, now) // a new call
+	}
+	cmds := rueidis.Commands{a.Client.B().Multi().Build()}
+	for name, k := range ev.Keys {
+		key := a.Prefix + name
+		cmds = append(cmds, a.Client.B().Del().Key(key).Build())
+		switch {
+		case k.String != nil:
+			cmds = append(cmds, a.Client.B().Set().Key(key).Value(*k.String).Build())
+		case len(k.Hash) > 0:
+			fv := a.Client.B().Hset().Key(key).FieldValue()
+			for f, v := range k.Hash {
+				fv = fv.FieldValue(f, v)
+			}
+			cmds = append(cmds, fv.Build())
+		case len(k.Set) > 0:
+			cmds = append(cmds, a.Client.B().Sadd().Key(key).Member(k.Set...).Build())
+		}
+	}
+	cmds = append(cmds, a.Client.B().Zadd().Key(a.touchedKey()).ScoreMember().
+		ScoreMember(float64(now.Unix()), call).Build(), a.Client.B().Exec().Build())
+	for _, r := range a.Client.DoMulti(ctx, cmds...) {
+		if err := r.Error(); err != nil {
+			return false, fmt.Errorf("restore the call %s: %w", call, err)
+		}
+	}
+	return true, nil
+}
+
+// Sweep archives the calls untouched for the window, at most Batch of them, and returns how many it moved. A call
+// with lines waiting for its answer stays. Each call is saved before its keys go, so a crash between the two leaves
+// it in both places, which the next sweep sets right.
+func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, error) {
+	calls, err := a.Client.Do(ctx, a.Client.B().Zrangebyscore().Key(a.touchedKey()).Min("-inf").
+		Max(strconv.FormatInt(now.Add(-a.Window).Unix(), 10)).Limit(0, a.Batch).Build()).AsStrSlice()
+	if err != nil {
+		return 0, err
+	}
+	moved := 0
+	for _, call := range calls {
+		err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.Prefix+"waiting").Member(call).Build()).Error()
+		if err == nil {
+			continue // its lines wait for the answer
+		}
+		if !rueidis.IsRedisNil(err) {
+			return moved, err
+		}
+		ev, keys, err := a.evidence(ctx, call)
+		if err != nil {
+			return moved, fmt.Errorf("read the call %s: %w", call, err)
+		}
+		if err := a.Store.Save(ctx, call, ev, now); err != nil {
+			return moved, fmt.Errorf("archive the call %s: %w", call, err)
+		}
+		cmds := rueidis.Commands{a.Client.B().Multi().Build(), a.Client.B().Del().Key(keys...).Build(),
+			a.Client.B().Zrem().Key(a.touchedKey()).Member(call).Build(), a.Client.B().Exec().Build()}
+		for _, r := range a.Client.DoMulti(ctx, cmds...) {
+			if err := r.Error(); err != nil {
+				return moved, fmt.Errorf("drop the archived call %s: %w", call, err)
+			}
+		}
+		moved++
+	}
+	return moved, nil
+}
+
+// evidence reads the call's keys and returns them with their full names.
+func (a *Archiver) evidence(ctx context.Context, call string) (Evidence, []string, error) {
+	ev := Evidence{Keys: map[string]EvidenceKey{}}
+	tiers, err := a.Client.Do(ctx, a.Client.B().Smembers().Key(callKeysKey(a.Prefix, call)).Build()).AsStrSlice()
+	if err != nil {
+		return ev, nil, err
+	}
+	names := evidenceNames(call)
+	for _, t := range tiers {
+		names = append(names, strings.TrimPrefix(t, a.Prefix))
+	}
+	keys := make([]string, 0, len(names))
+	for _, name := range names {
+		key := a.Prefix + name
+		keys = append(keys, key)
+		typ, err := a.Client.Do(ctx, a.Client.B().Type().Key(key).Build()).ToString()
+		if err != nil {
+			return ev, nil, err
+		}
+		switch typ {
+		case "none":
+		case "string":
+			s, err := a.Client.Do(ctx, a.Client.B().Get().Key(key).Build()).ToString()
+			if err != nil {
+				return ev, nil, err
+			}
+			ev.Keys[name] = EvidenceKey{String: &s}
+		case "hash":
+			m, err := a.Client.Do(ctx, a.Client.B().Hgetall().Key(key).Build()).AsStrMap()
+			if err != nil {
+				return ev, nil, err
+			}
+			ev.Keys[name] = EvidenceKey{Hash: m}
+		case "set":
+			s, err := a.Client.Do(ctx, a.Client.B().Smembers().Key(key).Build()).AsStrSlice()
+			if err != nil {
+				return ev, nil, err
+			}
+			ev.Keys[name] = EvidenceKey{Set: s}
+		default:
+			return ev, nil, fmt.Errorf("key %s is a %s", key, typ)
+		}
+	}
+	return ev, keys, nil
+}
+
+// Index lists the calls already in Redis, once: those kept before the archive came, each as touched now, with their
+// per-call tier counts.
+func (a *Archiver) Index(ctx context.Context, now time.Time) error {
+	done := a.Prefix + "archive_indexed"
+	if n, err := a.Client.Do(ctx, a.Client.B().Exists().Key(done).Build()).AsInt64(); err != nil || n == 1 {
+		return err
+	}
+	for _, kind := range []string{"call:", "stamp:", "sheets:", "applied:"} {
+		if err := a.scan(ctx, a.Prefix+kind+"*", func(key string) error {
+			return a.Client.Do(ctx, a.Client.B().Zadd().Key(a.touchedKey()).Nx().ScoreMember().
+				ScoreMember(float64(now.Unix()), strings.TrimPrefix(key, a.Prefix+kind)).Build()).Error()
+		}); err != nil {
+			return err
+		}
+	}
+	if err := a.scan(ctx, a.Prefix+"accrued:*/call/*", func(key string) error {
+		call, ok := callOfAccrued(key)
+		if !ok {
+			return nil
+		}
+		return a.Client.Do(ctx, a.Client.B().Sadd().Key(callKeysKey(a.Prefix, call)).Member(key).Build()).Error()
+	}); err != nil {
+		return err
+	}
+	return a.Client.Do(ctx, a.Client.B().Set().Key(done).Value("1").Build()).Error()
+}
+
+func (a *Archiver) scan(ctx context.Context, match string, each func(string) error) error {
+	var cursor uint64
+	for {
+		e, err := a.Client.Do(ctx, a.Client.B().Scan().Cursor(cursor).Match(match).Count(1000).Build()).AsScanEntry()
+		if err != nil {
+			return err
+		}
+		for _, key := range e.Elements {
+			if err := each(key); err != nil {
+				return err
+			}
+		}
+		if cursor = e.Cursor; cursor == 0 {
+			return nil
+		}
+	}
+}
+
+// callOfAccrued returns the call of a per-call accumulation's accrued key (…/call/<call>).
+func callOfAccrued(key string) (string, bool) {
+	i := strings.LastIndex(key, "/call/")
+	if i < 0 {
+		return "", false
+	}
+	return key[i+len("/call/"):], true
+}
+
+// callOf returns the call a message belongs to, empty for a message of no call.
+func callOf(msg any) string {
+	switch m := msg.(type) {
+	case *contract.Usage:
+		return stampKey(m)
+	case *contract.CallAnswered:
+		return m.CallID
+	case *contract.CallEnded:
+		return m.CallID
+	}
+	return ""
+}

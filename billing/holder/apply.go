@@ -314,10 +314,12 @@ func unpriced(ctx context.Context, st state, m *contract.Usage, reason error) {
 
 // baseItem charges one of the seller's own items (RoleBase) other than the call's duration, a transfer or a stored
 // recording's seconds, under either billing method. It is no model's usage, so it adds no per-minute item, and has no
-// provider cost. A card with no row for it moves no money.
+// provider cost. A card with no row for it moves no money and is told (usage_unpriced), as an unpriced model line is:
+// a seller's own measure must never vanish unseen.
 func baseItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usage) ([]contract.Charge, error) {
 	out, err := chargeItem(ctx, pr, payers, m, m.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
+		unpriced(ctx, pr.st, m, err)
 		return nil, nil
 	}
 	return out, err
@@ -342,6 +344,7 @@ func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Cha
 	}
 	out, err := chargeItem(ctx, pr, payers, &item, item.LineID, anyMethod)
 	if errors.Is(err, errNoPrice) {
+		unpriced(ctx, st, &item, err)
 		return nil, nil
 	}
 	return out, err

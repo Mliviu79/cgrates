@@ -225,6 +225,8 @@ func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := st(newFakeParents())
+			var unpriced []contract.Notice
+			s.Unpriced = &unpriced
 			eng := &fakeEngine{cost: 0.01}
 			if tc.unpriced {
 				s.Sheets.(*fakeSheets).unpriced["card-9/platform|burst_seconds"] = true
@@ -255,6 +257,11 @@ func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
 				if c.Dimension == contract.DimensionBurstSeconds {
 					burst = append(burst, c)
 				}
+			}
+			// burst seconds no row prices are told, never dropped unseen
+			if n := len(unpriced); tc.unpriced && (n != 1 || unpriced[0].Line != "01JF8Z5Q3U/call_seconds/burst") ||
+				!tc.unpriced && n != 0 {
+				t.Fatalf("unpriced notices %+v (priced %v)", unpriced, !tc.unpriced)
 			}
 			if !tc.want {
 				if len(burst) != 0 {

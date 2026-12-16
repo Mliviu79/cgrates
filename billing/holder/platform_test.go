@@ -19,6 +19,8 @@ func TestAPlatformItemIsChargedUnderEitherMethodAndAddsNoMinutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := st(newFakeParents())
+			var unpriced []contract.Notice
+			s.Unpriced = &unpriced
 			eng := &fakeEngine{cost: 0.5}
 			if tc.unpriced {
 				s.Sheets.(*fakeSheets).unpriced["card-9/platform|transfer"] = true
@@ -40,6 +42,11 @@ func TestAPlatformItemIsChargedUnderEitherMethodAndAddsNoMinutes(t *testing.T) {
 			}
 			if len(charges) != tc.want {
 				t.Fatalf("charges %+v, want %d", charges, tc.want)
+			}
+			// a seller's own item no row prices is told, never dropped unseen
+			if n := len(*s.Unpriced); tc.unpriced && (n != 1 || (*s.Unpriced)[0].Line != transfer.LineID ||
+				(*s.Unpriced)[0].Dimension != contract.DimensionTransfer) || !tc.unpriced && n != 0 {
+				t.Fatalf("unpriced notices %+v (priced %v)", *s.Unpriced, !tc.unpriced)
 			}
 			for _, c := range charges {
 				if !c.Billed || c.Key != transfer.LineID || c.ProviderCost != "" {

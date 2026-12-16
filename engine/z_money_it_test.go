@@ -9,6 +9,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"net"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,6 +35,7 @@ func TestMoneyWrite(t *testing.T) {
 		"RepeatedRefundRefundsOnce":     testMoneyRepeatedRefundRefundsOnce,
 		"DistinctRequestsAreAllCharged": testMoneyDistinctRequestsAreAllCharged,
 		"ReusedIDIsRefused":             testMoneyReusedIDIsRefused,
+		"FailedWriteIsAskedAgainWhole":  testMoneyFailedWriteIsAskedAgainWhole,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -305,6 +308,48 @@ func testMoneyReusedIDIsRefused(t *testing.T, backend string) {
 	refused("withdrawal of another amount", err)
 	if got := moneyBalance(t, dmMoney); got != 11.5 {
 		t.Errorf("balance: want 11.5 (10 - 2.5 + 1 + 5 - 2), got %v", got)
+	}
+}
+
+// failingWriteDB fails the first money write, as a connection to the DataDB reset mid-write does.
+type failingWriteDB struct {
+	DataDB
+	mw     MoneyWriter
+	failed bool
+}
+
+func (db *failingWriteDB) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
+	if !db.failed {
+		db.failed = true
+		return &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	}
+	return db.mw.SetAccountsWithRecordDrv(accs, rec)
+}
+
+func (db *failingWriteDB) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
+	return db.mw.GetMoneyRecordDrv(key)
+}
+
+// A debit whose write fails leaves the request as it came, so the same request sent again (the connection manager
+// resends it on a network error) is charged in full, once.
+func testMoneyFailedWriteIsAskedAgainWhole(t *testing.T, backend string) {
+	mw, dmMoney := newMoneyDM(t, backend)
+	moneyAccount(t, dmMoney, 10)
+	SetDataStorage(NewDataManager(&failingWriteDB{DataDB: dmMoney.DataDB(), mw: mw},
+		config.CgrConfig().CacheCfg(), nil))
+	cd := moneyCD()
+	if _, err := cd.Debit(nil); err == nil {
+		t.Fatal("the failed write did not fail the debit")
+	}
+	cc, err := cd.Debit(nil) // the same descriptor sent again
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cc.Cost != 1 {
+		t.Errorf("the debit sent again cost %v, want 1", cc.Cost)
+	}
+	if got := moneyBalance(t, dmMoney); got != 9 {
+		t.Errorf("balance: want 9 (one debit of 1), got %v", got)
 	}
 }
 

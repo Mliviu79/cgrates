@@ -771,13 +771,19 @@ func (cd *CallDescriptor) storeDebit(account *Account, cc *CallCost, dryRun bool
 // finds that another engine wrote the account since it was read.
 const accountChangedRetries = 3
 
+// A failed debit leaves the call descriptor as it came: a debit moves its start past what it charged, and a caller
+// that sends the same descriptor again (the connection manager does on a network error, over an internal connection
+// the same object) would otherwise ask for nothing and be charged nothing.
 func (cd *CallDescriptor) retryOnAccountChanged(debit func() (*CallCost, error)) (cc *CallCost, err error) {
 	orig := *cd // a debit can shorten the call descriptor
 	for i := 0; ; i++ {
-		if cc, err = debit(); err == nil || err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
+		if cc, err = debit(); err == nil {
 			return
 		}
 		*cd = orig
+		if err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
+			return
+		}
 	}
 }
 

@@ -230,8 +230,7 @@ func (sqls *SQLStorage) RemTpData(table, tpid string, args map[string]string) er
 				return err
 			}
 		}
-		tx.Commit()
-		return nil
+		return tx.Commit().Error
 	}
 	// Remove from a single table
 	tx = tx.Table(table).Where("tpid = ?", tpid)
@@ -243,8 +242,7 @@ func (sqls *SQLStorage) RemTpData(table, tpid string, args map[string]string) er
 		tx.Rollback()
 		return err
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPTimings(timings []*utils.ApierTPTiming) error {
@@ -264,8 +262,7 @@ func (sqls *SQLStorage) SetTPTimings(timings []*utils.ApierTPTiming) error {
 			return err
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPDestinations(dests []*utils.TPDestination) error {
@@ -286,8 +283,7 @@ func (sqls *SQLStorage) SetTPDestinations(dests []*utils.TPDestination) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPRates(rs []*utils.TPRateRALs) error {
@@ -311,8 +307,7 @@ func (sqls *SQLStorage) SetTPRates(rs []*utils.TPRateRALs) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPDestinationRates(drs []*utils.TPDestinationRate) error {
@@ -336,8 +331,7 @@ func (sqls *SQLStorage) SetTPDestinationRates(drs []*utils.TPDestinationRate) er
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPRatingPlans(rps []*utils.TPRatingPlan) error {
@@ -361,8 +355,7 @@ func (sqls *SQLStorage) SetTPRatingPlans(rps []*utils.TPRatingPlan) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPRatingProfiles(rpfs []*utils.TPRatingProfile) error {
@@ -384,8 +377,7 @@ func (sqls *SQLStorage) SetTPRatingProfiles(rpfs []*utils.TPRatingProfile) error
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPSharedGroups(sgs []*utils.TPSharedGroups) error {
@@ -409,8 +401,7 @@ func (sqls *SQLStorage) SetTPSharedGroups(sgs []*utils.TPSharedGroups) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPActions(acts []*utils.TPActions) error {
@@ -434,8 +425,7 @@ func (sqls *SQLStorage) SetTPActions(acts []*utils.TPActions) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPActionPlans(ats []*utils.TPActionPlan) error {
@@ -460,8 +450,7 @@ func (sqls *SQLStorage) SetTPActionPlans(ats []*utils.TPActionPlan) error {
 			}
 		}
 	}
-	r := tx.Commit()
-	return r.Error
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPActionTriggers(ats []*utils.TPActionTriggers) error {
@@ -485,8 +474,7 @@ func (sqls *SQLStorage) SetTPActionTriggers(ats []*utils.TPActionTriggers) error
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 // Sets a group of account actions. Map key has the role of grouping within a tpid
@@ -511,8 +499,7 @@ func (sqls *SQLStorage) SetTPAccountActions(aas []*utils.TPAccountActions) error
 			return err
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPResources(rls []*utils.TPResourceProfile) error {
@@ -533,8 +520,7 @@ func (sqls *SQLStorage) SetTPResources(rls []*utils.TPResourceProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPIPs(tps []*utils.TPIPProfile) error {
@@ -555,8 +541,7 @@ func (sqls *SQLStorage) SetTPIPs(tps []*utils.TPIPProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPStats(sts []*utils.TPStatProfile) error {
@@ -577,8 +562,7 @@ func (sqls *SQLStorage) SetTPStats(sts []*utils.TPStatProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPRankings(rgs []*utils.TPRankingProfile) error {
@@ -598,8 +582,7 @@ func (sqls *SQLStorage) SetTPRankings(rgs []*utils.TPRankingProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPTrends(trs []*utils.TPTrendsProfile) error {
@@ -619,8 +602,7 @@ func (sqls *SQLStorage) SetTPTrends(trs []*utils.TPTrendsProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPThresholds(ths []*utils.TPThresholdProfile) error {
@@ -641,8 +623,7 @@ func (sqls *SQLStorage) SetTPThresholds(ths []*utils.TPThresholdProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPFilters(ths []*utils.TPFilterProfile) error {
@@ -663,8 +644,7 @@ func (sqls *SQLStorage) SetTPFilters(ths []*utils.TPFilterProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPRoutes(tpRoutes []*utils.TPRouteProfile) error {
@@ -685,8 +665,7 @@ func (sqls *SQLStorage) SetTPRoutes(tpRoutes []*utils.TPRouteProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPAttributes(tpAttrs []*utils.TPAttributeProfile) error {
@@ -707,8 +686,7 @@ func (sqls *SQLStorage) SetTPAttributes(tpAttrs []*utils.TPAttributeProfile) err
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPChargers(tpCPPs []*utils.TPChargerProfile) error {
@@ -729,8 +707,7 @@ func (sqls *SQLStorage) SetTPChargers(tpCPPs []*utils.TPChargerProfile) error {
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPDispatcherProfiles(tpDPPs []*utils.TPDispatcherProfile) error {
@@ -751,8 +728,7 @@ func (sqls *SQLStorage) SetTPDispatcherProfiles(tpDPPs []*utils.TPDispatcherProf
 			}
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetTPDispatcherHosts(tpDPPs []*utils.TPDispatcherHost) error {
@@ -771,8 +747,7 @@ func (sqls *SQLStorage) SetTPDispatcherHosts(tpDPPs []*utils.TPDispatcherHost) e
 			return err
 		}
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) SetSMCost(smc *SMCost) error {
@@ -794,8 +769,7 @@ func (sqls *SQLStorage) SetSMCost(smc *SMCost) error {
 		tx.Rollback()
 		return tx.Error
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) RemoveSMCost(smc *SMCost) error {
@@ -809,8 +783,7 @@ func (sqls *SQLStorage) RemoveSMCost(smc *SMCost) error {
 		tx.Rollback()
 		return err
 	}
-	tx.Commit()
-	return nil
+	return tx.Commit().Error
 }
 
 func (sqls *SQLStorage) RemoveSMCosts(qryFltr *utils.SMCostFilter) error {
@@ -1718,7 +1691,7 @@ func (sqls *SQLStorage) RemoveVersions(vrs Versions) (err error) {
 			return
 		}
 	}
-	tx.Commit()
+	err = tx.Commit().Error
 	return
 }
 

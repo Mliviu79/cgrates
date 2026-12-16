@@ -82,3 +82,51 @@ func TestSetCDRReturnsTheCommitError(t *testing.T) {
 		t.Error("update: a change refused at commit was reported stored")
 	}
 }
+
+// A tariff plan write whose transaction fails at commit says so: the rates are not stored.
+func TestSetTPRatesReturnsTheCommitError(t *testing.T) {
+	if *utils.DBType != utils.MetaPostgres {
+		t.Skip("needs -dbtype *postgres: the failure is a deferred Postgres trigger")
+	}
+	cfg, err := config.NewCGRConfigFromPath(path.Join(*utils.DataDir, "conf", "samples", "storage", "postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DataFolderPath = *utils.DataDir
+	if err := InitStorDb(cfg); err != nil {
+		t.Fatal(err)
+	}
+	st, err := NewStorDBConn(cfg.StorDbCfg().Type, cfg.StorDbCfg().Host, cfg.StorDbCfg().Port,
+		cfg.StorDbCfg().Name, cfg.StorDbCfg().User, cfg.StorDbCfg().Password, cfg.GeneralCfg().DBDataEncoding,
+		cfg.StorDbCfg().StringIndexedFields, cfg.StorDbCfg().PrefixIndexedFields, cfg.StorDbCfg().Opts,
+		cfg.StorDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := st.(*SQLStorage)
+	for _, q := range []string{
+		`CREATE OR REPLACE FUNCTION refuse_rate() RETURNS trigger LANGUAGE plpgsql AS $$
+		 BEGIN IF NEW.tag = 'REFUSED' THEN RAISE EXCEPTION 'refused at commit'; END IF; RETURN NULL; END $$`,
+		`DROP TRIGGER IF EXISTS refuse_rate ON tp_rates`,
+		`CREATE CONSTRAINT TRIGGER refuse_rate AFTER INSERT ON tp_rates DEFERRABLE INITIALLY DEFERRED
+		 FOR EACH ROW EXECUTE FUNCTION refuse_rate()`,
+	} {
+		if err := pg.db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { pg.db.Exec(`DROP TRIGGER IF EXISTS refuse_rate ON tp_rates`) })
+	rate := func(id string) []*utils.TPRateRALs {
+		return []*utils.TPRateRALs{{TPid: "commit_it", ID: id, RateSlots: []*utils.RateSlot{{Rate: 1,
+			RateUnit: "1s", RateIncrement: "1s", GroupIntervalStart: "0s"}}}}
+	}
+	if err := st.SetTPRates(rate("REFUSED")); err == nil {
+		t.Error("rates refused at commit were reported stored")
+	}
+	if got, err := st.GetTPRates("commit_it", "REFUSED"); err != utils.ErrNotFound {
+		t.Errorf("want no stored rate, got %v (%v)", got, err)
+	}
+	if err := st.SetTPRates(rate("STORED")); err != nil {
+		t.Fatalf("a rate the trigger accepts: %v", err)
+	}
+}

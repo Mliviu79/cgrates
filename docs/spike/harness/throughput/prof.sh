@@ -1,0 +1,47 @@
+#!/bin/bash
+# Profiles one holder run (store_cdrs true, as on the PC): msg/s, Redis round trips and commands and engine calls per
+# message (from the holder's debug counters), and CPU and allocation profiles of the holder and the engine taken
+# while the calls apply. Same throwaway containers and ports as bench.sh. Results in run/prof-<label>/.
+# usage: ./prof.sh <label> [calls, default 1000]
+set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
+out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
+CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
+CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-billing" ./cmd/cgr-billing
+CGO_ENABLED=0 go -C load build -o ../bin/load .
+cp "$root"/data/storage/postgres/create_cdrs_tables.sql "$root"/data/storage/postgres/create_tariffplan_tables.sql \
+  "$root"/billing/engine/postgres.sql run/sql/
+export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
+export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
+stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
+stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
+docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
+docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
+docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
+for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
+./bin/cgr-billing -prepare-stordb run/sql >/dev/null 2>&1 || { echo "prepare-stordb failed"; exit 1; }
+cp engine.json run/conf/cgrates.json
+(./bin/cgr-engine -config_path=run/conf -logger='*stdout' > "$out/engine.log" 2>&1 &); sleep 4
+./bin/load setup >/dev/null && (./bin/load prices > "$out/prices.log" 2>&1 &)
+(./bin/cgr-billing -nats nats://127.0.0.1:24222 -engine 127.0.0.1:32013 -redis 127.0.0.1:26379 -redis-db 10 \
+  -name throughput -debug-addr 127.0.0.1:36060 > "$out/holder.log" 2>&1 &); sleep 3
+./bin/load accounts -accounts 1000; sleep 10
+vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }
+before=$(vars)
+./bin/load calls -accounts 1000 -calls $calls >/dev/null
+sleep 2
+curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=15" > "$out/holder.cpu" &
+curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=15" > "$out/engine.cpu" &
+./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
+wait
+after=$(vars)
+curl -s 127.0.0.1:36060/debug/pprof/allocs > "$out/holder.allocs"; curl -s 127.0.0.1:36060/debug/vars > "$out/vars.json"
+msgs=$((calls*24))
+python3 - "$before" "$after" $msgs <<'PY' | tee "$out/summary.txt"
+import sys
+b=list(map(int,sys.argv[1].split())); a=list(map(int,sys.argv[2].split())); n=int(sys.argv[3])
+d=[x-y for x,y in zip(a,b)]
+print(f"messages {n}: redis round trips/msg {d[0]/n:.1f}, redis commands/msg {d[1]/n:.1f}, engine calls/msg {d[2]/n:.2f}, alloc KB/msg {d[3]/n/1024:.1f}, mallocs/msg {d[4]/n:.0f}")
+PY
+echo "throughput: $(tail -1 "$out/watch.log")" | tee -a "$out/summary.txt"
+echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu" | tee -a "$out/summary.txt"
+stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -160,8 +161,14 @@ func main() {
 func send(js jetstream.JetStream, subj string, v any) {
 	b, err := json.Marshal(v)
 	must(err)
-	_, err = js.PublishAsync(subj, b)
-	must(err)
+	for {
+		_, err = js.PublishAsync(subj, b)
+		if !errors.Is(err, jetstream.ErrTooManyStalledMsgs) {
+			must(err)
+			return
+		}
+		wait(js) // a stream that syncs every write acknowledges slower than this publishes
+	}
 }
 
 func wait(js jetstream.JetStream) {

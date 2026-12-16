@@ -39,6 +39,7 @@ type config struct {
 	archiveWindow                                 time.Duration
 	archiveBatch                                  int64
 	prepareStorDB                                 string
+	debugAddr                                     string
 }
 
 func main() {
@@ -72,6 +73,8 @@ func main() {
 	flag.Int64Var(&c.archiveBatch, "archive-batch", 20, "most calls one archive sweep moves")
 	flag.StringVar(&c.prepareStorDB, "prepare-stordb", "",
 		"make the engine's StorDB at CGR_BILLING_ARCHIVE_URL from the SQL files in this directory, once, and exit")
+	flag.StringVar(&c.debugAddr, "debug-addr", "",
+		"address of a debug listener serving pprof and counters (Redis round trips, engine calls); empty: none")
 	flag.Parse()
 	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")
 	// the engine's own Postgres database (its StorDB): finished calls' evidence; empty keeps every call in Redis
@@ -160,17 +163,24 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("entitlement bucket %s: %w", c.entitleBucket, err)
 	}
-	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{c.redisAddr}, SelectDB: c.redisDB,
+	redis, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{c.redisAddr}, SelectDB: c.redisDB,
 		Username: c.redisUser, Password: c.redisPassword, DisableCache: true})
 	if err != nil {
 		return fmt.Errorf("connect to Redis: %w", err)
 	}
-	defer rc.Close()
-	eng, err := holder.NewRPCEngine(c.engineAddr, c.engineCodec)
+	defer redis.Close()
+	rpc, err := holder.NewRPCEngine(c.engineAddr, c.engineCodec)
 	if err != nil {
 		return err
 	}
-	defer eng.Close()
+	defer rpc.Close()
+	rc, eng := rueidis.Client(redis), holder.Engine(rpc)
+	if c.debugAddr != "" {
+		if err := serveDebug(ctx, c.debugAddr, log); err != nil {
+			return fmt.Errorf("debug listener: %w", err)
+		}
+		rc, eng = countingRedis{redis}, countingEngine{rpc}
+	}
 	// the engine beside the holder may still be starting: wait until it answers, then check it
 	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
 		err := holder.CheckEngine(ctx, eng)

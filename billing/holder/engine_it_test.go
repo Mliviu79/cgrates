@@ -462,3 +462,44 @@ func TestEngineTakesTheSameForAQuantityHoweverItIsSplit(t *testing.T) {
 		t.Fatalf("a large line took %v to rate", d)
 	}
 }
+
+// TestEngineChargesALineOnceWhateverSecondItComesAgainIn: a line applied again in a later second, its first applied
+// time lost, is the same request to the engine: answered from its money record, never debited twice.
+func TestEngineChargesALineOnceWhateverSecondItComesAgainIn(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	state := st(newFakeParents())
+	acc := "acc-again-" + run
+	state.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: acc}] =
+		Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+	state.Sheets.(*fakeSheets).prices["*/gpt-4o-mini"] = []contract.SheetRow{row("text_in", "1000000", "0.3")}
+	state.Cards.(*fakeCards).stamps[run] = Stamp{At: time.Now(), Card: "card-7"}
+	now := time.Now()
+	state.Now = func() time.Time { return now }
+	line := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+	line.Account, line.CallID, line.LineID = acc, run, run+"/1"
+	for i, msg := range []any{
+		&contract.Account{V: 1, Tenant: "r-acme", Account: acc, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		&contract.Credit{V: 1, CreditID: run, Tenant: "r-acme", Account: acc, Amount: "10",
+			Source: contract.SourceTopUp},
+		line,
+	} {
+		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	once := balanceIn(t, eng, "r-acme", acc)
+	clear(state.Cards.(*fakeCards).applied)
+	now = now.Add(2 * time.Second)
+	if _, err := applyAsHolder(t, eng, state, line); err != nil {
+		t.Fatalf("the line again: %v", err)
+	}
+	if got := balanceIn(t, eng, "r-acme", acc); got != once || once >= 10 {
+		t.Fatalf("balance %v after the line came again, want %v (charged once)", got, once)
+	}
+}

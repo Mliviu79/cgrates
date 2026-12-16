@@ -34,7 +34,8 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 - Money records are keyed by the request's id and hold the hash of its content: the same request again is answered
   from its record, and a request that reuses an id with other content is refused (`ID_REUSED`), neither charged
   again nor answered as the first. A debit's or refund's id is its account, method, session run (CgrID, RunID) and
-  start; its content the subject, category, destination, type, end, usage and increments. A top-up's or withdrawal's
+  its offset into the run; its content the subject, category, destination, type, length, usage and increments. No
+  clock time is in either, so a line sent again in a later second is answered from its record. A top-up's or withdrawal's
   id is its key; its content the account, balance and amount. The holder refuses such a line and keeps it.
 - `data_db.opts.redisMoneyRecordTTL`: how long a money record is kept (`0` for good). A request comes again only
   from the input stream, so a little more than the stream keeps is enough; production keeps 30 days.

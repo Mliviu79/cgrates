@@ -215,3 +215,22 @@ func TestASheetPricingADimensionTwiceIsRefused(t *testing.T) {
 		t.Fatalf("DecodeSheet = %v, want ErrInvalid", err)
 	}
 }
+
+// A line may name no call (a service's work outside one), but a call's duration always names its call.
+func TestAUsageLineOfNoCall(t *testing.T) {
+	data, err := os.ReadFile("testdata/usage_no_call.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := Decode(SubjectUsage, data)
+	if err != nil {
+		t.Fatalf("Decode = %v, want a line of no call accepted", err)
+	}
+	if u := msg.(*Usage); u.CallID != "" {
+		t.Fatalf("call_id %q, want none", u.CallID)
+	}
+	duration := strings.Replace(string(data), `"dimension":"input_text"`, `"dimension":"call_seconds"`, 1)
+	if _, err := Decode(SubjectUsage, []byte(duration)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Decode = %v, want a call's duration with no call refused", err)
+	}
+}

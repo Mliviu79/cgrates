@@ -101,11 +101,14 @@ type CallEnded struct {
 	Answered bool      `json:"answered"`
 }
 
-// Usage is one priced quantity of a call; the key is LineID.
+// Usage is one priced quantity, of a call or of none (a service's own work outside a call, such as a knowledge base
+// ingest); the key is LineID.
 type Usage struct {
-	V       int    `json:"v"`
-	LineID  string `json:"line_id"`
-	CallID  string `json:"call_id"`
+	V      int    `json:"v"`
+	LineID string `json:"line_id"`
+	// CallID is the call the quantity is of; empty for one of no call, priced at the cards when it occurred. A call's
+	// duration (DimensionCallSeconds) always names its call.
+	CallID  string `json:"call_id,omitempty"`
 	Tenant  string `json:"tenant"`
 	Account string `json:"account"`
 	// Resources are the call's resources (CallAnswered.Resources).
@@ -589,10 +592,12 @@ func (m *Usage) check() error {
 	if err := checkIDs(m.Tenant, m.Account); err != nil {
 		return err
 	}
-	if err := missing(map[string]string{"line_id": m.LineID, "call_id": m.CallID, "tenant": m.Tenant,
-		"account": m.Account, "role": m.Role, "provider": m.Provider, "model": m.Model,
-		"dimension": m.Dimension}); err != nil {
+	if err := missing(map[string]string{"line_id": m.LineID, "tenant": m.Tenant, "account": m.Account,
+		"role": m.Role, "provider": m.Provider, "model": m.Model, "dimension": m.Dimension}); err != nil {
 		return err
+	}
+	if m.CallID == "" && m.Dimension == DimensionCallSeconds {
+		return errors.New("call_id is empty: a call's duration names its call")
 	}
 	if m.OccurredAt.IsZero() {
 		return errors.New("occurred_at is empty")

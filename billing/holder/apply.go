@@ -97,6 +97,9 @@ type SettingsReader interface {
 func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charge, error) {
 	switch m := msg.(type) {
 	case *contract.Usage:
+		if m.CallID == "" {
+			return applyCallless(ctx, eng, st, m)
+		}
 		ready, err := stampUsage(ctx, eng, st, m)
 		if err != nil {
 			return nil, err
@@ -188,6 +191,26 @@ func release(ctx context.Context, eng Engine, st state, callID string) ([]contra
 	return out, nil
 }
 
+// applyCallless prices a line of no call at the cards its accounts were on when it occurred: it is stamped alone,
+// under its own key (stampKey), so a replay prices it the same. It has no call to wait for and adds no per-minute item.
+func applyCallless(ctx context.Context, eng Engine, st state, m *contract.Usage) ([]contract.Charge, error) {
+	s, err := stampOf(ctx, eng, st, m.OccurredAt, m.Tenant, m.Account, stampKey(m), m.CardVersion,
+		m.WholesaleCardVersion, "", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	m.CardVersion, m.WholesaleCardVersion = s.Card, s.WholesaleCard
+	return applyUsage(ctx, eng, st, m)
+}
+
+// stampKey is what a line's stamp and sheets are kept under: its call, or for a line of no call the line itself.
+func stampKey(m *contract.Usage) string {
+	if m.CallID != "" {
+		return m.CallID
+	}
+	return "line:" + m.LineID
+}
+
 // usageFlags rate and debit a line without storing a CDR: a stored CDR would outlive a lost money write after a
 // Redis crash and turn the replay into a refund. The account's money records answer a repeat.
 var usageFlags = []string{
@@ -219,10 +242,10 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	if err != nil {
 		return nil, err
 	}
-	pr := pricing{eng: eng, st: st, callID: m.CallID, at: m.OccurredAt}
-	stamp, err := st.Cards.Stamped(ctx, m.CallID)
+	pr := pricing{eng: eng, st: st, callID: stampKey(m), at: m.OccurredAt}
+	stamp, err := st.Cards.Stamped(ctx, stampKey(m))
 	if err != nil {
-		return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+		return nil, fmt.Errorf("read the stamp of %s: %w", stampKey(m), err)
 	}
 	if stamp != nil && !stamp.At.IsZero() {
 		pr.at = stamp.At
@@ -283,6 +306,9 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 			ours.Key); err != nil {
 			return nil, err
 		}
+	}
+	if m.CallID == "" { // no call, so no duration to price the model's minutes at
+		return out, nil
 	}
 	duration, err := st.Calls.Model(ctx, *m)
 	if err != nil {
@@ -377,15 +403,15 @@ func payersOf(ctx context.Context, st state, m *contract.Usage) ([]payer, error)
 		wholesaleSuffix}), nil
 }
 
-// stampedParent is the parent the line's call was stamped with. A stamp made before stamps named the parent and
+// stampedParent is the parent the line's call (or the line, of no call) was stamped with. A stamp made before stamps named the parent and
 // with a wholesale card is the account's parent now.
 func stampedParent(ctx context.Context, st state, m *contract.Usage) (*contract.AccountRef, error) {
-	s, err := st.Cards.Stamped(ctx, m.CallID)
+	s, err := st.Cards.Stamped(ctx, stampKey(m))
 	if err != nil {
-		return nil, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+		return nil, fmt.Errorf("read the stamp of %s: %w", stampKey(m), err)
 	}
 	if s == nil {
-		return nil, fmt.Errorf("%w: %s: call %s has no stamp", errRefused, m.LineID, m.CallID)
+		return nil, fmt.Errorf("%w: %s: %s has no stamp", errRefused, m.LineID, stampKey(m))
 	}
 	if s.Parent != nil || s.WholesaleCard == "" {
 		return s.Parent, nil

@@ -485,3 +485,36 @@ func TestALineChargesTheParentItsCallWasAnsweredWith(t *testing.T) {
 		})
 	}
 }
+
+// A line of no call (a service's work outside a call) is priced at once at the card its account was on when it
+// occurred, stamped alone under the line, with no per-minute item; a replay prices it the same.
+func TestALineOfNoCallIsPricedAtOnceAtItsOwnTime(t *testing.T) {
+	s, _, line := orderState(t)
+	var waits bool
+	s.Waits = &waits
+	eng := &fakeEngine{cost: 0.0003}
+	callless := *line
+	callless.CallID, callless.LineID = "", "kb-ingest-7/input_text"
+	first, err := apply(t.Context(), eng, s, &callless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waits || len(first) != 1 || first[0].CallID != "" || first[0].CardVersion != "card-9" {
+		t.Fatalf("waits %v, charges %+v: want one charge at card-9 with no call, at once", waits, first)
+	}
+	stamp, ok := s.Cards.(*fakeCards).stamps["line:"+callless.LineID]
+	if !ok || !stamp.At.Equal(callless.OccurredAt) {
+		t.Fatalf("stamps %+v, want the line stamped alone at its own time", s.Cards.(*fakeCards).stamps)
+	}
+	for _, r := range s.Sheets.(*fakeSheets).asked {
+		if !r.At.Equal(callless.OccurredAt) {
+			t.Fatalf("prices asked at %v, want the line's own time", r.At)
+		}
+	}
+	again := callless
+	again.CardVersion = ""
+	replay, err := apply(t.Context(), eng, s, &again)
+	if err != nil || len(replay) != 1 || replay[0].Cost != first[0].Cost || replay[0].Key != first[0].Key {
+		t.Fatalf("replay %+v, %v: want the same charge", replay, err)
+	}
+}

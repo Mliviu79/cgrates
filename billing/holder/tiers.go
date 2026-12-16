@@ -77,8 +77,8 @@ func accrualKey(ctx context.Context, pr pricing, p payer, m *contract.Usage, row
 	base := p.tenant + "/" + p.account + "/" + m.Provider + "/" + m.Model + "/" + m.Dimension + "/" +
 		strconv.FormatBool(billed) + "/"
 	switch row.Accumulate {
-	case contract.AccumulateCall:
-		return base + "call/" + m.CallID, 0, nil
+	case contract.AccumulateCall: // a line of no call is a call of its own
+		return base + "call/" + stampKey(m), 0, nil
 	case contract.AccumulateCycle:
 		s, err := pr.st.Settings.Settings(ctx, contract.AccountRef{Tenant: p.tenant, Account: p.account})
 		if err != nil {

@@ -794,9 +794,17 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 				}
 			}
 		}
+		// With money records the DataDB, not the StorDB, knows what was charged: a repeat was answered from its
+		// record and charged nothing, and a CDR already stored may outlive a debit the DataDB lost in a crash, which
+		// this request charged again. So an existing CDR is brought up to date, and a failed store refunds nothing:
+		// the money records answer the retry, where a refund would leave the charge undone for good.
+		_, recorded := cdrS.dm.moneyWriter()
 		for _, cdr := range cdrs {
 			if err = cdrS.cdrDb.SetCDR(cdr, false); err != nil {
-				if err != utils.ErrExists || !args.reRate {
+				if recorded && err != utils.ErrExists {
+					return
+				}
+				if err != utils.ErrExists || !args.reRate && !recorded {
 					refundCDRCosts()
 					return
 				}

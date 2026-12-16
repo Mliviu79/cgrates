@@ -38,6 +38,7 @@ type config struct {
 	archiveURL                                    string
 	archiveWindow                                 time.Duration
 	archiveBatch                                  int64
+	prepareStorDB                                 string
 }
 
 func main() {
@@ -69,6 +70,8 @@ func main() {
 	flag.DurationVar(&c.archiveWindow, "archive-window", 72*time.Hour,
 		"how long a call's evidence stays in Redis after its last message before it moves to the archive")
 	flag.Int64Var(&c.archiveBatch, "archive-batch", 20, "most calls one archive sweep moves")
+	flag.StringVar(&c.prepareStorDB, "prepare-stordb", "",
+		"make the engine's StorDB at CGR_BILLING_ARCHIVE_URL from the SQL files in this directory, once, and exit")
 	flag.Parse()
 	c.redisPassword = os.Getenv("CGR_BILLING_REDIS_PASSWORD")
 	// the engine's own Postgres database (its StorDB): finished calls' evidence; empty keeps every call in Redis
@@ -82,7 +85,11 @@ func main() {
 		os.Exit(1)
 	}
 	log = telemetry.Logger(log.Handler())
-	err = run(ctx, c, log)
+	if c.prepareStorDB != "" {
+		err = prepareStorDB(ctx, c, log)
+	} else {
+		err = run(ctx, c, log)
+	}
 	stop()
 	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if flushErr := stopTelemetry(flushCtx); flushErr != nil {
@@ -93,6 +100,24 @@ func main() {
 		log.Error("holder stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+// prepareStorDB makes the engine's StorDB when it has none (holder.PrepareStorDB): run before the engine starts.
+func prepareStorDB(ctx context.Context, c config, log *slog.Logger) error {
+	if c.archiveURL == "" {
+		return errors.New("-prepare-stordb needs CGR_BILLING_ARCHIVE_URL")
+	}
+	pool, err := pgxpool.New(ctx, c.archiveURL)
+	if err != nil {
+		return fmt.Errorf("connect to the StorDB: %w", err)
+	}
+	defer pool.Close()
+	made, err := holder.PrepareStorDB(ctx, pool, c.prepareStorDB)
+	if err != nil {
+		return fmt.Errorf("prepare the StorDB: %w", err)
+	}
+	log.Info("StorDB ready", "made", made)
+	return nil
 }
 
 func run(ctx context.Context, c config, log *slog.Logger) error {

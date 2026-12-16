@@ -12,7 +12,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/cgr-engine ./cmd/c
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/cgr-engine /out/cgr-billing /out/cgr-migrator /usr/bin/
 COPY billing/engine/production.json /etc/cgrates/cgrates.json
-# the StorDB's tables, made once before the engine first starts (README "Postgres")
+# the StorDB's tables, made once before the engine first starts by cgr-billing -prepare-stordb (README "Postgres")
 COPY data/storage/postgres/create_cdrs_tables.sql data/storage/postgres/create_tariffplan_tables.sql \
     billing/engine/postgres.sql /usr/share/cgrates/postgres/
 USER 65532:65532

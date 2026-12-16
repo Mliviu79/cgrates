@@ -145,10 +145,12 @@ marks it done). Without an archive every call stays in Redis, about 20 KB a pric
 ## Postgres
 
 The engine's StorDB (database `cgrates`, `BILLING_POSTGRES_HOST`, `_USER`, `_PASSWORD`) is made once before the
-engine first starts, from the files the image keeps in `/usr/share/cgrates/postgres/`: `create_cdrs_tables.sql`,
+engine first starts by `cgr-billing -prepare-stordb /usr/share/cgrates/postgres` (an init container beside the
+engine), at `CGR_BILLING_ARCHIVE_URL`: from the files the image keeps there, `create_cdrs_tables.sql`,
 `create_tariffplan_tables.sql` (it holds the versions table the engine checks), then `postgres.sql` (costs to nine
-decimals, the archive table), then `cgr-migrator -exec=*set_versions -config_path=/etc/cgrates` to record the
-schema's versions. The holder reaches the same database through `CGR_BILLING_ARCHIVE_URL`.
+decimals, prices to twelve, the archive table), and the schema's versions as the engine checks them. A StorDB that
+has its versions table is left as it is: the stock files drop their tables before making them. The holder reaches the
+same database through `CGR_BILLING_ARCHIVE_URL`.
 
 ## Stamps: which card prices a call
 

@@ -125,7 +125,8 @@ func main() {
 			line(c, "telephony/seconds", "base", "sip", "outbound", "seconds", "67.4")
 			line(c, "call_seconds", "base", "platform", "platform", "call_seconds", "67.42")
 			line(c, "recording_seconds", "base", "platform", "platform", "recording_seconds", "67.42")
-			send(js, "billing.in.call.ended", map[string]any{"v": 1, "call_id": c.id, "ended_at": t0.Add(70 * time.Second), "answered": true})
+			send(js, "billing.in.call.ended", map[string]any{"v": 1, "call_id": c.id, "ended_at": t0.Add(70 * time.Second),
+				"answered": true, "tenant": tenant, "account": c.acc})
 			msgs++
 		}
 		wait(js)

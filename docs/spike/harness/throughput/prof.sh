@@ -4,7 +4,7 @@
 # while the calls apply. Same throwaway containers and ports as bench.sh. Results in run/prof-<label>/.
 # usage: ./prof.sh <label> [calls, default 1000]
 # RATED=1: the engine stores no rated records (store_cdrs false); the holder publishes them (-publish-rated) and the
-# rated record writer (cgr-billing -write-rated) keeps them in the StorDB.
+# rated record writer (cgr-billing -write-rated) keeps them in the StorDB. HOLDER_FLAGS adds holder flags, e.g. "-workers 8".
 set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
 out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
 CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
@@ -14,7 +14,7 @@ cp "$root"/data/storage/postgres/create_cdrs_tables.sql "$root"/data/storage/pos
   "$root"/billing/engine/postgres.sql run/sql/
 export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
-rated=${RATED:-0}; holderflags=""; [ "$rated" = 1 ] && holderflags="-publish-rated"
+rated=${RATED:-0}; holderflags="${HOLDER_FLAGS:-}"; [ "$rated" = 1 ] && holderflags="$holderflags -publish-rated"
 stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
 stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null

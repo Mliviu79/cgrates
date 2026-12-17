@@ -171,6 +171,9 @@ type Credit struct {
 	Stamps interface {
 		Stamped(ctx context.Context, callID string) (*Stamp, error)
 	}
+	// Remember is how long a line counted in a budget or limit is remembered as counted, so a replay of it never
+	// counts it twice: the replay window (ReplayWindow). 0 remembers it for good.
+	Remember time.Duration
 
 	mu       sync.Mutex
 	accounts map[contract.AccountRef]*account

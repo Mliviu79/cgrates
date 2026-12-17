@@ -1098,15 +1098,23 @@ func CheckEngine(ctx context.Context, eng Engine) error {
 	return nil
 }
 
-// DefaultRetentionMargin is how much longer than the replay horizon the engine must keep its money records: room for
-// a recovery that takes days, clocks that differ and messages applied late.
+// DefaultRetentionMargin is the margin of ReplayWindow.
 const DefaultRetentionMargin = 14 * 24 * time.Hour
 
+// ReplayWindow is how long after its first application a message can come back to be applied: the stream keeps it
+// for streamMaxAge (0: for good), and another source (a restored backup republishing old rows, a kept refusal applied
+// by hand) can bring it back up to horizon later and then into the stream again, plus margin for a recovery that takes
+// days, clocks that differ and messages applied late. 0 means for good.
+func ReplayWindow(streamMaxAge, horizon, margin time.Duration) time.Duration {
+	if streamMaxAge == 0 {
+		return 0
+	}
+	return streamMaxAge + horizon + margin
+}
+
 // CheckMoneyRecordRetention refuses to run when the engine may forget that a charge was taken before that charge can
-// come again: its money records must outlive the replay horizon by margin. The horizon is the longest a message can
-// come back to be applied: the stream's own retention (none: for good), or longer where another source can bring an
-// old message back (a restored backup, a kept refusal applied by hand), given as horizon. Records kept for good always
-// pass.
+// come again: its money records must outlive ReplayWindow. Records kept for good always pass; an engine that does not
+// say how long it keeps them never does.
 func CheckMoneyRecordRetention(ctx context.Context, eng Engine, streamMaxAge, horizon, margin time.Duration) error {
 	var section map[string]any
 	if err := eng.Call(ctx, utils.ConfigSv1GetConfig,
@@ -1115,7 +1123,11 @@ func CheckMoneyRecordRetention(ctx context.Context, eng Engine, streamMaxAge, ho
 	}
 	db, _ := section[config.DATADB_JSN].(map[string]any)
 	opts, _ := db[utils.OptsCfg].(map[string]any)
-	raw, _ := opts[utils.RedisMoneyRecordTTLCfg].(string)
+	raw, ok := opts[utils.RedisMoneyRecordTTLCfg].(string)
+	if !ok {
+		return fmt.Errorf("engine does not say how long it keeps money records (data_db.opts.%s)",
+			utils.RedisMoneyRecordTTLCfg)
+	}
 	ttl, err := utils.ParseDurationWithNanosecs(raw)
 	if err != nil {
 		return fmt.Errorf("engine data_db.opts.%s %q: %w", utils.RedisMoneyRecordTTLCfg, raw, err)
@@ -1123,15 +1135,16 @@ func CheckMoneyRecordRetention(ctx context.Context, eng Engine, streamMaxAge, ho
 	if ttl == 0 {
 		return nil
 	}
-	if streamMaxAge == 0 && horizon == 0 {
+	need := ReplayWindow(streamMaxAge, horizon, margin)
+	if need == 0 {
 		return fmt.Errorf("the engine forgets money records after %s, but the stream keeps messages for good: a "+
 			"message applied again later would be charged again (set data_db.opts.%s to 0, or give the stream a "+
 			"max age)", ttl, utils.RedisMoneyRecordTTLCfg)
 	}
-	if need := max(streamMaxAge, horizon) + margin; ttl < need {
-		return fmt.Errorf("the engine forgets money records after %s, want at least %s (replay horizon %s + "+
-			"margin %s): a message applied again later would be charged again", ttl, need,
-			max(streamMaxAge, horizon), margin)
+	if ttl < need {
+		return fmt.Errorf("the engine forgets money records after %s, want at least %s (stream %s + replay "+
+			"horizon %s + margin %s): a message applied again later would be charged again", ttl, need,
+			streamMaxAge, horizon, margin)
 	}
 	return nil
 }

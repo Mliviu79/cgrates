@@ -23,6 +23,8 @@ type fakeCreditStore struct {
 	reserved map[contract.AccountRef]map[string]Reservation
 	// reads counts the Spent reads
 	reads int
+	// seenFor is how long each counted charge is remembered, as asked
+	seenFor []time.Duration
 }
 
 func newFakeCreditStore() *fakeCreditStore {
@@ -37,7 +39,8 @@ func (s *fakeCreditStore) Spent(_ context.Context, key string) (float64, error) 
 }
 
 func (s *fakeCreditStore) AddSpent(_ context.Context, key, chargeKey string, amount float64, _,
-	_ time.Duration) (float64, bool, error) {
+	seen time.Duration) (float64, bool, error) {
+	s.seenFor = append(s.seenFor, seen)
 	if s.seen[key+"|"+chargeKey] {
 		return s.spent[key], false, nil
 	}

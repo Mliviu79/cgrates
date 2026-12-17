@@ -40,6 +40,14 @@ func TestRedisCountsAChargeOnceAgainstABudget(t *testing.T) {
 	if v, err := st.Spent(ctx, "platform:a:org::day:1"); err != nil || v != 1.75 {
 		t.Fatalf("spent %v (%v)", v, err)
 	}
+	// a stream kept for good: a counted charge is remembered for good, never counted again however late it comes
+	if _, added, err := st.AddSpent(ctx, "platform:a:org::cycle:1", "k3", 1, 0, 0); err != nil || !added {
+		t.Fatalf("add remembered for good %v (%v)", added, err)
+	}
+	if ttl, err := rc.Do(ctx, rc.B().Pttl().Key(st.spentKey("platform:a:org::cycle:1")+":by:k3").Build()).AsInt64(); err != nil ||
+		ttl != -1 {
+		t.Fatalf("remembered for %d ms (%v), want for good", ttl, err)
+	}
 }
 
 func TestRedisKeepsTheFirstStampAndACallsSheets(t *testing.T) {

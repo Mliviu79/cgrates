@@ -148,7 +148,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 			}
 			key, keep = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), max(end.Sub(now), 0)+2*24*time.Hour
 		}
-		total, added, err := c.Store.AddSpent(ctx, key, u.LineID, count, keep, spentSeenFor)
+		total, added, err := c.Store.AddSpent(ctx, key, u.LineID, count, keep, c.Remember)
 		if err != nil {
 			return 0, fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
 		}
@@ -183,7 +183,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 		return 0, nil
 	}
 	if _, _, err := c.Store.AddSpent(ctx, beyondKey(ref, u.LineID), "line", beyond, callLimitKept,
-		callLimitKept); err != nil {
+		c.Remember); err != nil {
 		return 0, fmt.Errorf("keep what %s took past its limits: %w", u.LineID, err)
 	}
 	return beyond, nil

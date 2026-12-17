@@ -12,10 +12,6 @@ import (
 	"github.com/cgrates/cgrates/billing/contract"
 )
 
-// spentSeenFor is how long a charge is remembered as counted in its budgets, so a charge replayed after a Redis
-// crash is not counted twice; replays reach back seconds, never days.
-const spentSeenFor = 7 * 24 * time.Hour
-
 // budgetWindow is the period of a budget holding t: a day or a week starting at the anchor's time of day in the
 // zone (weeks on the anchor's weekday), the billing cycle holding t (cycle, monthly from the anchor when nil), or
 // overall (zero start and end). Without a subscription the zone is UTC and the anchor midnight, so cycles are
@@ -213,7 +209,7 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		if !u.end.IsZero() {
 			ttl = max(u.end.Sub(now), 0) + 2*24*time.Hour
 		}
-		total, added, err := c.Store.AddSpent(ctx, u.key, ch.Key, cost, ttl, spentSeenFor)
+		total, added, err := c.Store.AddSpent(ctx, u.key, ch.Key, cost, ttl, c.Remember)
 		if err != nil {
 			return fmt.Errorf("count %s against %s: %w", ch.Key, u.key, err)
 		}

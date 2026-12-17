@@ -251,3 +251,26 @@ func TestALateChargeCountsInTheBudgetPeriodItIsDeductedIn(t *testing.T) {
 		t.Fatalf("grant %+v (%v), want 100 s: the late charge counts today", reply, err)
 	}
 }
+
+// A charge counted in a budget is remembered as counted for the replay window, not a fixed week: a replay later than a
+// week (a stream kept 30 days) must not count it twice and stop an account with budget left.
+func TestACountedChargeIsRememberedForTheReplayWindow(t *testing.T) {
+	f := newCreditFixture(t)
+	f.credit.Remember = ReplayWindow(30*24*time.Hour, 0, DefaultRetentionMargin)
+	f.budgets("platform", "a", 100,
+		contract.Budget{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodCycle})
+	if err := f.credit.OnCharge(t.Context(), contract.Charge{V: 1, Key: "k1", Layer: contract.LayerOwn,
+		Tenant: "platform", Account: "a", Billed: true, OccurredAt: time.Now(), AppliedAt: time.Now(),
+		Cost: "3"}); err != nil {
+		t.Fatal(err)
+	}
+	store := f.credit.Store.(*fakeCreditStore)
+	if len(store.seenFor) == 0 {
+		t.Fatal("the charge was not counted")
+	}
+	for _, seen := range store.seenFor {
+		if seen != 44*24*time.Hour {
+			t.Fatalf("a counted charge remembered for %s, want the replay window 1056h", seen)
+		}
+	}
+}

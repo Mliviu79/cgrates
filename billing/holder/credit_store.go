@@ -113,7 +113,10 @@ func (r *RedisCredit) Spent(ctx context.Context, key string) (float64, error) {
 // addSpentScript adds ARGV[1] to the spend KEYS[1] once per charge (KEYS[2] marks it counted for ARGV[3] seconds)
 // and keeps the spend ARGV[2] seconds (0: for good). It returns whether it added and the total.
 var addSpentScript = rueidis.NewLuaScript(`
-if redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[3]) then
+local seen
+if tonumber(ARGV[3]) > 0 then seen = redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[3])
+else seen = redis.call('SET', KEYS[2], '1', 'NX') end
+if seen then
   local total = redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
   if tonumber(ARGV[2]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
   return {1, total}

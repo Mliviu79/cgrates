@@ -49,7 +49,29 @@ type Accrual struct {
 	Taken *contract.Charge `json:"taken,omitempty"`
 	// Rated is the engine's rated records of the places Taken took: sent again with it, as the engine is not asked
 	// again.
-	Rated []RatedRecord `json:"rated,omitempty"`
+	Rated []keptRated `json:"rated,omitempty"`
+}
+
+// keptRated is a rated record as an Accrual keeps it in Redis, its record base64-encoded.
+type keptRated struct {
+	ID   string `json:"id"`
+	Data []byte `json:"data"`
+}
+
+func keepRated(records []contract.RatedRecord) []keptRated {
+	out := make([]keptRated, len(records))
+	for i, r := range records {
+		out[i] = keptRated{ID: r.ID, Data: r.Data}
+	}
+	return out
+}
+
+func keptRecords(kept []keptRated) []contract.RatedRecord {
+	out := make([]contract.RatedRecord, len(kept))
+	for i, r := range kept {
+		out[i] = contract.RatedRecord{ID: r.ID, Data: r.Data}
+	}
+	return out
 }
 
 // chargeHash is the SHA-256 of what a charge is of: the line as sent and the payer it is charged to.

@@ -50,7 +50,7 @@ type Holder struct {
 	MaxBackoff time.Duration
 	// Archive, when set, moves quiet calls' evidence out of Redis and back for a late line.
 	Archive *Archiver
-	// PublishRated publishes the engine's rated records (RatedSubject) with each message's charges, for an engine
+	// PublishRated publishes the engine's rated records in each message's outcome (contract.Outcome), for an engine
 	// that does not store them itself (store_cdrs false).
 	PublishRated bool
 	// Fence, when set, is raised to each lease's generation and named on every money and position write (Fence);
@@ -224,7 +224,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 	log := h.Log.With("seq", seq, "subject", subject)
 	var sent Stored // the wait for what the last attempt sent
 	var sentCharges []contract.Charge
-	var sentRated []RatedRecord
+	var sentRated []contract.RatedRecord
 	stored := func(ctx context.Context) error {
 		if sent == nil {
 			return nil
@@ -235,15 +235,15 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		}
 		log.WarnContext(ctx, "charges not stored, sending them again", "error", err)
 		return h.retry(ctx, log, "store charges", func(ctx context.Context) error {
-			again, err := h.Credit.Out.Charged(ctx, sentCharges, sentRated)
+			again, err := h.Credit.Out.Charged(ctx, seq, sentCharges, sentRated)
 			if err != nil {
 				return err
 			}
 			return again(ctx)
 		})
 	}
-	send := func(ctx context.Context, cs []contract.Charge, rated []RatedRecord) error {
-		s, err := h.Credit.Out.Charged(ctx, cs, rated)
+	send := func(ctx context.Context, cs []contract.Charge, rated []contract.RatedRecord) error {
+		s, err := h.Credit.Out.Charged(ctx, seq, cs, rated)
 		if err != nil {
 			return err
 		}
@@ -305,7 +305,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 			rated = &ratedEngine{Engine: eng}
 			eng = rated
 		}
-		records := func() []RatedRecord {
+		records := func() []contract.RatedRecord {
 			if rated == nil {
 				return nil
 			}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/cgrates/cgrates/config"
 	"github.com/cgrates/cgrates/engine"
@@ -21,11 +22,11 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// RatedWriter keeps the rated records the holder publishes (RatedSubject) in the engine's StorDB (table cdrs), so no
-// charging request waits for Postgres. It takes what is pending, up to Batch records and BatchBytes, with no fixed
-// wait, writes them in one statement and one commit, and only then acknowledges them: a record is lost neither when
-// the writer stops nor when Postgres is down (they wait in the stream, which refuses more once full, and the holder
-// then waits too).
+// RatedWriter keeps the rated records of the outcomes the holder publishes (contract.SubjectOutcome) in the engine's
+// StorDB (table cdrs), so no charging request waits for Postgres. It takes the outcomes pending, up to Batch, with no
+// fixed wait, writes their records in writes of at most BatchBytes, each one statement and one commit, and only then
+// acknowledges the outcomes: a record is lost neither when the writer stops nor when Postgres is down (its outcome
+// waits in the stream, kept for the stream's retention).
 //
 // A record is kept once per CGRID and run. The same record again changes nothing; a record whose billing fields
 // (account, cost, usage, times, the balances it debited) differ from the stored one is kept in rated_conflicts and
@@ -35,7 +36,7 @@ type RatedWriter struct {
 	Pool       *pgxpool.Pool
 	Stream     jetstream.Stream
 	Consumer   string
-	Batch      int // most records per write (default 200)
+	Batch      int // most outcomes taken at once (default 200)
 	BatchBytes int // most bytes per write (default Batch x 1.5 KB)
 	Log        *slog.Logger
 }
@@ -81,7 +82,7 @@ func (w *RatedWriter) Run(ctx context.Context) error {
 	}
 	cons, err := w.Stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable:       w.Consumer,
-		FilterSubject: RatedSubject,
+		FilterSubject: contract.SubjectOutcome,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       time.Minute,
 		MaxAckPending: 4 * batch,
@@ -89,7 +90,7 @@ func (w *RatedWriter) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open rated record consumer: %w", err)
 	}
-	gauges, err := w.observe()
+	gauges, err := w.observe(cons)
 	if err != nil {
 		return err
 	}
@@ -153,17 +154,26 @@ func fetchRated(fetch func(int) (jetstream.MessageBatch, error), n int) ([]jetst
 
 // ratedRow is one record ready to write, or the reason it cannot be.
 type ratedRow struct {
-	msg    jetstream.Msg
 	id     string
+	body   []byte
 	values []any
 	bad    error
 }
 
-// store writes msgs, in writes of at most maxBytes, and acknowledges them once committed.
+// store writes the rated records of msgs, in writes of at most maxBytes, and acknowledges the outcomes once
+// committed. An outcome that cannot be read is kept in rated_rejected whole.
 func (w *RatedWriter) store(ctx context.Context, msgs []jetstream.Msg, maxBytes int) error {
-	rows := make([]ratedRow, len(msgs))
-	for i, m := range msgs {
-		rows[i] = ratedRowOf(m)
+	var rows []ratedRow
+	for _, m := range msgs {
+		var o contract.Outcome
+		if err := json.Unmarshal(m.Data(), &o); err != nil {
+			rows = append(rows, ratedRow{id: m.Headers().Get(jetstream.MsgIDHeader), body: m.Data(),
+				bad: fmt.Errorf("not an outcome: %w", err)})
+			continue
+		}
+		for _, r := range o.Rated {
+			rows = append(rows, ratedRowOf(r))
+		}
 	}
 	var good []ratedRow
 	for _, r := range rows {
@@ -177,8 +187,8 @@ func (w *RatedWriter) store(ctx context.Context, msgs []jetstream.Msg, maxBytes 
 	}
 	for start := 0; start < len(good); {
 		end, size := start, 0
-		for end < len(good) && (end == start || size+len(good[end].msg.Data()) <= maxBytes) {
-			size += len(good[end].msg.Data())
+		for end < len(good) && (end == start || size+len(good[end].body) <= maxBytes) {
+			size += len(good[end].body)
 			end++
 		}
 		if err := w.write(ctx, good[start:end]); err != nil {
@@ -189,10 +199,10 @@ func (w *RatedWriter) store(ctx context.Context, msgs []jetstream.Msg, maxBytes 
 	written.Add(ctx, int64(len(good)))
 	var ackErr error
 	for _, m := range msgs {
-		ackErr = errors.Join(ackErr, m.Ack()) // a lost ack sends the record again; writing it again changes nothing
+		ackErr = errors.Join(ackErr, m.Ack()) // a lost ack sends the outcome again; writing it again changes nothing
 	}
 	if ackErr != nil {
-		w.Log.Warn("rated records written but not all acknowledged", "error", ackErr)
+		w.Log.Warn("rated records written but not all outcomes acknowledged", "error", ackErr)
 	}
 	return nil
 }
@@ -259,7 +269,7 @@ func (w *RatedWriter) writeOnce(ctx context.Context, rows []ratedRow) ([]string,
 func (w *RatedWriter) reject(ctx context.Context, r ratedRow, why error) error {
 	if _, err := w.Pool.Exec(ctx, `INSERT INTO rated_rejected (id, error, body) VALUES ($1, $2, $3)
 		ON CONFLICT (id) DO NOTHING`, r.id,
-		why.Error(), string(r.msg.Data())); err != nil {
+		why.Error(), string(r.body)); err != nil {
 		return fmt.Errorf("keep rejected rated record %s: %w", r.id, err)
 	}
 	ratedRejected.Add(ctx, 1)
@@ -282,10 +292,10 @@ func refusedForContent(err error) bool {
 }
 
 // ratedRowOf reads a published rated record as the engine would have stored it (engine.CDR.AsCDRsql).
-func ratedRowOf(m jetstream.Msg) ratedRow {
-	r := ratedRow{msg: m, id: m.Headers().Get(jetstream.MsgIDHeader)}
+func ratedRowOf(rec contract.RatedRecord) ratedRow {
+	r := ratedRow{id: rec.ID, body: rec.Data}
 	var ev map[string]any
-	if err := json.Unmarshal(m.Data(), &ev); err != nil {
+	if err := json.Unmarshal(rec.Data, &ev); err != nil {
 		r.bad = fmt.Errorf("not a rated event: %w", err)
 		return r
 	}
@@ -309,38 +319,39 @@ func ratedRowOf(m jetstream.Msg) ratedRow {
 	return r
 }
 
-// observe reports how far the writer is behind: the records waiting and the age of the oldest.
-func (w *RatedWriter) observe() (metric.Registration, error) {
+// observe reports how far the writer is behind: the outcomes not yet written and the age of the oldest.
+func (w *RatedWriter) observe(cons jetstream.Consumer) (metric.Registration, error) {
 	m := telemetry.Meter()
 	pending, err := m.Int64ObservableGauge("billing.rated.pending",
-		metric.WithDescription("Rated records published and not yet written to the StorDB."), metric.WithUnit("{record}"))
-	if err != nil {
-		return nil, err
-	}
-	pendingBytes, err := m.Int64ObservableGauge("billing.rated.pending_bytes",
-		metric.WithDescription("Bytes of the rated records not yet written to the StorDB."), metric.WithUnit("By"))
+		metric.WithDescription("Outcomes published and their rated records not yet written to the StorDB."),
+		metric.WithUnit("{outcome}"))
 	if err != nil {
 		return nil, err
 	}
 	oldest, err := m.Float64ObservableGauge("billing.rated.oldest_age",
-		metric.WithDescription("Age of the oldest rated record not yet written to the StorDB."), metric.WithUnit("s"))
+		metric.WithDescription("Age of the oldest outcome whose rated records are not yet written to the StorDB."),
+		metric.WithUnit("s"))
 	if err != nil {
 		return nil, err
 	}
 	return m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
-		info, err := w.Stream.Info(ctx)
+		info, err := cons.Info(ctx)
 		if err != nil {
 			return err
 		}
-		o.ObserveInt64(pending, int64(info.State.Msgs))
-		o.ObserveInt64(pendingBytes, int64(info.State.Bytes))
+		waiting := int64(info.NumPending) + int64(info.NumAckPending)
+		o.ObserveInt64(pending, waiting)
 		age := 0.0
-		if info.State.Msgs > 0 {
-			age = time.Since(info.State.FirstTime).Seconds()
+		if waiting > 0 { // the first outcome past what is acknowledged
+			first, err := w.Stream.GetMsg(ctx, info.AckFloor.Stream+1, jetstream.WithGetMsgSubject(contract.SubjectOutcome))
+			if err != nil {
+				return err
+			}
+			age = time.Since(first.Time).Seconds()
 		}
 		o.ObserveFloat64(oldest, age)
 		return nil
-	}, pending, pendingBytes, oldest)
+	}, pending, oldest)
 }
 
 var (

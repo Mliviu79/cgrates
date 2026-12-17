@@ -115,9 +115,10 @@ type Publisher interface {
 	Notify(ctx context.Context, n contract.Notice) error
 	// Command sends a command to a running call of account.
 	Command(ctx context.Context, account contract.AccountRef, callID, cmd, reason string) error
-	// Charged publishes the charges the holder applied for one message, in order, and the engine's rated records
-	// of it. It returns once all are sent; the Stored it returns waits until all are stored.
-	Charged(ctx context.Context, cs []contract.Charge, rated []RatedRecord) (Stored, error)
+	// Charged publishes what the holder decided for the stream message seq: the charges it applied, in order, and
+	// the engine's rated records of it. It returns once they are sent; the Stored it returns waits until they are
+	// stored.
+	Charged(ctx context.Context, seq uint64, cs []contract.Charge, rated []contract.RatedRecord) (Stored, error)
 	// Filled publishes what a credit filled of its account's balance below zero.
 	Filled(ctx context.Context, f contract.Fill) error
 }

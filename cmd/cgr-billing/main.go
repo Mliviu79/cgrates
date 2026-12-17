@@ -43,6 +43,7 @@ type config struct {
 	debugAddr                                     string
 	publishRated, writeRated                      bool
 	ratedConsumer                                 string
+	outStream                                     string
 	ratedBatch                                    int
 }
 
@@ -85,8 +86,9 @@ func main() {
 		"publish the engine's rated records with each message's charges, for an engine that does not store them (store_cdrs false)")
 	flag.BoolVar(&c.writeRated, "write-rated", false,
 		"run the rated record writer instead of the holder: keeps the published rated records in the StorDB (CGR_BILLING_ARCHIVE_URL)")
+	flag.StringVar(&c.outStream, "out-stream", "BILLING_OUT", "stream holding the holder's outcomes (billing.out.outcome), read by the rated record writer")
 	flag.StringVar(&c.ratedConsumer, "rated-consumer", "rated-writer", "durable consumer of the rated record writer")
-	flag.IntVar(&c.ratedBatch, "rated-batch", 200, "most rated records one write takes")
+	flag.IntVar(&c.ratedBatch, "rated-batch", 200, "most outcomes whose rated records one write takes")
 	flag.StringVar(&c.debugAddr, "debug-addr", "",
 		"address of a debug listener serving pprof and counters (Redis round trips, engine calls); empty: none")
 	flag.Parse()
@@ -161,9 +163,9 @@ func writeRated(ctx context.Context, c config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	stream, err := js.Stream(ctx, holder.RatedStream)
+	stream, err := js.Stream(ctx, c.outStream)
 	if err != nil {
-		return fmt.Errorf("stream %s: %w", holder.RatedStream, err)
+		return fmt.Errorf("stream %s: %w", c.outStream, err)
 	}
 	w := &holder.RatedWriter{Pool: pool, Stream: stream, Consumer: c.ratedConsumer, Batch: c.ratedBatch, Log: log}
 	return w.Run(ctx)

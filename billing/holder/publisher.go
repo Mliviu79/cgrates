@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/telemetry"
@@ -59,44 +60,34 @@ func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 	return err
 }
 
-// Charged implements Publisher: the charge key is the message id, so the stream drops a resend within its
-// duplicate window; a reader keeps one charge per key for any resend after it. The charges go out together and their
-// acknowledgements are awaited once, by the Stored it returns, so a message pays one stream round trip however many
-// charges it made, and the holder may apply the next messages meanwhile. Its rated
-// records go out with them (id: CGRID/run), awaited in the same wait: a stream full of records not yet written
-// refuses them, and the holder waits rather than lose one.
-func (p *NATSPublisher) Charged(ctx context.Context, cs []contract.Charge, rated []RatedRecord) (Stored, error) {
-	acks := make([]jetstream.PubAckFuture, 0, len(cs)+len(rated))
-	names := make([]string, 0, len(cs)+len(rated))
-	for _, c := range cs {
-		b, err := json.Marshal(c)
-		if err != nil {
-			return nil, err
-		}
-		ack, err := p.JS.PublishMsgAsync(traced(ctx, contract.SubjectCharge, b), jetstream.WithMsgID(c.Key))
-		if err != nil {
-			return nil, fmt.Errorf("publish charge %s: %w", c.Key, err)
-		}
-		acks, names = append(acks, ack), append(names, "charge "+c.Key)
+// Charged implements Publisher: a message's charges and rated records go out as one outcome (contract.Outcome), one
+// stored message whatever it made, its message id the outcome's sequence, so the stream drops a resend within its
+// duplicate window; a reader keeps one charge per key for any resend after it. Its acknowledgement is awaited by the
+// Stored it returns, so the holder may apply the next messages meanwhile. A message that made neither publishes
+// nothing.
+func (p *NATSPublisher) Charged(ctx context.Context, seq uint64, cs []contract.Charge,
+	rated []contract.RatedRecord) (Stored, error) {
+	if len(cs) == 0 && len(rated) == 0 {
+		return func(context.Context) error { return nil }, nil
 	}
-	for _, r := range rated {
-		ack, err := p.JS.PublishMsgAsync(traced(ctx, RatedSubject, r.Data), jetstream.WithMsgID(r.ID))
-		if err != nil {
-			return nil, fmt.Errorf("publish rated record %s: %w", r.ID, err)
-		}
-		acks, names = append(acks, ack), append(names, "rated record "+r.ID)
+	b, err := json.Marshal(contract.Outcome{V: contract.Version, Seq: seq, Charges: cs, Rated: rated})
+	if err != nil {
+		return nil, err
+	}
+	id := "outcome/" + strconv.FormatUint(seq, 10)
+	ack, err := p.JS.PublishMsgAsync(traced(ctx, contract.SubjectOutcome, b), jetstream.WithMsgID(id))
+	if err != nil {
+		return nil, fmt.Errorf("publish outcome %d: %w", seq, err)
 	}
 	return func(ctx context.Context) error {
-		for i, ack := range acks {
-			select {
-			case <-ack.Ok():
-			case err := <-ack.Err():
-				return fmt.Errorf("publish %s: %w", names[i], err)
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		select {
+		case <-ack.Ok():
+			return nil
+		case err := <-ack.Err():
+			return fmt.Errorf("publish outcome %d: %w", seq, err)
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		return nil
 	}, nil
 }
 

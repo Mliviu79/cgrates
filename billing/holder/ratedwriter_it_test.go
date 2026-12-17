@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/utils"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -72,15 +74,15 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A work-queue stream takes one consumer, so a consumer left by an earlier run would refuse this one.
-	if err := js.DeleteStream(ctx, RatedStream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+	// The holder's output stream, as the holder tests make it; the writer reads its outcomes.
+	if err := js.DeleteStream(ctx, "BILLING_OUT_IT"); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatal(err)
 	}
-	stream, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{Name: RatedStream, Subjects: []string{RatedSubject},
-		Retention: jetstream.WorkQueuePolicy, Discard: jetstream.DiscardNew, MaxBytes: 64 << 20})
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "BILLING_OUT_IT", Subjects: []string{"billing.out.>"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer js.DeleteStream(context.Background(), "BILLING_OUT_IT")
 	record := func(id, tenant string, cost float64) map[string]any {
 		return map[string]any{utils.CGRID: utils.Sha1(run + id), utils.RunID: utils.MetaDefault,
 			utils.OriginID: id, utils.OriginHost: "billing", utils.ToR: utils.MetaGeneric,
@@ -89,24 +91,38 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 			utils.SetupTime: "2026-12-16T20:00:00Z", utils.AnswerTime: "2026-12-16T20:00:00Z",
 			utils.Usage: int64(1000), utils.Cost: cost}
 	}
-	publish := func(msgID string, ev any) {
+	rated := func(id string, ev any) contract.RatedRecord {
 		t.Helper()
 		data, err := json.Marshal(ev)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: RatedSubject, Data: data,
-			Header: nats.Header{jetstream.MsgIDHeader: []string{msgID}}}); err != nil {
+		return contract.RatedRecord{ID: id, Data: data}
+	}
+	var seq uint64
+	publish := func(rs ...contract.RatedRecord) {
+		t.Helper()
+		seq++
+		data, err := json.Marshal(contract.Outcome{V: 1, Seq: seq, Rated: rs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcome, Data: data,
+			Header: nats.Header{jetstream.MsgIDHeader: []string{fmt.Sprintf("outcome/%d", seq)}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	publish("a-1", record("a", "r-acme", 0.5))
-	publish("a-2", record("a", "r-acme", 0.5)) // the same record again, past the stream's duplicate check
-	publish("b-1", record("b", "r-acme", 0.25))
-	publish("a-3", record("a", "r-acme", 0.7)) // the same CGRID and run, another cost
-	publish("bad", map[string]any{utils.CGRID: "x", utils.Usage: "not a duration"})
-	publish("long", record("c", strings.Repeat("t", 100), 0.1)) // longer than cdrs.tenant
-	publish("d-1", record("d", "r-acme", 0.1))
+	publish(rated("a-1", record("a", "r-acme", 0.5)), rated("a-2", record("a", "r-acme", 0.5))) // the same record twice
+	publish(rated("b-1", record("b", "r-acme", 0.25)))
+	publish(rated("a-3", record("a", "r-acme", 0.7)))                                      // the same CGRID and run, another cost
+	publish(rated("bad", map[string]any{utils.CGRID: "x", utils.Usage: "not a duration"}), // one bad record of an outcome
+		rated("long", record("c", strings.Repeat("t", 100), 0.1)), // longer than cdrs.tenant
+		rated("d-1", record("d", "r-acme", 0.1)))
+	// an outcome that is not one: refused whole under its message id
+	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcome, Data: []byte("{"),
+		Header: nats.Header{jetstream.MsgIDHeader: []string{"outcome/broken"}}}); err != nil {
+		t.Fatal(err)
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -129,8 +145,11 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 			t.Fatalf("the writer stopped: %v", err)
 		default:
 		}
-		if info, err := stream.Info(ctx); err == nil && info.State.Msgs == 0 && count(`SELECT count(*) FROM cdrs`) > 0 {
-			break
+		if c, err := stream.Consumer(ctx, "rated-it-"+run); err == nil {
+			if info, err := c.Info(ctx); err == nil && info.NumPending == 0 && info.NumAckPending == 0 &&
+				count(`SELECT count(*) FROM cdrs`) > 0 {
+				break
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -145,7 +164,7 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 1 {
 		t.Errorf("%d conflicts, want 1 (a with another cost)", n)
 	}
-	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long')`); n != 2 {
-		t.Errorf("%d rejected, want 2 (not an event, too long a tenant)", n)
+	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long', 'outcome/broken')`); n != 3 {
+		t.Errorf("%d rejected, want 3 (not an event, too long a tenant, not an outcome)", n)
 	}
 }

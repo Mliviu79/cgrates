@@ -19,8 +19,9 @@ type heldPublisher struct {
 	first   bool
 }
 
-func (p *heldPublisher) Charged(ctx context.Context, cs []contract.Charge, rated []RatedRecord) (Stored, error) {
-	stored, err := p.fakePublisher.Charged(ctx, cs, rated)
+func (p *heldPublisher) Charged(ctx context.Context, seq uint64, cs []contract.Charge,
+	rated []contract.RatedRecord) (Stored, error) {
+	stored, err := p.fakePublisher.Charged(ctx, seq, cs, rated)
 	if err != nil {
 		return nil, err
 	}

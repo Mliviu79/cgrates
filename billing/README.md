@@ -281,11 +281,15 @@ in `-prefix` + `reserved:<tenant>:<account>`.
 
 ## Charge feed
 
-Every applied charge is published on `billing.out.charge` (contract `Charge`: key, layer own/wholesale, line, call,
-tenant, account, resources, `occurred_at`, `applied_at`, model, dimension, count, card version, cost, billed, provider
-cost, and for a billed charge its debits: what it took from each credit, or from the top-ups, in the order spent). The key is the message id, so the
-stream drops a resend within its duplicate window; a reader keeps one charge per key for any later replay. This is
-the usage history: the holder stores no CDRs.
+Each applied message's outcome is published as one message on `billing.out.outcome` (contract `Outcome`: the input
+message's stream sequence, its charges and, with `-publish-rated`, its rated records), with message id
+`outcome/<sequence>`, so a holder that applies the same message again within the duplicate window stores nothing new.
+A message is done (the position moves past it) only once its outcome is stored. A charge (key, layer own/wholesale,
+line, call, tenant, account, resources, `occurred_at`, `applied_at`, model, dimension, count, card version, cost,
+billed, provider cost, and for a billed charge its debits: what it took from each credit, or from the top-ups, in the
+order spent) can come again in a later outcome (a repeated line, a replay past the window) with the same key and
+content: a reader keeps one charge per key. This is the usage history: the holder stores no CDRs. The rated record
+writer (`-write-rated`, stream `-out-stream`, default `BILLING_OUT`) keeps the outcomes' rated records in the StorDB.
 
 ## Grants
 

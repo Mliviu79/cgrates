@@ -18,6 +18,4 @@ nb stream add BILLING --subjects 'billing.in.>' --storage file --defaults >/dev/
 nb kv add billing_holder --ttl 15s >/dev/null
 nb kv add entitle >/dev/null
 nb stream add BILLING_OUT --subjects 'billing.out.>' --storage file --defaults >/dev/null
-nb stream add BILLING_RATED --subjects 'billing.rated' --storage file --retention work --discard new \
-  --max-bytes 1GB --defaults >/dev/null
-echo "redis, nats, postgres, streams BILLING, BILLING_OUT and BILLING_RATED, buckets billing_holder and entitle ready"
+echo "redis, nats, postgres, streams BILLING and BILLING_OUT, buckets billing_holder and entitle ready"

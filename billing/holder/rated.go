@@ -8,30 +8,18 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/engine"
 	"github.com/cgrates/cgrates/utils"
 )
 
-// RatedSubject is where the holder publishes the rated records of the lines it applies, for the writer
-// (RatedWriter) to keep in the engine's StorDB; RatedStream is the stream holding them.
-const (
-	RatedSubject = "billing.rated"
-	RatedStream  = "BILLING_RATED"
-)
-
-// RatedRecord is one rated event the engine answered a line's charging request with, as JSON: the record the engine
-// would have stored itself (store_cdrs). ID is its CGRID and run, the record's identity in the StorDB.
-type RatedRecord struct {
-	ID   string `json:"id"`
-	Data []byte `json:"data"`
-}
-
 // ratedEngine passes calls to the engine and keeps the rated events its charging requests answer, for one message's
-// application: the holder publishes them with the message's charges, before its position moves, so a record is
+// application: the holder publishes them with the message's charges (contract.Outcome), before its position moves, so a record is
 // never lost and never waits for the StorDB on the charging path.
 type ratedEngine struct {
 	Engine
 	mu      sync.Mutex
-	records []RatedRecord
+	records []contract.RatedRecord
 }
 
 func (r *ratedEngine) Call(ctx context.Context, method string, args, reply any) error {
@@ -50,33 +38,48 @@ func (r *ratedEngine) Call(ctx context.Context, method string, args, reply any) 
 		if cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost]); err != nil || cost < 0 {
 			continue
 		}
-		data, err := json.Marshal(ev.Event)
+		data, err := json.Marshal(recordOf(ev.Event))
 		if err != nil {
 			return fmt.Errorf("rated record: %w", err)
 		}
 		r.mu.Lock()
-		r.records = append(r.records, RatedRecord{
+		r.records = append(r.records, contract.RatedRecord{
 			ID: utils.IfaceAsString(ev.Event[utils.CGRID]) + "/" + utils.IfaceAsString(ev.Event[utils.RunID]), Data: data})
 		r.mu.Unlock()
 	}
 	return nil
 }
 
-func (r *ratedEngine) taken() []RatedRecord {
+// recordOf is a rated event as kept: without engine.FreshBalance, which tells the holder about this request's debit
+// and is no part of the record (an engine that stores its CDRs keeps none either).
+func recordOf(ev map[string]any) map[string]any {
+	if _, ok := ev[engine.FreshBalance]; !ok {
+		return ev
+	}
+	out := make(map[string]any, len(ev)-1)
+	for k, v := range ev {
+		if k != engine.FreshBalance {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (r *ratedEngine) taken() []contract.RatedRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.records
 }
 
 // since is the records kept after the first n.
-func (r *ratedEngine) since(n int) []RatedRecord {
+func (r *ratedEngine) since(n int) []contract.RatedRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]RatedRecord(nil), r.records[min(n, len(r.records)):]...)
+	return append([]contract.RatedRecord(nil), r.records[min(n, len(r.records)):]...)
 }
 
 // keep adds records answered before, for a charge applied again without asking the engine.
-func (r *ratedEngine) keep(records []RatedRecord) {
+func (r *ratedEngine) keep(records []contract.RatedRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.records = append(r.records, records...)

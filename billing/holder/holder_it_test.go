@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,13 +214,10 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	charges, err := out.Info(ctx, jetstream.WithSubjectFilter(contract.SubjectCharge))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 2 distinct usage lines + 1 repeat; the repeat's charge is dropped as a duplicate message id
-	if got := charges.State.Subjects[contract.SubjectCharge]; got != 2 {
-		t.Fatalf("%d charges published, want 2", got)
+	// 2 distinct usage lines + 1 repeat: the repeat's outcome carries the same charge again, same key and content,
+	// which its readers take once
+	if got := chargesIn(t, ctx, out); len(got) != 2 {
+		t.Fatalf("charges %v published, want 2", got)
 	}
 	refused, err := rc.Do(ctx, rc.B().Llen().Key(positions.Prefix+"refused").Build()).AsInt64()
 	if err != nil || refused != 1 {
@@ -284,4 +282,37 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// chargesIn are the charges of the outcomes stored in stream by key; a key that comes again must have the same content.
+func chargesIn(t *testing.T, ctx context.Context, stream jetstream.Stream) map[string]contract.Charge {
+	t.Helper()
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]contract.Charge{}
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
+		m, err := stream.GetMsg(ctx, seq)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Subject != contract.SubjectOutcome {
+			continue
+		}
+		var o contract.Outcome
+		if err := json.Unmarshal(m.Data, &o); err != nil {
+			t.Fatalf("outcome %d: %v", seq, err)
+		}
+		for _, ch := range o.Charges {
+			if was, ok := out[ch.Key]; ok && !reflect.DeepEqual(was, ch) {
+				t.Fatalf("charge %s came again with other content: %+v, was %+v", ch.Key, ch, was)
+			}
+			out[ch.Key] = ch
+		}
+	}
+	return out
 }

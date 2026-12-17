@@ -84,7 +84,7 @@ type fakePublisher struct {
 	commandAccounts []contract.AccountRef
 	reasons         []string // each command's reason
 	charges         []contract.Charge
-	rated           []RatedRecord
+	rated           []contract.RatedRecord
 	fills           []contract.Fill
 	failCharged     int // the first publishes of charges that fail
 	failStored      int // the first publishes of charges sent but never stored
@@ -95,7 +95,7 @@ func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
 	return nil
 }
 
-func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge, rated []RatedRecord) (Stored, error) {
+func (p *fakePublisher) Charged(_ context.Context, _ uint64, cs []contract.Charge, rated []contract.RatedRecord) (Stored, error) {
 	if p.failCharged > 0 {
 		p.failCharged--
 		return nil, errors.New("stream unreachable")

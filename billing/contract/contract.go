@@ -1003,8 +1003,30 @@ func decodeVersioned(data []byte, into any) error {
 	return nil
 }
 
-// SubjectCharge carries each charge the holder applied, for usage history and invoices.
-const SubjectCharge = "billing.out.charge"
+// SubjectOutcome carries what the holder decided for each stream message it applied: the charges it made and the
+// engine's rated records of them, in one stored message, for usage history and invoices (billing-api) and the rated
+// record store. A message that made neither has no outcome.
+const SubjectOutcome = "billing.out.outcome"
+
+// Outcome is what the holder decided for one stream message. Seq is the message's sequence in the billing stream: an
+// outcome published again for the same message (after a crash, before the holder's position passed it) has the same
+// Seq and the same charges, and a reader keeps one of each charge by its Key.
+type Outcome struct {
+	V   int    `json:"v"`
+	Seq uint64 `json:"seq"`
+	// Charges are the charges the message made, in order.
+	Charges []Charge `json:"charges,omitempty"`
+	// Rated are the engine's rated records of the message's charging requests, when the holder publishes them
+	// (the engine then stores none itself).
+	Rated []RatedRecord `json:"rated,omitempty"`
+}
+
+// RatedRecord is one rated event the engine answered a charging request with: the record the engine would have
+// stored itself. ID is its CGRID and run, its identity in the rated record store.
+type RatedRecord struct {
+	ID   string          `json:"id"`
+	Data json.RawMessage `json:"data"`
+}
 
 // Charge layers.
 const (

@@ -15,12 +15,10 @@ import (
 )
 
 // Grant answers a request for call time. The time granted is held from the account until it is spent or released;
-// the call's usage lines settle what it really cost. A repeated request gets the reply it got before.
+// the call's usage lines settle what it really cost. A repeated request gets the reply it got before. A call the
+// credit holds already is granted at the rate it holds (stamped at its answer, else estimated at its first grant):
+// req.Rate is read only for a call it does not hold yet.
 func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time.Time) (contract.GrantReply, error) {
-	rate, err := strconv.ParseFloat(string(req.Rate), 64)
-	if err != nil {
-		return contract.GrantReply{}, fmt.Errorf("rate: %w", err)
-	}
 	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -28,12 +26,17 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 	if err != nil {
 		return contract.GrantReply{}, err
 	}
+	var rate float64
 	call, known := a.calls[req.CallID]
 	if known {
 		if reply, ok := call.Grants[req.Seq]; ok {
 			return reply, nil
 		}
+		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
+		if rate, err = strconv.ParseFloat(string(req.Rate), 64); err != nil {
+			return contract.GrantReply{}, fmt.Errorf("rate: %w", err)
+		}
 		call = &Call{CallID: req.CallID, Account: ref, Resources: req.Resources, Rate: rate}
 		if req.WholesaleRate != "" {
 			if call.WholesaleRate, err = strconv.ParseFloat(string(req.WholesaleRate), 64); err != nil {
@@ -159,6 +162,18 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	}
 	*call = next
 	return c.refresh(ctx, ref, now)
+}
+
+// Holds reports whether the credit holds the call on the account: a grant for it needs no rate (see Grant).
+func (c *Credit) Holds(ref contract.AccountRef, callID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.accounts[ref]
+	if !ok {
+		return false
+	}
+	_, ok = a.calls[callID]
+	return ok
 }
 
 // limitSeconds is the call time the account's call_seconds limits (per call, and of a day, week or cycle) still allow

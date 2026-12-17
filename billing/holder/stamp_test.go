@@ -543,3 +543,48 @@ func TestALineOfNoCallIsPricedAtOnceAtItsOwnTime(t *testing.T) {
 		t.Fatalf("replay %+v, %v: want the same charge", replay, err)
 	}
 }
+
+// A call's first grant prices it at the cards; its next grants, and a repeat of any, are answered from what the
+// credit holds of the call without asking a sheet again.
+func TestOnlyACallsFirstGrantIsPriced(t *testing.T) {
+	s, answered, _ := orderState(t)
+	eng := &fakeEngine{cost: 0.0003, balances: map[string]float64{"platform/acc-acme": 10}}
+	c := &Credit{Config: testCreditConfig, Engine: eng, Parents: newFakeParents(),
+		Store: s.Settings.(*fakeCreditStore), Out: &fakePublisher{}}
+	if err := c.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "acc-acme",
+		Status: contract.AccountActive}); err != nil {
+		t.Fatal(err)
+	}
+	ref := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+	s.Settings.(*fakeCreditStore).settings[ref] = Settings{Status: contract.AccountActive, CardVersion: "card-9",
+		BillingMethod: contract.MethodUsage}
+	sheets := s.Sheets.(*fakeSheets)
+	ask := func(seq int) contract.GrantReply {
+		t.Helper()
+		req := &contract.GrantRequest{V: contract.Version, CallID: answered.CallID, Seq: seq, Tenant: "platform",
+			Account: "acc-acme", Models: answered.Models, WantSeconds: 30}
+		reply, err := grant(t.Context(), eng, s, c, req, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply.Refused != "" || reply.GrantedSeconds == 0 {
+			t.Fatalf("grant %d: %+v, want time granted", seq, reply)
+		}
+		return reply
+	}
+	first := ask(1)
+	if len(sheets.asked) == 0 {
+		t.Fatal("the first grant asked no sheet")
+	}
+	asked := len(sheets.asked)
+	if again := ask(1); again != first {
+		t.Fatalf("repeat %+v, want the first reply %+v", again, first)
+	}
+	ask(2)
+	if len(sheets.asked) != asked {
+		t.Fatalf("%d sheets asked after the first grant, want none", len(sheets.asked)-asked)
+	}
+}

@@ -537,6 +537,21 @@ func (h *Holder) forget() {
 	}
 }
 
+// grant answers a grant request. A call the credit holds already is granted at the rate it holds, and a repeat gets
+// the reply it got: neither is priced again. Only a call's first grant asks its cards (stampGrant).
+func grant(ctx context.Context, eng Engine, st state, c *Credit, req *contract.GrantRequest,
+	now time.Time,
+) (contract.GrantReply, error) {
+	if !c.Holds(contract.AccountRef{Tenant: req.Tenant, Account: req.Account}, req.CallID) {
+		if err := stampGrant(ctx, eng, st, req); errors.Is(err, errRefused) {
+			return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}, nil
+		} else if err != nil {
+			return contract.GrantReply{V: contract.Version}, err
+		}
+	}
+	return c.Grant(ctx, req, now)
+}
+
 // answerGrants answers grant requests and reports, reservations and releases, until the subscriptions are closed.
 func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error) {
 	slots := make(chan struct{}, maxAnswering)
@@ -569,11 +584,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		// account crossing its low threshold is what moves its calls to grants
 		if err == nil && reply.Refused == "" {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
-			if err = stampGrant(callCtx, h.Engine, h.state(), req); errors.Is(err, errRefused) {
-				reply.Refused, err = contract.RefusedInvalid, nil
-			} else if err == nil {
-				reply, err = h.Credit.Grant(callCtx, req, time.Now())
-			}
+			reply, err = grant(callCtx, h.Engine, h.state(), h.Credit, req, time.Now())
 			cancel()
 		}
 		if err != nil {

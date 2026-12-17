@@ -101,6 +101,9 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		if rec.CallCost == nil {
 			return nil, utils.ErrIDReused
 		}
+		if err := triggersAgain(accID, rec.CallCost.AccountSummary, fltrS); err != nil {
+			return nil, err
+		}
 		return &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary}, nil
 	} else if err != utils.ErrNotFound {
 		return nil, err
@@ -211,4 +214,35 @@ func (acc *Account) balanceCount() (n int) {
 		n += len(bs)
 	}
 	return n
+}
+
+// triggersAgain runs the account's action triggers for the balances a stored debit spent, when the debit is asked
+// again: the triggers run after the debit is stored, and a crash between the two would otherwise leave them never
+// run. A trigger that ran is marked executed with the account it stored, so it does not run twice.
+func triggersAgain(accID string, spent *AccountSummary, fltrS *FilterS) error {
+	acc, err := dm.GetAccount(accID)
+	if err == utils.ErrNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(acc.ActionTriggers) == 0 || spent == nil {
+		return nil
+	}
+	uuids := make(map[string]bool, len(spent.BalanceSummaries))
+	for _, b := range spent.BalanceSummaries {
+		if b.Initial != b.Value {
+			uuids[b.UUID] = true
+		}
+	}
+	for _, bs := range acc.BalanceMap {
+		for _, b := range bs {
+			if uuids[b.Uuid] {
+				b.dirty = true
+			}
+		}
+	}
+	acc.ExecuteActionTriggers(nil, fltrS)
+	return nil
 }

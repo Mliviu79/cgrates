@@ -63,3 +63,90 @@ func TestAnAmountWhoseWriteFailsLeavesTheAccountAsItWas(t *testing.T) {
 		t.Fatalf("stored balance %v after a failed write, want 10", v)
 	}
 }
+
+// memMoneyDB is a DataDB keeping accounts and money records in memory, each write whole.
+type memMoneyDB struct {
+	*InternalDB
+	recs map[string]*MoneyRecord
+}
+
+func (db *memMoneyDB) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
+	if rec != nil && rec.Key != utils.EmptyString {
+		if _, ok := db.recs[rec.Key]; ok {
+			return utils.ErrExists
+		}
+		db.recs[rec.Key] = rec
+	}
+	for _, acc := range accs {
+		if err := db.InternalDB.SetAccountDrv(acc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *memMoneyDB) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
+	if rec, ok := db.recs[key]; ok {
+		return rec, nil
+	}
+	return nil, utils.ErrNotFound
+}
+
+// TestAnAmountAskedAgainRunsTheTriggersItsCrashLeftUnrun: a debit stored before a crash that kept its triggers from
+// running runs them when the same charge is asked again, once.
+func TestAnAmountAskedAgainRunsTheTriggersItsCrashLeftUnrun(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig()
+	idb, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := dm
+	t.Cleanup(func() { SetDataStorage(prev) })
+	SetDataStorage(NewDataManager(&memMoneyDB{InternalDB: idb, recs: map[string]*MoneyRecord{}}, cfg.CacheCfg(), nil))
+	Cache.Clear(nil)
+	if err := dm.SetActions("REFILL", Actions{{Id: "REFILL", ActionType: utils.MetaTopUp,
+		Balance: &BalanceFilter{Type: utils.StringPointer(utils.MetaMonetary), ID: utils.StringPointer("refill"),
+			Value: &utils.ValueFormula{Static: 100}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dm.SetAccount(&Account{ID: "cgrates.org:low",
+		BalanceMap: map[string]Balances{utils.MetaMonetary: {{Uuid: "m", ID: "m", Value: 10}}}}); err != nil {
+		t.Fatal(err)
+	}
+	d := AmountDebit{Tenant: "cgrates.org", Account: "low", Key: "k", Category: "call", Amount: 7}
+	if _, err := DebitAmount(d, nil); err != nil {
+		t.Fatal(err)
+	}
+	// the state a crash between the stored debit and its triggers leaves: debited, the trigger never run
+	acc, err := dm.GetAccount("cgrates.org:low")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc.ActionTriggers = ActionTriggers{{ID: "low", UniqueID: "low", ThresholdType: utils.TriggerMinBalance,
+		ThresholdValue: 5, Balance: &BalanceFilter{Type: utils.StringPointer(utils.MetaMonetary)},
+		ActionsID: "REFILL"}}
+	if err := dm.SetAccount(acc); err != nil {
+		t.Fatal(err)
+	}
+	total := func() float64 {
+		t.Helper()
+		acc, err := dm.GetAccount("cgrates.org:low")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return acc.GetBalanceWithID(utils.MetaMonetary, "m").GetValue() +
+			acc.GetBalanceWithID(utils.MetaMonetary, "refill").GetValue()
+	}
+	for run := range 2 {
+		got, err := DebitAmount(d, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Fresh {
+			t.Fatalf("run %d: the charge was taken again", run)
+		}
+		if v := total(); v != 103 {
+			t.Fatalf("run %d: balances add up to %v, want 3 left and the refill of 100 once", run, v)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -802,5 +803,60 @@ func TestAGrantCoversTheAccountsTypicalCall(t *testing.T) {
 	if st, _ := f.credit.Store.CallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); st !=
 		(CallStats{Calls: 2, Seconds: 60, Credits: 0.5}) {
 		t.Fatalf("calls kept %+v; want 2 of 60 s and 0.50 credits in all", st)
+	}
+}
+
+// A stop is one published command: it is sent again every StopAgain while the call still runs, and no more once it
+// ended.
+func TestAStopIsSentAgainUntilTheCallEnds(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 10, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	stops := func() int {
+		n := 0
+		for _, c := range f.out.commands {
+			if c == (command{"c1", CmdStop}) {
+				n++
+			}
+		}
+		return n
+	}
+	f.at(1001) // spent
+	if stops() != 1 {
+		t.Fatalf("commands %v, want one stop", f.out.commands)
+	}
+	f.at(1003)
+	if stops() != 1 {
+		t.Fatalf("commands %v: sent again within %s", f.out.commands, StopAgain)
+	}
+	f.at(1001 + StopAgain.Seconds())
+	if stops() != 2 {
+		t.Fatalf("commands %v, want the stop sent again", f.out.commands)
+	}
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1", Tenant: "platform", Account: "a",
+		EndedAt: f.start.Add(1010 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	f.at(1030)
+	if stops() != 2 {
+		t.Fatalf("commands %v: a stop sent after the call ended", f.out.commands)
+	}
+}
+
+// A call that comes to be known while its account is exhausted or low already is told at once: the entitlement it
+// was admitted on may not have shown that state yet.
+func TestACallAnsweredOnALowOrExhaustedAccountIsToldAtOnce(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "spent", 0, nil)
+	f.answer("c1", "platform", "spent", "0.01")
+	f.account("platform", "low", 1, nil)
+	f.answer("c2", "platform", "low", "0.01") // 1 left, low below 2 x 0.01 x 60
+	if got := f.state("platform.low"); got != StateLow {
+		t.Fatalf("state %s, want low", got)
+	}
+	f.answer("c3", "platform", "low", "0.01") // the account is low already
+	want := []command{{"c1", CmdStop}, {"c2", CmdGrantRequired}, {"c3", CmdGrantRequired}}
+	if !slices.Equal(f.out.commands, want) {
+		t.Fatalf("commands %v, want %v", f.out.commands, want)
 	}
 }

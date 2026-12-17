@@ -300,13 +300,13 @@ func TestCallTimePastItsLimitAndBurstStopsCalls(t *testing.T) {
 		}}); err != nil {
 		t.Fatal(err)
 	}
+	f.eng.balances["platform/b"] = 1000 // before its account comes: an account read with no credit is exhausted
 	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "b",
 		Status: contract.AccountActive, Limits: []contract.Limit{
 			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodCall, Max: "60"},
 		}}); err != nil {
 		t.Fatal(err)
 	}
-	f.eng.balances["platform/b"] = 1000
 	// an earlier call of a's counted 90 s today
 	if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "old/call_seconds", CallID: "old",
 		Tenant: "platform", Account: "a", OccurredAt: f.start, Dimension: contract.DimensionCallSeconds,

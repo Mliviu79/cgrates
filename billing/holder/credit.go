@@ -163,9 +163,13 @@ type account struct {
 	// lines is the parent's lines last pushed with the entitlement.
 	lines *contract.ParentLines
 	calls map[string]*Call
-	// stopping holds the running calls the account's state would stop while a grant still covers them, with the
-	// reason: each is stopped once its grant runs out (Tick), unless the state recovers first.
-	stopping map[string]string
+	// stopping holds the running calls the account's state stops, with the reason and when the stop was last sent:
+	// a call a grant still covers is stopped once its grant runs out, and the stop is sent again every StopAgain
+	// until the call ends or the state recovers (Tick), as a command may be lost on its way.
+	stopping map[string]stopOrder
+	// told is the state each running call was last told by a command: a call never told runs as admitted (healthy),
+	// or on grants when it asked for one.
+	told map[string]string
 	// limitOut is set while the account's call_seconds limits of a day, week or cycle are spent (Max plus Burst):
 	// its state is exhausted for them, not for its credit.
 	limitOut bool
@@ -230,8 +234,8 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a, ok := c.accounts[ref]; ok && a.loaded {
 		return a, nil
 	}
-	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]string{},
-		limitStopped: map[string]bool{}}
+	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]stopOrder{},
+		told: map[string]string{}, limitStopped: map[string]bool{}}
 	settings, err := c.Store.Settings(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -583,6 +587,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 				delete(a.calls, id)
 				c.calls.drop(id)
 				delete(c.kept, id)
+				delete(a.told, id)
 			}
 		}
 		due[ref] = true
@@ -947,9 +952,17 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	if err != nil {
 		return err
 	}
-	if a.published && state == a.state && maps.Equal(camps, a.res) && sameLines(lines, a.lines) {
-		return nil
+	var errs []error
+	if !a.published || state != a.state || !maps.Equal(camps, a.res) || !sameLines(lines, a.lines) {
+		errs = append(errs, c.entitle(ctx, ref, a, state, camps, lines, avail, now))
 	}
+	errs = append(errs, c.tell(ctx, a, state, camps, now))
+	return errors.Join(errs...)
+}
+
+// entitle writes the account's changed entitlement and tells the owner of a change in credit.
+func (c *Credit) entitle(ctx context.Context, ref contract.AccountRef, a *account, state string,
+	camps map[string]string, lines *contract.ParentLines, avail float64, now time.Time) error {
 	prev, prevCamps := a.state, a.res
 	var resources []contract.ResourceState
 	for _, id := range slices.Sorted(maps.Keys(camps)) {
@@ -980,11 +993,19 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 				Account: ref.Account, Kind: contract.NoticeCreditState, Resource: &r, State: st, At: now}))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// tell sends each running call whose state got worse than it was last told a command: stop when exhausted,
+// grant-required when it turned low. A call that comes to be known (answered, or granted) while its account is low
+// or exhausted already is told at once: the entitlement it was admitted on may be older than that state.
+func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[string]string, now time.Time) error {
+	var errs []error
 	// a call is held to the worst state of its budgeted resources, or the account's when it has none
-	effective := func(states map[string]string, account string, resources []contract.Resource) string {
-		out := account
+	effective := func(resources []contract.Resource) string {
+		out := state
 		for _, id := range keysOf(resources) {
-			if st, ok := states[id]; ok {
+			if st, ok := camps[id]; ok {
 				out = worse(out, st)
 			}
 		}
@@ -992,15 +1013,24 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	}
 	for id, call := range a.calls {
 		if !call.EndedAt.IsZero() {
+			delete(a.told, id)
 			continue
 		}
-		after, before := effective(camps, state, call.Resources), effective(prevCamps, prev, call.Resources)
+		after := effective(call.Resources)
 		if after != StateExhausted {
 			delete(a.stopping, id)
+		}
+		before, told := a.told[id]
+		if !told {
+			before = StateHealthy
+			if len(call.Grants) > 0 { // it runs on grants already
+				before = StateLow
+			}
 		}
 		if after == before {
 			continue
 		}
+		a.told[id] = after
 		switch {
 		case after == StateExhausted:
 			reason := "credit_exhausted"
@@ -1011,12 +1041,16 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 				a.settings.Status == contract.AccountActive): // a resource's budget, or the account's, is spent
 				reason = "budget_exhausted"
 			}
+			order := stopOrder{reason: reason}
 			if call.GrantedUntil.After(now) && a.settings.Status == contract.AccountActive {
 				// the call's own grant holds what it runs on: it runs it out, and is refused the next one
-				a.stopping[id] = reason
-				continue
+				order.covered = true
+			} else if err := c.Out.Command(ctx, call.Account, id, CmdStop, reason); err != nil {
+				errs = append(errs, err)
+			} else {
+				order.sent = now
 			}
-			errs = append(errs, c.Out.Command(ctx, call.Account, id, CmdStop, reason))
+			a.stopping[id] = order
 		case after == StateLow && before == StateHealthy:
 			errs = append(errs, c.Out.Command(ctx, call.Account, id, CmdGrantRequired, "credit_low"))
 		}
@@ -1024,23 +1058,39 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	return errors.Join(errs...)
 }
 
-// stopOverrun stops the account's calls whose state is exhausted once the grant that covered them has run out.
+// StopAgain is how often a stop is sent again to a call that still runs: a command is published once, and a call
+// that never got it would run on.
+const StopAgain = 5 * time.Second
+
+// stopOrder is a stop the account's state gives a running call.
+type stopOrder struct {
+	reason  string
+	covered bool      // a grant covered the call when it was ordered: it is stopped once the grant runs out
+	sent    time.Time // when the stop was last sent; zero while not sent yet
+}
+
+// stopOverrun stops the account's calls whose state is exhausted once the grant that covered them has run out, and
+// sends the stop again every StopAgain to a call that still runs.
 func (c *Credit) stopOverrun(ctx context.Context, a *account, now time.Time) error {
 	var errs []error
-	for id, reason := range a.stopping {
+	for id, order := range a.stopping {
 		call, ok := a.calls[id]
 		if !ok || !call.EndedAt.IsZero() {
 			delete(a.stopping, id)
 			continue
 		}
-		if call.GrantedUntil.After(now) {
+		if order.covered && call.GrantedUntil.After(now) {
 			continue
 		}
-		if err := c.Out.Command(ctx, call.Account, id, CmdStop, reason); err != nil {
+		if !order.sent.IsZero() && now.Sub(order.sent) < StopAgain {
+			continue
+		}
+		if err := c.Out.Command(ctx, call.Account, id, CmdStop, order.reason); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		delete(a.stopping, id)
+		order.sent = now
+		a.stopping[id] = order
 	}
 	return errors.Join(errs...)
 }

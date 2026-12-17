@@ -190,9 +190,10 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 
 // callSecondsLeft is what the account's call_seconds limits of a day, week or cycle have left of their Max plus Burst
 // at now: less their counted usage and the time each call not counted yet (its duration line has not come) spent
-// since its answer within the period. ok is false with no such limit.
-func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (float64,
-	bool, error) {
+// since its answer within the period, and with granted also the time each call's grants hold that it has not spent
+// yet. ok is false with no such limit.
+func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a *account, now time.Time,
+	granted bool) (float64, bool, error) {
 	left, ok := math.Inf(1), false
 	for _, l := range a.settings.Limits {
 		if l.Metric != contract.DimensionCallSeconds || l.Period == contract.PeriodRequest ||
@@ -212,7 +213,7 @@ func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a
 			return 0, false, err
 		}
 		for _, call := range a.calls {
-			used += call.uncountedSeconds(start, now)
+			used += call.uncountedSeconds(start, now, granted)
 		}
 		left, ok = min(left, exhausted-used), true
 	}
@@ -220,25 +221,21 @@ func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a
 }
 
 // uncountedSeconds is the time the call spent since its answer and since from, until it ended or now, while its
-// duration line has not counted.
-func (call *Call) uncountedSeconds(from, now time.Time) float64 {
-	if call.Counted || call.AnsweredAt.IsZero() {
+// duration line has not counted; with granted, also the time its grants hold that it has not spent yet.
+func (call *Call) uncountedSeconds(from, now time.Time, granted bool) float64 {
+	if call.Counted {
 		return 0
 	}
-	end := now
-	if !call.EndedAt.IsZero() {
-		end = call.EndedAt
+	used := call.spentSeconds(from, now)
+	if granted {
+		used += call.aheadSeconds(from, now)
 	}
-	start := call.AnsweredAt
-	if from.After(start) {
-		start = from
-	}
-	return max(end.Sub(start).Seconds(), 0)
+	return used
 }
 
-// callLimitLeft is what the account's call_seconds limit per call has left of its Max plus Burst for a call at now;
-// ok is false with no such limit.
-func callLimitLeft(a *account, call *Call, now time.Time) (float64, bool, error) {
+// callLimitLeft is what the account's call_seconds limit per call has left of its Max plus Burst for a call at now,
+// with granted past what the call's grants hold too; ok is false with no such limit.
+func callLimitLeft(a *account, call *Call, now time.Time, granted bool) (float64, bool, error) {
 	for _, l := range a.settings.Limits {
 		if l.Metric != contract.DimensionCallSeconds || l.Period != contract.PeriodCall {
 			continue
@@ -247,7 +244,7 @@ func callLimitLeft(a *account, call *Call, now time.Time) (float64, bool, error)
 		if err != nil {
 			return 0, false, err
 		}
-		return exhausted - call.uncountedSeconds(time.Time{}, now), true, nil
+		return exhausted - call.uncountedSeconds(time.Time{}, now, granted), true, nil
 	}
 	return 0, false, nil
 }
@@ -264,7 +261,7 @@ func (c *Credit) stopLimited(ctx context.Context, a *account, now time.Time) err
 		if !call.EndedAt.IsZero() || a.limitStopped[id] {
 			continue
 		}
-		left, ok, err := callLimitLeft(a, call, now)
+		left, ok, err := callLimitLeft(a, call, now, false)
 		if err != nil || !ok || left > 0 {
 			errs = append(errs, err)
 			continue

@@ -104,6 +104,9 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		reply.ValidUntil = from.Add(time.Duration(granted) * time.Second)
 		reply.Final = granted < req.WantSeconds
 		next.GrantedUntil = reply.ValidUntil
+		if next.GrantedFrom.IsZero() {
+			next.GrantedFrom = from
+		}
 	}
 	next.Grants = make(map[int]contract.GrantReply, len(call.Grants)+1)
 	for k, v := range call.Grants {
@@ -157,18 +160,19 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 }
 
 // limitSeconds is the call time the account's call_seconds limits (per call, and of a day, week or cycle) still allow
-// the call past what its grants hold already, their Burst included; math.MaxInt with no such limit.
+// the call past what its grants, and the other calls' grants, hold already, their Burst included; math.MaxInt with no
+// such limit.
 func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *account, call *Call,
 	now time.Time) (int, error) {
 	left := math.Inf(1)
-	period, ok, err := c.callSecondsLeft(ctx, ref, a, now)
+	period, ok, err := c.callSecondsLeft(ctx, ref, a, now, true)
 	if err != nil {
 		return 0, err
 	}
 	if ok {
 		left = period
 	}
-	perCall, ok, err := callLimitLeft(a, call, now)
+	perCall, ok, err := callLimitLeft(a, call, now, true)
 	if err != nil {
 		return 0, err
 	}
@@ -177,9 +181,6 @@ func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *a
 	}
 	if math.IsInf(left, 1) {
 		return math.MaxInt, nil
-	}
-	if call.GrantedUntil.After(now) {
-		left -= call.GrantedUntil.Sub(now).Seconds()
 	}
 	return int(math.Floor(left)), nil
 }

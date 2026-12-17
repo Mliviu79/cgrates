@@ -704,3 +704,30 @@ func TestAParentsDebitPushesItsChildrenOnlyWhenItsStateChanges(t *testing.T) {
 		}
 	}
 }
+
+// A call granted time is held all it was granted until it is known answered: its answer can come later than it
+// happened, so time that passed before then is no time another call may be granted (Liviu's 3,841 of 3,840 s).
+func TestGrantedTimeIsHeldUntilTheCallIsKnownAnswered(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 1, nil) // 100 s at 0.01/s
+	if r, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start); err != nil || r.GrantedSeconds != 60 {
+		t.Fatalf("first call's grant %+v (%v), want 60 s", r, err)
+	}
+	other := grantRequest(0, 100)
+	other.CallID = "g2"
+	r, err := f.credit.Grant(t.Context(), other, f.start.Add(30*time.Second))
+	if err != nil || r.GrantedSeconds != 40 {
+		t.Fatalf("second call's grant 30 s later %+v (%v), want the 40 s the first call's grant leaves", r, err)
+	}
+	// the first call was answered a second after its grant: it may run to its grant's end, 59 s of the 60
+	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "g1", Tenant: "platform",
+		Account: "a", CardVersion: "c", Rate: "0.01", AnsweredAt: f.start.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	third := grantRequest(0, 100)
+	third.CallID = "g3"
+	r, err = f.credit.Grant(t.Context(), third, f.start.Add(31*time.Second))
+	if err != nil || r.GrantedSeconds != 1 {
+		t.Fatalf("third call's grant once the first is answered %+v (%v), want the 1 s its ringing left", r, err)
+	}
+}

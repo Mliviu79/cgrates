@@ -356,7 +356,7 @@ func TestCallTimePastItsLimitAndBurstStopsCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, _, err := f.credit.callSecondsLeft(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"},
-		f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "a"}], f.start.Add(100*time.Second))
+		f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "a"}], f.start.Add(100*time.Second), false)
 	if err != nil || left != -3 {
 		t.Fatalf("left %v (%v), want 150 - 153", left, err)
 	}
@@ -436,5 +436,36 @@ func TestAReservationsReleaseLapseAndLineInEveryOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A call_seconds limit counts what every call's grants hold, not only the asking call's: two calls are never granted
+// the same seconds of a day, answered or not.
+func TestCallTimeLimitCountsEveryCallsGrants(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 1000
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, TimeZone: "UTC", Limits: []contract.Limit{
+			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: "100"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	grant := func(call string, want int, at time.Duration) contract.GrantReply {
+		t.Helper()
+		r, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: call, Tenant: "platform",
+			Account: "a", Rate: "0.001", WantSeconds: want}, f.start.Add(at))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := grant("c1", 60, 0); r.GrantedSeconds != 60 {
+		t.Fatalf("first call %+v, want 60 s", r)
+	}
+	if r := grant("c2", 100, 30*time.Second); r.GrantedSeconds != 40 {
+		t.Fatalf("second call %+v, want the 40 s the first call's grant leaves of the day", r)
+	}
+	if r := grant("c3", 100, 31*time.Second); r.Refused != contract.RefusedLimit {
+		t.Fatalf("third call %+v, want refused: the day's seconds are all granted", r)
 	}
 }

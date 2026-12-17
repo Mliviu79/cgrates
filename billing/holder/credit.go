@@ -62,6 +62,9 @@ type Call struct {
 	EndedAt    time.Time            `json:"ended_at,omitzero"`
 	// GrantedUntil is the end of the call time its grants hold; the part still ahead is held from the account.
 	GrantedUntil time.Time `json:"granted_until,omitzero"`
+	// GrantedFrom is where the call's first grant began. Until the call is known answered, all it was granted from
+	// there is held: its answer may come later than it happened, and the time it ran is not known before.
+	GrantedFrom time.Time `json:"granted_from,omitzero"`
 	// Counted is set once the call's duration line counted against its account's limits: its time no longer counts
 	// towards them as running time.
 	Counted bool `json:"counted,omitempty"`
@@ -401,7 +404,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		return err
 	}
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
-		call.GrantedUntil, call.Grants = granted.GrantedUntil, granted.Grants
+		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
 	}
 	if err := c.Store.PutCall(ctx, call); err != nil {
 		return err
@@ -574,7 +577,7 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 	left := within(accountUses, held)
 	acct.avail = min(credit, left)
 	acct.lowAvail = min(credit-a.soon, left)
-	seconds, limited, err := c.callSecondsLeft(ctx, ref, a, now)
+	seconds, limited, err := c.callSecondsLeft(ctx, ref, a, now, false)
 	if err != nil {
 		return scope{}, nil, 0, err
 	}
@@ -644,18 +647,40 @@ func payerOf(a *account, call *Call) *contract.AccountRef {
 
 // heldSeconds is the call time counted against its account: spent since answer, and granted but not yet spent.
 func (call *Call) heldSeconds(now time.Time) float64 {
+	return call.spentSeconds(time.Time{}, now) + call.aheadSeconds(time.Time{}, now)
+}
+
+// spentSeconds is the time the call ran since its answer and since from, until it ended or now.
+func (call *Call) spentSeconds(from, now time.Time) float64 {
+	if call.AnsweredAt.IsZero() {
+		return 0
+	}
 	end := now
 	if !call.EndedAt.IsZero() {
 		end = call.EndedAt
 	}
-	var held float64
-	if !call.AnsweredAt.IsZero() {
-		held = end.Sub(call.AnsweredAt).Seconds()
+	start := call.AnsweredAt
+	if from.After(start) {
+		start = from
 	}
-	if call.EndedAt.IsZero() && call.GrantedUntil.After(now) {
-		held += call.GrantedUntil.Sub(now).Seconds()
+	return max(end.Sub(start).Seconds(), 0)
+}
+
+// aheadSeconds is the call time the call's grants hold past what it spent, since from: the grants' time past now
+// once the call is known answered, and all of it from where its first grant began while it is not, whether or not
+// that time has passed. An ended call holds none.
+func (call *Call) aheadSeconds(from, now time.Time) float64 {
+	if !call.EndedAt.IsZero() {
+		return 0
 	}
-	return held
+	start := now
+	if call.AnsweredAt.IsZero() && !call.GrantedFrom.IsZero() {
+		start = call.GrantedFrom
+	}
+	if from.After(start) {
+		start = from
+	}
+	return max(call.GrantedUntil.Sub(start).Seconds(), 0)
 }
 
 // judge derives a scope's state from what it has left. It is exhausted at 0. The low threshold covers one more grant

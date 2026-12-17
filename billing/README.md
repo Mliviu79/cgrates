@@ -283,9 +283,13 @@ in `-prefix` + `reserved:<tenant>:<account>`.
 
 ## Charge feed
 
-Each applied message's outcome is published as one message on `billing.out.outcome` (contract `Outcome`: the input
-message's stream sequence, its charges and, with `-publish-rated`, its rated records), with message id
-`outcome/<sequence>`, so a holder that applies the same message again within the duplicate window stores nothing new.
+Each applied message's outcome (contract `Outcome`: the input message's stream sequence, its charges and, with
+`-publish-rated`, its rated records) is stored in a group commit on `billing.out.outcomes` (contract `Outcomes`): each
+worker's outcomes go to its own lane, which keeps at most two commits unacknowledged and sends everything queued since
+as the next one, with no timer and no minimum. A commit's message id is its first and last sequence and a hash of its
+content (`outcomes/<first>-<last>/<hash>`): the same commit sent again within the duplicate window is stored once,
+other outcomes of the same sequences are stored. An acknowledgement not come within `-call-timeout` fails its commit
+and its messages are applied again.
 A message is done (the position moves past it) only once its outcome is stored. A charge (key, layer own/wholesale,
 line, call, tenant, account, resources, `occurred_at`, `applied_at`, model, dimension, count, card version, cost,
 billed, provider cost, and for a billed charge its debits: what it took from each credit, or from the top-ups, in the

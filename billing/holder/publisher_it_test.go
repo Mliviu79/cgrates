@@ -137,3 +137,44 @@ func TestAnOutcomeNotCommittedIsNotStored(t *testing.T) {
 		t.Fatal("an outcome never committed was told stored")
 	}
 }
+
+// A commit whose outcomes differ from one stored before is stored too, even with the same sequences: after a restart
+// a message decided again (or a lane holding other messages) gives other outcomes, and dropping them as duplicates
+// would lose charges. The very same commit sent again is stored once.
+func TestACommitIsADuplicateOnlyWhenItsOutcomesAreTheSame(t *testing.T) {
+	nc, js, stream := outcomesStream(t, "BILLING_OUT_SAME_IT")
+	p := &NATSPublisher{Conn: nc, JS: js}
+	ctx := context.Background()
+	batch := func(key string) []queuedOutcome {
+		var b []queuedOutcome
+		for seq := uint64(1); seq <= 3; seq++ {
+			data, err := json.Marshal(contract.Outcome{V: contract.Version, Seq: seq,
+				Charges: []contract.Charge{{V: 1, Key: key, Cost: "1"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b = append(b, queuedOutcome{seq: seq, data: data, done: make(chan error, 1)})
+		}
+		return b
+	}
+	slots := make(chan struct{}, 1)
+	for _, key := range []string{"first", "first", "decided again"} {
+		b := batch(key)
+		var acks sync.WaitGroup
+		slots <- struct{}{}
+		p.commit(ctx, b, slots, &acks)
+		acks.Wait()
+		for _, o := range b {
+			if err := <-o.done; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 2 {
+		t.Fatalf("%d commits stored, want 2 (the first once, the one decided again)", info.State.Msgs)
+	}
+}

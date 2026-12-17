@@ -4,6 +4,8 @@ package holder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -237,9 +239,12 @@ func (p *NATSPublisher) commit(ctx context.Context, batch []queuedOutcome, slots
 		data = append(data, o.data...)
 	}
 	data = append(data, "]}"...)
-	// the message id is the outcomes' sequences, so the stream drops the same commit sent again within its window
+	// the message id is the outcomes' sequences and a hash of their content, so the stream drops only the same commit
+	// sent again within its window: other outcomes of the same sequences (a message decided again after a restart)
+	// are stored, and their readers keep each charge once by its key and hash
+	sum := sha256.Sum256(data)
 	id := "outcomes/" + strconv.FormatUint(batch[0].seq, 10) + "-" + strconv.FormatUint(batch[len(batch)-1].seq, 10) +
-		"/" + strconv.Itoa(len(batch))
+		"/" + hex.EncodeToString(sum[:16])
 	ack, err := p.JS.PublishMsgAsync(&nats.Msg{Subject: contract.SubjectOutcomes, Data: data},
 		jetstream.WithMsgID(id))
 	if err != nil {

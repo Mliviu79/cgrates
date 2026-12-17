@@ -69,9 +69,9 @@ func main() {
 	flag.DurationVar(&c.callTimeout, "call-timeout", 30*time.Second, "bound on the engine calls of one message")
 	flag.DurationVar(&c.maxBackoff, "max-backoff", 30*time.Second, "longest wait between attempts at a message")
 	flag.DurationVar(&c.replayHorizon, "replay-horizon", 0,
-		"longest a message can come back to be applied, beyond the stream's own retention (restored backups, kept refusals applied by hand)")
+		"how long after the stream's own retention a message can come back to be applied (restored backups, kept refusals applied by hand); added to it")
 	flag.DurationVar(&c.retentionMargin, "retention-margin", holder.DefaultRetentionMargin,
-		"how much longer than the replay horizon the engine must keep its money records")
+		"room added to the stream retention and replay horizon before the engine may forget a money record or the holder a counted line")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.DurationVar(&c.grantWait, "grant-wait", holder.DefaultGrantWait,
@@ -91,7 +91,7 @@ func main() {
 		"publish the engine's rated records with each message's charges, for an engine that does not store them (store_cdrs false)")
 	flag.BoolVar(&c.writeRated, "write-rated", false,
 		"run the rated record writer instead of the holder: keeps the published rated records in the StorDB (CGR_BILLING_ARCHIVE_URL)")
-	flag.StringVar(&c.outStream, "out-stream", "BILLING_OUT", "stream holding the holder's outcomes (billing.out.outcome), read by the rated record writer")
+	flag.StringVar(&c.outStream, "out-stream", "BILLING_OUT", "stream holding the holder's outcomes (billing.out.outcomes), read by the rated record writer")
 	flag.StringVar(&c.ratedConsumer, "rated-consumer", "rated-writer", "durable consumer of the rated record writer")
 	flag.IntVar(&c.ratedBatch, "rated-batch", 200, "most outcomes whose rated records one write takes")
 	flag.StringVar(&c.debugAddr, "debug-addr", "",
@@ -205,8 +205,11 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	}
 	defer nc.Close()
 	// the workers' charges and rated records awaiting their acknowledgements (up to 64 messages a worker, each with
-	// its charges and records) stay under the client's limit, past which publishing stalls and fails
-	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(1<<16))
+	// its charges and records) stay under the client's limit, past which publishing stalls and fails; an
+	// acknowledgement not come within the call timeout fails its commit, so a lost one never stalls a lane (its
+	// messages are applied again)
+	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(1<<16),
+		jetstream.WithPublishAsyncTimeout(c.callTimeout))
 	if err != nil {
 		return err
 	}
@@ -285,8 +288,9 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Cards:     cards,
 		Sheets:    &holder.NATSSheets{Conn: nc},
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
-			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
-			Out:   out},
+			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
+			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix},
+			Out:      out},
 		Conn:         nc,
 		PublishRated: c.publishRated,
 		TickEvery:    c.tickEvery,

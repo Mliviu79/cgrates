@@ -29,8 +29,8 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
   monetary balances in spending order, below zero on the default balance, counting units and running the account's
   action triggers after the debit is stored (and again when the same charge is asked again, for a trigger a crash
   left unrun).
-- The engine stores no CDR of an amount debit: the rated records are the holder's (`-publish-rated` and the rated
-  record writer, see "Charge feed"). The DataDB's money records, not stored CDRs, decide what was charged: a CDR that
+- The engine stores no CDR of an amount debit: the rated records are the holder's (published with each message's
+  outcome and kept by the rated record writer, see "Charge feed"). The DataDB's money records, not stored CDRs, decide what was charged: a CDR that
   fails to store refunds nothing (the retry is answered from the money record). Upstream refunds, which on Redis +
   Postgres loses the charge.
 - Money records are keyed by the request's id and hold the hash of its content: the same request again is answered
@@ -214,8 +214,9 @@ spent stays spent.
 
 Usage is debited in a fixed order, set by the balances' weights: the plan's credit first, then credit by soonest
 expiry, then credit without expiry, and the top-ups last. Equal weights go by balance id, so the order never
-depends on how the balances were stored. The engine never splits one increment across two credits: a remainder
-smaller than one increment stays on its credit. Credit states count only balances that have not expired. An
+depends on how the balances were stored. Each charge is one exact amount (`APIerSv1.DebitAmount`): it takes each
+credit in that order down to zero and the rest from the next, so a charge can be paid partly by two credits, and what
+is left after the last credit goes below zero on the top-ups. Credit states count only balances that have not expired. An
 account's `concurrency` (its plan's lines plus extra lines) goes to the runtime with the entitlement, and so do its plan `options` (recording, burst lines, events, add-ons), which the holder carries without reading; an account message always writes the entitlement again. A call answered while its account already has `concurrency` calls under way came past the plan's lines (the runtime admits up to lines plus the plan's burst lines): it is stamped burst, and its duration is charged a second time as `burst_seconds` at the card's row (none: nothing added).
 
 ## Credit states
@@ -289,8 +290,8 @@ in `-prefix` + `reserved:<tenant>:<account>`.
 
 ## Charge feed
 
-Each applied message's outcome (contract `Outcome`: the input message's stream sequence, its charges and, with
-`-publish-rated`, its rated records) is stored in a group commit on `billing.out.outcomes` (contract `Outcomes`): each
+Each applied message's outcome (contract `Outcome`: the input message's stream sequence, its charges and its rated
+records) is stored in a group commit on `billing.out.outcomes` (contract `Outcomes`): each
 worker's outcomes go to its own lane, which keeps at most two commits unacknowledged and sends everything queued since
 as the next one, with no timer and no minimum. A commit's message id is its first and last sequence and a hash of its
 content (`outcomes/<first>-<last>/<hash>`): the same commit sent again within the duplicate window is stored once,

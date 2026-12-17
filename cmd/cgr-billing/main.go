@@ -46,7 +46,7 @@ type config struct {
 	archiveBatch                                  int64
 	prepareStorDB                                 string
 	debugAddr                                     string
-	publishRated, writeRated                      bool
+	writeRated                                    bool
 	ratedConsumer                                 string
 	outStream                                     string
 	ratedBatch                                    int
@@ -100,8 +100,6 @@ func main() {
 	flag.Int64Var(&c.archiveBatch, "archive-batch", 20, "most calls one archive sweep moves")
 	flag.StringVar(&c.prepareStorDB, "prepare-stordb", "",
 		"make the engine's StorDB at CGR_BILLING_ARCHIVE_URL from the SQL files in this directory, once, and exit")
-	flag.BoolVar(&c.publishRated, "publish-rated", false,
-		"publish the engine's rated records with each message's charges, for an engine that does not store them (store_cdrs false)")
 	flag.BoolVar(&c.writeRated, "write-rated", false,
 		"run the rated record writer instead of the holder: keeps the published rated records in the StorDB (CGR_BILLING_ARCHIVE_URL)")
 	flag.StringVar(&c.outStream, "out-stream", "BILLING_OUT", "stream holding the holder's outcomes (billing.out.outcomes), read by the rated record writer")
@@ -316,7 +314,6 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix, Fence: fence},
 			Out:      out, Lines: lines},
 		Conn:         nc,
-		PublishRated: c.publishRated,
 		TickEvery:    c.tickEvery,
 		Lease:        &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
 		Log:          log,

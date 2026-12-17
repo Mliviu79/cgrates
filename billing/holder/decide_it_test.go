@@ -30,7 +30,7 @@ type gatedEngine struct {
 }
 
 func (e *gatedEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if method == utils.CDRsV2ProcessEvent || method == utils.APIerSv1DebitAmount {
+	if method == utils.APIerSv1DebitAmount {
 		if e.blocked.Load() {
 			return errors.New("engine unreachable")
 		}

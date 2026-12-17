@@ -245,12 +245,11 @@ func TestALineRefreshesThePayersItCharged(t *testing.T) {
 	}
 }
 
-// With PublishRated, the rated records of a message go out with its charges, one per charge.
+// The rated records of a message go out with its charges, one per charge.
 func TestHandlePublishesTheRatedRecordsWithTheCharges(t *testing.T) {
 	eng := &fakeEngine{cost: 0.1}
 	pos := &fakePositions{}
 	h := newTestHolder(eng, pos)
-	h.PublishRated = true
 	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}

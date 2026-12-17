@@ -66,7 +66,7 @@ func main() {
 	switch mode {
 	case "setup":
 		for _, s := range []jetstream.StreamConfig{{Name: "BILLING", Subjects: []string{"billing.in.>"}, Storage: jetstream.FileStorage},
-			// each message's outcome: its charges and, with -publish-rated, its rated records for the writer
+			// each message's outcome: its charges and its rated records for the writer
 			{Name: "BILLING_OUT", Subjects: []string{"billing.out.>"}, Storage: jetstream.FileStorage}} {
 			_, err := js.CreateOrUpdateStream(ctx, s)
 			must(err)

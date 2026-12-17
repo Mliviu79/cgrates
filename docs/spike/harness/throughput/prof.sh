@@ -3,8 +3,8 @@
 # message (from the holder's debug counters), and CPU and allocation profiles of the holder and the engine taken
 # while the calls apply. Same throwaway containers and ports as bench.sh. Results in run/prof-<label>/.
 # usage: ./prof.sh <label> [calls, default 1000]
-# RATED=1: the engine stores no rated records (store_cdrs false); the holder publishes them (-publish-rated) and the
-# rated record writer (cgr-billing -write-rated) keeps them in the StorDB. HOLDER_FLAGS adds holder flags, e.g. "-workers 8".
+# The holder publishes the rated records with each message's outcome and the rated record writer (cgr-billing
+# -write-rated) keeps them in the StorDB. HOLDER_FLAGS adds holder flags, e.g. "-workers 8".
 # PROF_AT and PROF_SECS: the profiles start PROF_AT seconds into the run (default 0) and last PROF_SECS (default 15); a
 # goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
 # GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
@@ -23,7 +23,7 @@ cp "$root"/data/storage/postgres/create_cdrs_tables.sql "$root"/data/storage/pos
   "$root"/billing/engine/postgres.sql run/sql/
 export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
-rated=${RATED:-0}; holderflags="${HOLDER_FLAGS:-}"; [ "$rated" = 1 ] && holderflags="$holderflags -publish-rated"
+holderflags="${HOLDER_FLAGS:-}"
 stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
 stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 if [ "${HOSTNET:-0}" = 1 ]; then # host networking: no docker port proxy in the path (it costs CPU on a small box)
@@ -38,13 +38,13 @@ fi
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
 ./bin/cgr-billing -prepare-stordb run/sql >/dev/null 2>&1 || { echo "prepare-stordb failed"; exit 1; }
 cp engine.json run/conf/cgrates.json
-[ "$rated" = 1 ] && sed -i 's/"store_cdrs": true/"store_cdrs": false/' run/conf/cgrates.json
+sed -i 's/"store_cdrs": true/"store_cdrs": false/' run/conf/cgrates.json
 (./bin/cgr-engine -config_path=run/conf -logger='*stdout' > "$out/engine.log" 2>&1 &); sleep 4
 pricesflag=""; [ "${UNPRICED:-0}" = 1 ] && pricesflag=-unpriced-recording
 ./bin/load setup >/dev/null && (./bin/load prices $pricesflag > "$out/prices.log" 2>&1 &)
 (./bin/cgr-billing -nats nats://127.0.0.1:24222 -engine 127.0.0.1:32013 -redis 127.0.0.1:26379 -redis-db 10 \
   -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
-[ "$rated" = 1 ] && (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
+(./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
 parentflag=""; parentmsgs=0; [ "${PARENT:-0}" = 1 ] && parentflag=-parent && parentmsgs=2 # the parent account and its credit
 ./bin/load accounts -accounts 1000 $parentflag # returns once the holder applied them all
 if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead of the profile: one line per backlog
@@ -182,6 +182,6 @@ while [ $same -lt 6 ]; do
   if [ "$n" != "$cdrs" ]; then cdrs=$n; last=$(date +%s.%N); same=0; else same=$((same+1)); fi
   sleep 0.5
 done
-echo "rated records in cdrs: $cdrs (rated=$rated), writer done $(python3 -c "print(f'{max(0,$last-$applied):.1f}')") s after the holder" | tee -a "$out/summary.txt"
+echo "rated records in cdrs: $cdrs, writer done $(python3 -c "print(f'{max(0,$last-$applied):.1f}')") s after the holder" | tee -a "$out/summary.txt"
 echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu" | tee -a "$out/summary.txt"
 stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1

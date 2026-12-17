@@ -55,9 +55,6 @@ type Holder struct {
 	MaxBackoff time.Duration
 	// Archive, when set, moves quiet calls' evidence out of Redis and back for a late line.
 	Archive *Archiver
-	// PublishRated publishes the engine's rated records in each message's outcome (contract.Outcome), for an engine
-	// that does not store them itself (store_cdrs false).
-	PublishRated bool
 	// Fence, when set, is raised to each lease's generation and named on every money and position write (Fence);
 	// RedisPositions must share it.
 	Fence *Fence
@@ -344,17 +341,10 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
 		st.Money, st.Held = Debited{}, map[heldOf]int64{}
 		refused, taken, sent = nil, nil, nil // what an earlier attempt found is found again
-		eng, rated := h.engine(), (*ratedEngine)(nil)
-		if h.PublishRated {
-			rated = &ratedEngine{Engine: eng}
-			eng = rated
-		}
-		records := func() []contract.RatedRecord {
-			if rated == nil {
-				return nil
-			}
-			return rated.taken()
-		}
+		// the rated records are the holder's, published in each message's outcome: the engine keeps none of an
+		// amount debit
+		rated := &ratedEngine{Engine: h.engine()}
+		eng, records := Engine(rated), rated.taken
 		charges, applyErr := apply(ctx, eng, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr

@@ -288,8 +288,7 @@ func TestEngineLateLineSpendsWhatIsSpendableNow(t *testing.T) {
 
 // TestEngineDebitsCreditsInSpendOrder needs the engine of TestEngineAppliesTheFixtures: a line costing 0.0272 is
 // debited from the plan credit, then the soonest expiring credit, then credit without expiry, and the rest from the
-// top-ups, whatever order the credits arrived in. Amounts are whole increments (0.0004 a second): the engine never
-// splits one increment across two credits, so a remainder below one increment stays on its credit.
+// top-ups, whatever order the credits arrived in: each credit down to zero, the rest of the charge from the next.
 func TestEngineDebitsCreditsInSpendOrder(t *testing.T) {
 	for name, at := range map[string]struct{ addr, codec string }{
 		"json": {envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON},

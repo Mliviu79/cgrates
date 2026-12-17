@@ -15,7 +15,7 @@ CGO_ENABLED=0 go -C load build -o ../bin/billload .
 ./bin/billload prices &                   # answers the holder's price requests, as billing-api does
 ./bin/billload publish -seed 1 -out run/expected.json      # prints the stream's last seq
 ./bin/billload watch -out run/position.log &
-./holder.sh &                             # cgr-billing -publish-rated, restarted if it exits
+./holder.sh &                             # cgr-billing, restarted if it exits
 ./writer.sh &                             # cgr-billing -write-rated into Postgres 127.0.0.1:15432, restarted if it exits
 ./crash.sh <last seq> 4                   # docker kill of Redis: a process crash
 #   or ./crash-tail.sh <last seq> 4 1     # host crash: the AOF loses its last second

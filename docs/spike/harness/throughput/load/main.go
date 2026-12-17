@@ -50,6 +50,7 @@ func main() {
 	same := fs.Bool("same", false, "grants: the backlog is on the grant's account")
 	samples := fs.Int("samples", 10, "grants: grants asked")
 	models := fs.Int("models", 1, "firstgrants: models of each call")
+	cold := fs.Bool("cold", false, "firstgrants: each call on models no call had before, so no price is kept for them")
 	unpricedRecording := fs.Bool("unpriced-recording", false, "prices: answer no price for recording_seconds, so each call has an unpriced line")
 	parent := fs.Bool("parent", false, "accounts and calls: every account is a child of acc-parent, charged at the wholesale card too")
 	engineJSON := fs.String("engine-json", "127.0.0.1:32012", "debits: the engine's JSON-RPC address")
@@ -263,6 +264,11 @@ func main() {
 		}
 		for sample := range *samples {
 			callID := fmt.Sprintf("first-%07d-%d", *start, sample)
+			if *cold {
+				for i := range ms {
+					ms[i] = fmt.Sprintf("model-%07d-%d-%02d", *start, sample, i)
+				}
+			}
 			first = append(first, ask(callID, 0))
 			second = append(second, ask(callID, 1))
 		}

@@ -10,7 +10,8 @@
 # GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
 # AUTHORIZE="1 16" measures a session's Authorize (line + first grant) from that many clients side by side, each
 # session on its own account (with PARENT=1 all within one parent); HOLDER_FLAGS must hold -count-lines.
-# FIRSTGRANTS="1 3 5 10" measures a call's first grant (priced: one sheet per model) and its second, by model count.
+# FIRSTGRANTS="1 3 5 10" measures a call's first grant (priced: one sheet per model) and its second, by model count;
+# COLD=1 puts each call on models no call had, so no price is kept for them.
 # ACCOUNTS: how many of the 1000 accounts the calls are spread over (1: one hot account). PARENT=1: every account
 # is a child of one parent, charged at the wholesale card too. UNPRICED=1: no price for recording_seconds, so every
 # call has one unpriced line (the exception path: a notice each).
@@ -75,7 +76,7 @@ PY
 if [ -n "${FIRSTGRANTS:-}" ]; then # a call's first grant prices it: latency by number of models, then its second grant
   for m in $FIRSTGRANTS; do
     curl -s 127.0.0.1:36060/debug/vars > "$out/vars-before-$m.json"
-    ./bin/load firstgrants -models "$m" -samples "${SAMPLES:-200}" -start "$m" | tee -a "$out/firstgrants.txt"
+    ./bin/load firstgrants -models "$m" -samples "${SAMPLES:-200}" -start "$m" ${COLD:+-cold} | tee -a "$out/firstgrants.txt"
     curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$m.json"
     steps "$out/vars-before-$m.json" "$out/vars-$m.json" | tee -a "$out/firstgrants.txt"
   done

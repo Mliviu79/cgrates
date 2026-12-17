@@ -810,9 +810,28 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart
 		debited(nil)
 	}
 	c := chargeOf(m, to, key, applied, true, out.Cost, debits)
-	c.EvidenceMissing = out.Cost > 0 && len(debits) == 0
+	c.EvidenceMissing = !debitsAddUpTo(debits, c.Cost)
 	keepRecord(eng, m, c, sheetID, out.AccountSummary)
 	return c, nil
+}
+
+// debitsAddUpTo tells whether a charge's debits add up to its cost: evidence of all it took, not of part of it. Each
+// debit is read from float balances at nine decimals, so the sum may be off by half a billionth per debit.
+func debitsAddUpTo(debits []contract.Debit, cost contract.Decimal) bool {
+	sum := new(big.Rat)
+	for _, d := range debits {
+		a, ok := new(big.Rat).SetString(string(d.Amount))
+		if !ok {
+			return false
+		}
+		sum.Add(sum, a)
+	}
+	want, ok := new(big.Rat).SetString(string(cost))
+	if !ok {
+		return false
+	}
+	off := sum.Sub(sum, want)
+	return off.Abs(off).Cmp(big.NewRat(int64(len(debits)), 2*amountScale)) <= 0
 }
 
 // stepOf is a place's step in billionths of a money unit.

@@ -47,8 +47,9 @@ type AmountDebited struct {
 // (utils.ErrIDReused). It refuses a missing account (utils.ErrAccountNotFound), a disabled one
 // (utils.ErrAccountDisabled) and an account with shared balances, which it does not spend (utils.ErrNotImplemented).
 // As a rated debit does, it counts what each balance gave in the account's unit counters and runs the account's
-// action triggers, which drops the balances expired by now (rals.remove_expired); unlike one it publishes the account
-// to no stats or thresholds. fltrS is what the triggers' filters are checked with.
+// action triggers, which drop the balances expired by now (rals.remove_expired); it runs them once, after the answer
+// is taken, so a credit spendable at At and expired since is still told as spent. It publishes the account to the
+// thresholds and stats rals is connected to, as a rated debit does. fltrS is what the triggers' filters are checked with.
 // d.APIOpts may fence the write (utils.OptsMoneyFence). It needs a DataDB that stores money records.
 func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	if d.Key == utils.EmptyString || d.Account == utils.EmptyString {
@@ -142,7 +143,7 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		}
 		take := min(left, b.GetValue())
 		b.SubtractValue(take)
-		acc.countUnits(take, utils.MetaMonetary, cc, b, fltrS)
+		acc.UnitCounters.addUnits(take, utils.MetaMonetary, cc, b)
 		left = utils.Round(left-take, globalRoundingDecimals, utils.MetaRoundingMiddle)
 		if b.Blocker && left > 0 { // a blocker is the last balance spent, as in a rated debit
 			return nil, utils.ErrInsufficientCreditBalanceBlocker
@@ -150,15 +151,24 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 	}
 	if left > 0 {
 		acc.GetDefaultMoneyBalance().SubtractValue(left)
-		acc.countUnits(left, utils.MetaMonetary, cc, &Balance{Value: left}, fltrS)
+		acc.UnitCounters.addUnits(left, utils.MetaMonetary, cc, &Balance{Value: left})
 	}
-	acc.ExecuteActionTriggers(nil, fltrS)
+	// what each balance gave is told before the action triggers run, once, after the units are counted (a rated
+	// debit runs them per balance): they drop the balances expired by now, and a credit spendable at d.At that has
+	// expired since must still be told as spent
 	summary := acc.AsAccountSummary()
 	summary.SetInitialValue(initial)
 	cc.AccountSummary = summary
+	acc.ExecuteActionTriggers(nil, fltrS)
 	if err := dm.setAccountsForRequest([]*Account{acc}, req, cc); err != nil {
 		return nil, err
 	}
+	// as a rated debit's balances do, once the debit is stored: to the thresholds and stats rals is connected to
+	initBal := make(map[string]float64, len(initial.BalanceSummaries))
+	for _, b := range initial.BalanceSummaries {
+		initBal[b.UUID] = b.Value
+	}
+	acc.Publish(initBal)
 	return &AmountDebited{Cost: amount, AccountSummary: summary, Fresh: true}, nil
 }
 

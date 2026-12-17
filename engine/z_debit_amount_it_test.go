@@ -21,6 +21,7 @@ func TestDebitAmount(t *testing.T) {
 		"RepeatIsAnsweredFromItsRecord": testDebitAmountRepeatIsAnsweredFromItsRecord,
 		"ChargeByPlacesIsNotTakenAgain": testDebitAmountChargeByPlacesIsNotTakenAgain,
 		"RefusesWhatItCannotSpend":      testDebitAmountRefusesWhatItCannotSpend,
+		"TellsACreditExpiredSince":      testDebitAmountTellsACreditExpiredSince,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -29,7 +30,8 @@ func TestDebitAmount(t *testing.T) {
 	}
 }
 
-var debitAt = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+// debitAt is ahead of now, so no balance the tests expect expired at it has expired by the time they run
+var debitAt = time.Now().Add(24 * time.Hour).Truncate(time.Second)
 
 // amountAccount has a plan credit (weight 30), an expired credit (weight 40), a credit (weight 20) and top-ups (0).
 func amountAccount(t *testing.T, dmMoney *DataManager) {
@@ -189,5 +191,38 @@ func testDebitAmountRefusesWhatItCannotSpend(t *testing.T, backend string) {
 	}
 	if _, err := DebitAmount(debit("c1/l1", 1), nil); !errors.Is(err, utils.ErrAccountDisabled) {
 		t.Fatalf("disabled account: %v", err)
+	}
+}
+
+// A late charge spends a credit that was spendable when it was applied and has expired since: the engine drops the
+// spent credit when it writes the account, and the answer, first and repeated, still tells what it gave.
+func testDebitAmountTellsACreditExpiredSince(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	at := time.Now().Add(-time.Hour)
+	if err := dmMoney.SetAccount(&Account{ID: "cgrates.org:1001", BalanceMap: map[string]Balances{
+		utils.MetaMonetary: {
+			&Balance{Uuid: "u-main", ID: "main", Value: 10},
+			&Balance{Uuid: "u-promo", ID: "credit_promo", Value: 1, Weight: 20,
+				ExpirationDate: at.Add(30 * time.Minute)},
+		}}}); err != nil {
+		t.Fatal(err)
+	}
+	d := debit("c1/l1", 1.25)
+	d.At = at
+	for run := range 2 {
+		got, err := DebitAmount(d, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken := map[string]float64{}
+		for _, b := range got.AccountSummary.BalanceSummaries {
+			taken[b.ID] = utils.Round(b.Initial-b.Value, 9, utils.MetaRoundingMiddle)
+		}
+		if !mapsEqual(taken, map[string]float64{"main": 0.25, "credit_promo": 1}) {
+			t.Fatalf("run %d: summary tells taken %v, want 1 from the expired credit and 0.25 from main", run, taken)
+		}
+	}
+	if b := amountBalances(t, dmMoney); b["main"] != 9.75 {
+		t.Fatalf("balances %v, want main 9.75", b)
 	}
 }

@@ -882,3 +882,29 @@ func TestCheckEngineTellsAnUnansweringEngineApart(t *testing.T) {
 		t.Fatalf("engine's own error: %v", err)
 	}
 }
+
+// A debit whose answer tells only part of what it took (a credit left out of the account summary) is charged with
+// its evidence marked missing, as one that tells nothing is.
+func TestADebitTellingPartOfWhatItTookMissesEvidence(t *testing.T) {
+	for name, tc := range map[string]struct {
+		summary engine.BalanceSummaries
+		missing bool
+	}{
+		"all told": {engine.BalanceSummaries{{ID: creditPrefix + "promo", Type: utils.MetaMonetary, Initial: 0.0001,
+			Weight: 20}, {ID: mainBalance, Type: utils.MetaMonetary, Initial: 10, Value: 9.999725}}, false},
+		"part told": {engine.BalanceSummaries{{ID: mainBalance, Type: utils.MetaMonetary, Initial: 10,
+			Value: 9.999725}}, true},
+		"none told": {nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := &fakeEngine{amounts: map[string]engine.AmountDebited{"01JF8Z5Q3T/llm/text_in": {Cost: 0.000375,
+				AccountSummary: &engine.AccountSummary{Tenant: "r-acme", AccountID: "acc-1",
+					BalanceSummaries: tc.summary}}}}
+			charges, err := apply(t.Context(), eng, stMethod(contract.MethodUsage),
+				decodeFixture(t, contract.SubjectUsage, "usage.json"))
+			if err != nil || len(charges) != 1 || charges[0].EvidenceMissing != tc.missing {
+				t.Fatalf("charges %+v (%v), want evidence missing %v", charges, err, tc.missing)
+			}
+		})
+	}
+}

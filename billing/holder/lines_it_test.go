@@ -139,3 +139,88 @@ func TestLinesKeepToTheirAccount(t *testing.T) {
 		t.Fatalf("once the short claim lapsed: %v", err)
 	}
 }
+
+// TestARenewedClaimOutlivesItsFirstTTL: a session claiming again (a renewed lease) keeps its one line past the first
+// claim's ttl, and lets it go once the renewed ttl lapses.
+func TestARenewedClaimOutlivesItsFirstTTL(t *testing.T) {
+	l, run := linesEngine(t)
+	ctx := t.Context()
+	a := contract.AccountRef{Tenant: "t-" + run, Account: "acc"}
+	if err := l.Set(ctx, a, intp(1)); err != nil {
+		t.Fatal(err)
+	}
+	chain := []contract.AccountRef{a}
+	if err := l.Claim(ctx, chain, "s", 300*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := l.Claim(ctx, chain, "s", 600*time.Millisecond); err != nil {
+		t.Fatalf("renewed: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond) // past the first ttl, within the renewed one
+	if err := l.Claim(ctx, chain, "other", time.Hour); !errors.Is(err, errLinesFull) {
+		t.Fatalf("past the first ttl: %v, want %v: the renewed line still held", err, errLinesFull)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if err := l.Claim(ctx, chain, "other", time.Hour); err != nil {
+		t.Fatalf("once the renewed ttl lapsed: %v", err)
+	}
+}
+
+// BenchmarkClaim is one session's claim and release on an account within a parent, through the engine, with
+// BENCH_HELD sessions of the parent held meanwhile.
+func BenchmarkClaim(b *testing.B) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { eng.Close() })
+	l := &EngineLines{Engine: eng}
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	ctx := b.Context()
+	parent := contract.AccountRef{Tenant: "platform", Account: "p-" + run}
+	child := contract.AccountRef{Tenant: "r-" + run, Account: "c"}
+	for _, a := range []contract.AccountRef{parent, child} {
+		if err := l.Set(ctx, a, intp(1_000_000)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	chain := []contract.AccountRef{child, parent}
+	held, _ := strconv.Atoi(envOr("BENCH_HELD", "0")) // sessions of the parent held while claiming
+	for i := range held {
+		if err := l.Claim(ctx, []contract.AccountRef{parent}, "held-"+strconv.Itoa(i), time.Hour); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := 0; b.Loop(); i++ {
+		s := strconv.Itoa(i)
+		if err := l.Claim(ctx, chain, s, time.Hour); err != nil {
+			b.Fatal(err)
+		}
+		if err := l.Release(ctx, chain, s); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// TestAShortClaimLapsesBehindALongOne: a session's setup claim (short) taken after another session's lease (long)
+// lapses on its own time, not the long one's.
+func TestAShortClaimLapsesBehindALongOne(t *testing.T) {
+	l, run := linesEngine(t)
+	ctx := t.Context()
+	a := contract.AccountRef{Tenant: "t-" + run, Account: "acc"}
+	if err := l.Set(ctx, a, intp(2)); err != nil {
+		t.Fatal(err)
+	}
+	chain := []contract.AccountRef{a}
+	if err := l.Claim(ctx, chain, "long", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Claim(ctx, chain, "short", 300*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if err := l.Claim(ctx, chain, "next", time.Hour); err != nil {
+		t.Fatalf("once the short claim lapsed: %v, want a line", err)
+	}
+}

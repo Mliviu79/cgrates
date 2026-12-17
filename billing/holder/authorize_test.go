@@ -205,3 +205,107 @@ func TestASessionsLinesFollowItsLease(t *testing.T) {
 		t.Fatal("an ended session still holds its line")
 	}
 }
+
+// With lines to spare and credit for one first grant, one session is authorized; the next is refused credit and
+// gives back the line it took.
+func TestCreditForOneGrantAuthorizesOneSession(t *testing.T) {
+	f, fl, now := authorizeFixture(t, 0.6, 10) // 60 s at 0.01/s
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	first, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now)
+	if err != nil || first.Refused != "" || first.GrantedSeconds != 60 {
+		t.Fatalf("first session %+v (%v), want 60 s", first, err)
+	}
+	second, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s2", 60), *now)
+	if err != nil || second.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("second session %+v (%v), want %s", second, err, contract.RefusedInsufficientCredit)
+	}
+	if fl.inUse(ref, "") != 1 {
+		t.Fatalf("%d lines held, want the first session's only", fl.inUse(ref, ""))
+	}
+}
+
+// cutStore and cutLines fail one chosen step, as a holder stopping there would leave it.
+type cutStore struct {
+	CreditStore
+	putCall, putAuthorization int // fail the n-th of each (from 1); 0 fails none
+}
+
+var errCut = errors.New("cut short")
+
+func (s *cutStore) PutCall(ctx context.Context, c Call) error {
+	if s.putCall--; s.putCall == 0 {
+		return errCut
+	}
+	return s.CreditStore.PutCall(ctx, c)
+}
+
+func (s *cutStore) PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
+	z Authorization, keep time.Duration,
+) error {
+	if s.putAuthorization--; s.putAuthorization == 0 {
+		return errCut
+	}
+	return s.CreditStore.PutAuthorization(ctx, a, session, seq, z, keep)
+}
+
+type cutLines struct {
+	*fakeLines
+	claim int
+}
+
+func (l *cutLines) Claim(ctx context.Context, chain []contract.AccountRef, session string, ttl time.Duration) error {
+	if l.claim--; l.claim == 0 {
+		return errCut
+	}
+	return l.fakeLines.Claim(ctx, chain, session, ttl)
+}
+
+// An authorization cut short at any step (pending kept, line claimed, credit granted, line recorded on the call,
+// answer kept) and asked again ends authorized once: one line, one grant of the credit, the same answer after.
+func TestAnAuthorizationCutShortAtAnyStepEndsWithOneLineAndOneGrant(t *testing.T) {
+	for _, step := range []struct {
+		name  string
+		store cutStore
+		claim int
+	}{
+		{name: "pending not kept", store: cutStore{putAuthorization: 1}},
+		{name: "line claim", claim: 1},
+		{name: "grant kept", store: cutStore{putCall: 1}},
+		{name: "line recorded on the call", store: cutStore{putCall: 2}},
+		{name: "answer kept", store: cutStore{putAuthorization: 2}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			f, fl, now := authorizeFixture(t, 0.6, 10) // credit for one 60 s grant
+			ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+			store := step.store
+			store.CreditStore = f.credit.Store
+			f.credit.Store = &store
+			f.credit.Lines = &cutLines{fakeLines: fl, claim: step.claim}
+			if _, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60),
+				*now); !errors.Is(err, errCut) {
+				t.Fatalf("cut short: %v, want %v", err, errCut)
+			}
+			r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), now.Add(time.Second))
+			if err != nil || r.Refused != "" || r.GrantedSeconds != 60 || r.SetupUntil.IsZero() {
+				t.Fatalf("asked again %+v (%v), want authorized for 60 s", r, err)
+			}
+			again, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60),
+				now.Add(2*time.Second))
+			if err != nil || again != r {
+				t.Fatalf("asked a third time %+v (%v), want %+v", again, err, r)
+			}
+			if fl.inUse(ref, "") != 1 {
+				t.Fatalf("%d lines held, want 1", fl.inUse(ref, ""))
+			}
+			call := f.credit.accounts[ref].calls["s1"]
+			if call == nil || len(call.Grants) != 1 || len(call.Lines) != 1 {
+				t.Fatalf("call %+v, want one grant and its line", call)
+			}
+			other, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s2", 60),
+				now.Add(2*time.Second))
+			if err != nil || other.Refused != contract.RefusedInsufficientCredit {
+				t.Fatalf("another session %+v (%v): the credit was granted twice", other, err)
+			}
+		})
+	}
+}

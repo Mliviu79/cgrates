@@ -85,9 +85,33 @@ fi
 if [ -n "${AUTHORIZE:-}" ]; then # Authorize latency (needs -count-lines in HOLDER_FLAGS): one line per client count
   for w in $AUTHORIZE; do
     curl -s 127.0.0.1:36060/debug/vars > "$out/vars-before-$w.json"
+    rp=6379; [ "${HOSTNET:-0}" = 1 ] && rp=26379
+    docker exec cgrtp-redis redis-cli -p "$rp" info commandstats > "$out/redis-before-$w.txt"
+    # CPU of both processes while the clients ask (PROF_SECS, default 8: keep SAMPLES high enough to cover it)
+    (curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=${PROF_SECS:-8}" > "$out/holder-$w.cpu") &
+    (curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=${PROF_SECS:-8}" > "$out/engine-$w.cpu") &
     ./bin/load authorize -workers "$w" -samples "${SAMPLES:-2000}" -start "$w" $parentflag | tee -a "$out/authorize.txt"
+    wait
     curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$w.json"
+    docker exec cgrtp-redis redis-cli -p "$rp" info commandstats > "$out/redis-$w.txt"
     steps "$out/vars-before-$w.json" "$out/vars-$w.json" | tee -a "$out/authorize.txt"
+    python3 - "$out/redis-before-$w.txt" "$out/redis-$w.txt" "${SAMPLES:-2000}" <<'PY' | tee -a "$out/authorize.txt"
+import sys, re
+def read(f):
+    d = {}
+    for line in open(f):
+        m = re.match(r"cmdstat_(\S+):calls=(\d+),usec=(\d+)", line)
+        if m: d[m[1]] = (int(m[2]), int(m[3]))
+    return d
+b, a, n = read(sys.argv[1]), read(sys.argv[2]), int(sys.argv[3])
+tot = 0
+for k, (c, u) in sorted(a.items()):
+    c0, u0 = b.get(k, (0, 0))
+    if c - c0 > 0:
+        tot += c - c0
+        print(f"  redis server {k}: {(c - c0) / n:.2f} per authorize, {(u - u0) / max(c - c0, 1):.1f} us each in Redis")
+print(f"  redis server commands per authorize (holder + engine): {tot / n:.2f}")
+PY
   done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/authorize.txt"
   stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0

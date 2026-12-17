@@ -224,13 +224,19 @@ Each account is healthy, low or exhausted, from what it can still spend: its cre
 (rate stamped at answer times seconds, kept after the end until the call's duration line is charged, for
 `-settle-grace` at most; a final grant report ends the call; a report naming `accounts` is refused for a call of any other account) and
 the call time its grants hold, capped by what is left of its org budgets after the same calls. Low: what is left
-would not cover one more `-grant-window` for each running call and one new call, at the highest running rate (with
+would not cover one more grant window for each running call and one new call, at the highest running rate (with
 no call running, the highest rate the account has seen, else `-idle-rate`); credit expiring within one grant window
 does not count towards staying healthy; healthy again at `-recovery` times the threshold. Exhausted: nothing left, or
 the account is not active. An account spends only the credit it has; only a late line takes it below zero. A child's state is
 the worse of its own and its parent's, and a child's calls also drain its parent at the `wholesale_rate` stamped at
 admission. A call is never stopped while a grant it holds covers it, also when that grant took the
 last credit: it runs the grant out, is refused the next one, and is stopped if it still runs once the grant is over.
+
+A grant window is the account's average call length, once answered calls of it ended (kept in
+`<prefix>calltime:<tenant>:<account>`), else `-grant-window` (3 minutes). One grant covers one window at most; cut to
+it, a grant is not final and the call asks again. A grant is decided at once on the records billing has applied: usage
+still queued is never waited for. A call that was granted time holds all of it from its first grant until it is known
+answered, then what it ran and what its grants hold ahead, until its final report or end.
 
 A call belongs to the consumer's resources it names (`resources` `[{kind, id}]` on answer, grant and usage: a
 campaign, an assistant, a number; billing never knows what a kind means). Each budgeted resource has a state too: the

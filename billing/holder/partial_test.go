@@ -370,3 +370,22 @@ func TestARefusalAfterOnlyRatingIsAPlainRefusal(t *testing.T) {
 		t.Fatalf("refused %+v, charges %+v: want a plain refusal", pos.refused, h.Credit.Out.(*fakePublisher).charges)
 	}
 }
+
+// A charge partly taken before a later place was refused is applied again from its kept outcome without asking the
+// engine: the rated record of the place taken is sent again with it, so a message applied again (its first publish
+// failed, or a replay) never loses it.
+func TestAPartlyTakenChargeAppliedAgainKeepsItsRatedRecord(t *testing.T) {
+	s := tieredState(t, contract.AccumulateCycle)
+	refusing := &placeRefusingEngine{place: "3"}
+	for run := range 2 {
+		var taken []contract.Charge
+		s.Taken = &taken
+		rated := &ratedEngine{Engine: refusing}
+		if _, err := apply(t.Context(), rated, s, usageLine(t, "c1/llm/text_in/1", "1500")); !errors.Is(err, errRefused) {
+			t.Fatalf("run %d: apply = %v, want refused", run, err)
+		}
+		if got := rated.taken(); len(got) != 1 {
+			t.Fatalf("run %d: rated records %+v, want the taken place's", run, got)
+		}
+	}
+}

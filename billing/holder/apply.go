@@ -656,6 +656,9 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if earlier.done != nil && earlier.done.Refused != "" {
 		err := fmt.Errorf("%w: %s: refused before, for good: %s", errRefused, key, earlier.done.Refused)
 		if t := earlier.done.Taken; t != nil {
+			if r, ok := pr.eng.(*ratedEngine); ok {
+				r.keep(earlier.done.Rated)
+			}
 			pr.st.took(*t)
 			return *t, err
 		}
@@ -678,6 +681,10 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if err != nil {
 		return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	}
+	recorded := 0 // the rated records kept before this charge's
+	if r, ok := pr.eng.(*ratedEngine); ok {
+		recorded = len(r.taken())
+	}
 	c, err := rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill)
 	if errors.Is(err, errNoPrice) {
 		if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
@@ -698,6 +705,9 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 			refusal := Accrual{Hash: earlier.hash, Refused: err.Error()}
 			if c.Key != "" {
 				refusal.Taken = &c
+				if r, ok := pr.eng.(*ratedEngine); ok {
+					refusal.Rated = r.since(recorded)
+				}
 			}
 			if err := pr.st.Cards.RefuseCharge(ctx, key, stampKey(m), refusal); err != nil {
 				return contract.Charge{}, fmt.Errorf("keep the refusal of %s: %w", key, err)

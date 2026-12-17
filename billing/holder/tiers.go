@@ -47,6 +47,9 @@ type Accrual struct {
 	Refused string `json:"refused,omitempty"`
 	// Taken is the charge of the places taken before the refusal, if any: the same line sent again reports it again.
 	Taken *contract.Charge `json:"taken,omitempty"`
+	// Rated is the engine's rated records of the places Taken took: sent again with it, as the engine is not asked
+	// again.
+	Rated []RatedRecord `json:"rated,omitempty"`
 }
 
 // chargeHash is the SHA-256 of what a charge is of: the line as sent and the payer it is charged to.

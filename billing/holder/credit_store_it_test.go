@@ -113,7 +113,7 @@ func TestRedisAccruesAChargeOnce(t *testing.T) {
 	if err != nil || a.Count.Cmp(total.Count) != 0 || a.Amount.Cmp(total.Amount) != 0 {
 		t.Fatalf("accrued %s/%s (%v), want the first charge's", a.Count.FloatString(6), a.Amount.FloatString(9), err)
 	}
-	if got, err := cards.Accrual(ctx, "k1"); err != nil || *got != first {
+	if got, err := cards.Accrual(ctx, "k1"); err != nil || !reflect.DeepEqual(*got, first) {
 		t.Fatalf("accrual %+v (%v), want %+v", got, err, first)
 	}
 }

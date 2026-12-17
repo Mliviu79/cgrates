@@ -21,8 +21,8 @@ const (
 // RatedRecord is one rated event the engine answered a line's charging request with, as JSON: the record the engine
 // would have stored itself (store_cdrs). ID is its CGRID and run, the record's identity in the StorDB.
 type RatedRecord struct {
-	ID   string
-	Data []byte
+	ID   string `json:"id"`
+	Data []byte `json:"data"`
 }
 
 // ratedEngine passes calls to the engine and keeps the rated events its charging requests answer, for one message's
@@ -66,4 +66,18 @@ func (r *ratedEngine) taken() []RatedRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.records
+}
+
+// since is the records kept after the first n.
+func (r *ratedEngine) since(n int) []RatedRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]RatedRecord(nil), r.records[min(n, len(r.records)):]...)
+}
+
+// keep adds records answered before, for a charge applied again without asking the engine.
+func (r *ratedEngine) keep(records []RatedRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.records = append(r.records, records...)
 }

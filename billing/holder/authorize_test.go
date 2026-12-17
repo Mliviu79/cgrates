@@ -5,6 +5,8 @@ package holder
 import (
 	"context"
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -306,5 +308,55 @@ func TestAnAuthorizationCutShortAtAnyStepEndsWithOneLineAndOneGrant(t *testing.T
 				t.Fatalf("another session %+v (%v): the credit was granted twice", other, err)
 			}
 		})
+	}
+}
+
+// A grant whose write fails is not answered, and stays held: another session cannot take its credit; asked again, it
+// is stored before it is answered.
+func TestAGrantWhoseWriteFailedStaysHeldUntilStored(t *testing.T) {
+	f, _, now := authorizeFixture(t, 0.6, 10) // credit for one 60 s grant
+	store := &cutStore{CreditStore: f.credit.Store, putCall: 1}
+	f.credit.Store = store
+	f.credit.writer = nil
+	if _, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now); !errors.Is(err, errCut) {
+		t.Fatalf("write cut: %v, want %v", err, errCut)
+	}
+	other, err := f.credit.Grant(t.Context(), authorizeRequest("s2", 60), *now)
+	if err != nil || other.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("another call while the first's write failed %+v (%v): its credit counted free", other, err)
+	}
+	r, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now)
+	if err != nil || r.GrantedSeconds != 60 {
+		t.Fatalf("asked again %+v (%v), want its 60 s", r, err)
+	}
+	if _, ok := store.CreditStore.(*fakeCreditStore).calls["s1"]; !ok || f.credit.writes().unstored("s1") {
+		t.Fatal("answered again without being stored")
+	}
+}
+
+// Grants asked side by side, their writes grouped, take the credit once: credit for five 60 s grants among fifty
+// calls gives five, each stored before it is answered.
+func TestGroupedGrantsTakeTheCreditOnce(t *testing.T) {
+	f, _, now := authorizeFixture(t, 3, 100)
+	var mu sync.Mutex
+	granted := 0
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Go(func() {
+			r, err := f.credit.Grant(t.Context(), authorizeRequest("s"+strconv.Itoa(i), 60), *now)
+			if err != nil {
+				t.Errorf("grant %d: %v", i, err)
+				return
+			}
+			if r.Refused == "" {
+				mu.Lock()
+				granted += r.GrantedSeconds
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if granted != 300 {
+		t.Fatalf("%d s granted, want 300", granted)
 	}
 }

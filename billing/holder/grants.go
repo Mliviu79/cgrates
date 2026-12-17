@@ -41,26 +41,58 @@ type grantOpts struct {
 
 func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time.Time, o grantOpts,
 ) (contract.GrantReply, error) {
-	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	d, err := c.decideGrant(ctx, req, now, o)
+	var stored <-chan error
+	if err == nil && d.write != nil {
+		stored = c.writes().enqueue(callWrite{call: *d.write})
+	}
+	c.mu.Unlock()
+	if stored == nil {
+		return d.reply, err
+	}
+	// the credit lock is not held while the call is stored: grants of other calls are decided meanwhile, and
+	// their writes go together with this one
+	if err := wait(ctx, stored); err != nil {
+		return contract.GrantReply{}, err
+	}
+	return d.reply, d.refreshed // the grant stands when the state was not pushed; it is pushed again on the next tick
+}
+
+// grantDecision is Grant's decision: the reply, the call to store before it is answered (nil when nothing changed
+// and the call is stored), and the error of pushing the account's state, if it could not be.
+type grantDecision struct {
+	reply     contract.GrantReply
+	write     *Call
+	refreshed error
+}
+
+// decideGrant is Grant's decision, under c.mu.
+func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, now time.Time, o grantOpts,
+) (grantDecision, error) {
+	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	a, err := c.account(ctx, ref)
 	if err != nil {
-		return contract.GrantReply{}, err
+		return grantDecision{}, err
 	}
 	var rate float64
 	hash, err := grantHash(req)
 	if err != nil {
-		return contract.GrantReply{}, err
+		return grantDecision{}, err
 	}
 	call, known := a.calls[req.CallID]
 	if known {
 		if reply, ok := call.Grants[req.Seq]; ok {
 			if was, ok := call.GrantHashes[req.Seq]; ok && was != hash {
-				return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid},
+				return grantDecision{reply: contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}},
 					fmt.Errorf("%w: grant %s/%d", ErrGrantReused, req.CallID, req.Seq)
 			}
-			return reply, nil
+			d := grantDecision{reply: reply}
+			if c.writes().unstored(req.CallID) { // its write failed: stored before it is answered again
+				stored := *call
+				d.write = &stored
+			}
+			return d, nil
 		}
 		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
@@ -68,32 +100,32 @@ func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time
 		var kept *Decision
 		if !o.unheld {
 			if kept, err = c.Store.Decided(ctx, ref, req.CallID, req.Seq); err != nil {
-				return contract.GrantReply{}, err
+				return grantDecision{}, err
 			}
 		}
 		if kept != nil {
 			if kept.Hash != hash {
-				return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid},
+				return grantDecision{reply: contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}},
 					fmt.Errorf("%w: grant %s/%d", ErrGrantReused, req.CallID, req.Seq)
 			}
-			return kept.Reply, nil
+			return grantDecision{reply: kept.Reply}, nil
 		}
 		if req.Rate == "" {
-			return contract.GrantReply{}, errNotHeld
+			return grantDecision{}, errNotHeld
 		}
 		if rate, err = strconv.ParseFloat(string(req.Rate), 64); err != nil {
-			return contract.GrantReply{}, fmt.Errorf("rate: %w", err)
+			return grantDecision{reply: contract.GrantReply{}}, fmt.Errorf("rate: %w", err)
 		}
 		call = &Call{CallID: req.CallID, Account: ref, Resources: req.Resources, Rate: rate}
 		if req.WholesaleRate != "" {
 			if call.WholesaleRate, err = strconv.ParseFloat(string(req.WholesaleRate), 64); err != nil {
-				return contract.GrantReply{}, fmt.Errorf("wholesale_rate: %w", err)
+				return grantDecision{reply: contract.GrantReply{}}, fmt.Errorf("wholesale_rate: %w", err)
 			}
 		}
 		if o.stamp != nil {
 			call.Parent = o.stamp.Parent
 		} else if call.Parent, err = c.stampedParent(ctx, a, req.CallID); err != nil {
-			return contract.GrantReply{}, err
+			return grantDecision{}, err
 		}
 	}
 	a.lastRate = max(a.lastRate, rate)
@@ -104,12 +136,12 @@ func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time
 	parentOwn := StateHealthy
 	if parent != nil {
 		if parentOwn, err = c.ownOf(ctx, *parent, now); err != nil {
-			return contract.GrantReply{}, err
+			return grantDecision{}, err
 		}
 	}
 	org, camps, credit, err := c.evaluate(ctx, ref, a, now)
 	if err != nil {
-		return contract.GrantReply{}, err
+		return grantDecision{}, err
 	}
 	avail := org.avail
 	for _, id := range keysOf(call.Resources) {
@@ -124,18 +156,18 @@ func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time
 	if parent != nil && call.WholesaleRate > 0 {
 		pa, err := c.account(ctx, *parent)
 		if err != nil {
-			return contract.GrantReply{}, err
+			return grantDecision{}, err
 		}
 		parentOrg, _, parentCredit, err := c.evaluate(ctx, *parent, pa, now)
 		if err != nil {
-			return contract.GrantReply{}, err
+			return grantDecision{}, err
 		}
 		seconds = min(seconds, int(math.Floor(parentOrg.avail/call.WholesaleRate)))
 		creditSeconds = min(creditSeconds, int(math.Floor(parentCredit/call.WholesaleRate)))
 	}
 	limitSeconds, err := c.limitSeconds(ctx, ref, a, call, now)
 	if err != nil {
-		return contract.GrantReply{}, err
+		return grantDecision{}, err
 	}
 	next := *call
 	switch {
@@ -180,16 +212,12 @@ func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time
 	if reply.Refused == "" && len(o.lines) != 0 {
 		next.Lines, next.LeaseUntil = o.lines, o.linesUntil
 	}
-	if err := c.Store.PutCall(ctx, next); err != nil {
-		return contract.GrantReply{}, err
-	}
+	// held now, stored before it is answered: a decision made meanwhile counts it held, and one whose write fails
+	// stays held (unstored) until a write of the call stores it, so no credit counts free that was granted
 	*call = next
 	a.calls[req.CallID] = call
 	c.calls.put(ref, call)
-	if err := c.refresh(ctx, ref, now); err != nil {
-		return reply, err // the grant stands; the state is pushed again on the next tick
-	}
-	return reply, nil
+	return grantDecision{reply: reply, write: &next, refreshed: c.refresh(ctx, ref, now)}, nil
 }
 
 // Report releases what is left of a call's grants when the call says it is done with them.
@@ -219,7 +247,7 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	if next.EndedAt.IsZero() { // the call's last report: it ended
 		next.EndedAt = now
 	}
-	if err := c.Store.PutCall(ctx, next); err != nil {
+	if err := c.writes().put(ctx, next); err != nil {
 		return err
 	}
 	*call = next

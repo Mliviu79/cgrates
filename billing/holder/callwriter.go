@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// maxCallWrites bounds the calls one write takes; the rest go in the next.
+const maxCallWrites = 256
+
+// callWriteTimeout bounds one write of the calls.
+const callWriteTimeout = 10 * time.Second
+
+// callWriter writes the credit's calls (CreditStore.PutCall, DeleteCall) as a group commit: a write waits until one
+// holding it is stored, and the writes asked while one is under way go together in the next, with no timer. A call
+// written again before its write went keeps only its last state, so the calls are stored in the order they changed.
+type callWriter struct {
+	store CreditStore
+
+	mu      sync.Mutex
+	pending map[string]callWrite // by call id
+	order   []string             // pending call ids, in the order first asked
+	busy    bool
+	// failed are the calls whose last write failed: their state in the credit may be ahead of what is stored
+	failed map[string]bool
+}
+
+type callWrite struct {
+	call   Call
+	delete bool
+	keep   time.Duration
+	done   []chan error // the writes this one stores: a call's later state holds its earlier one
+}
+
+// callPutter is a CreditStore that writes many calls in one round trip.
+type callPutter interface {
+	PutCalls(ctx context.Context, calls []Call) error
+}
+
+func newCallWriter(store CreditStore) *callWriter {
+	return &callWriter{store: store, pending: map[string]callWrite{}, failed: map[string]bool{}}
+}
+
+func (w *callWriter) put(ctx context.Context, c Call) error { return w.write(ctx, callWrite{call: c}) }
+
+func (w *callWriter) delete(ctx context.Context, c Call, keep time.Duration) error {
+	return w.write(ctx, callWrite{call: c, delete: true, keep: keep})
+}
+
+// unstored tells whether a call's last write failed: what the credit holds of it may not be stored.
+func (w *callWriter) unstored(callID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed[callID]
+}
+
+func (w *callWriter) write(ctx context.Context, cw callWrite) error {
+	return wait(ctx, w.enqueue(cw))
+}
+
+// wait waits for a write enqueued.
+func wait(ctx context.Context, done <-chan error) error {
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// enqueue asks for a write without waiting for it: the order calls are enqueued in is the order of their states,
+// so one enqueues under the lock its state was changed under, and waits after letting it go.
+func (w *callWriter) enqueue(cw callWrite) <-chan error {
+	done := make(chan error, 1)
+	w.mu.Lock()
+	if was, ok := w.pending[cw.call.CallID]; ok {
+		cw.done = was.done
+	} else {
+		w.order = append(w.order, cw.call.CallID)
+	}
+	cw.done = append(cw.done, done)
+	w.pending[cw.call.CallID] = cw
+	if !w.busy {
+		w.busy = true
+		go w.run()
+	}
+	w.mu.Unlock()
+	return done
+}
+
+// run writes what is pending until nothing is.
+func (w *callWriter) run() {
+	for {
+		w.mu.Lock()
+		if len(w.order) == 0 {
+			w.busy = false
+			w.mu.Unlock()
+			return
+		}
+		n := min(len(w.order), maxCallWrites)
+		ids := w.order[:n:n]
+		w.order = w.order[n:]
+		batch := make([]callWrite, len(ids))
+		for i, id := range ids {
+			batch[i] = w.pending[id]
+			delete(w.pending, id)
+		}
+		w.mu.Unlock()
+		err := w.store1(batch)
+		w.mu.Lock()
+		for _, cw := range batch {
+			if err != nil {
+				w.failed[cw.call.CallID] = true
+			} else {
+				delete(w.failed, cw.call.CallID)
+			}
+		}
+		w.mu.Unlock()
+		for _, cw := range batch {
+			for _, done := range cw.done {
+				done <- err
+			}
+		}
+	}
+}
+
+// store1 stores one batch: the puts in one round trip when the store can, then the deletes.
+func (w *callWriter) store1(batch []callWrite) error {
+	ctx, cancel := context.WithTimeout(context.Background(), callWriteTimeout)
+	defer cancel()
+	var puts []Call
+	for _, cw := range batch {
+		if !cw.delete {
+			puts = append(puts, cw.call)
+		}
+	}
+	if p, ok := w.store.(callPutter); ok && len(puts) > 1 {
+		if err := p.PutCalls(ctx, puts); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range puts {
+			if err := w.store.PutCall(ctx, c); err != nil {
+				return err
+			}
+		}
+	}
+	for _, cw := range batch {
+		if cw.delete {
+			if err := w.store.DeleteCall(ctx, cw.call, cw.keep); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

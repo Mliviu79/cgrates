@@ -145,7 +145,7 @@ func (c *Credit) holdLines(ctx context.Context, ref contract.AccountRef, callID 
 	}
 	next := *call
 	next.Lines, next.LeaseUntil = chain, until
-	if err := c.Store.PutCall(ctx, next); err != nil {
+	if err := c.writes().put(ctx, next); err != nil {
 		return err
 	}
 	*call = next

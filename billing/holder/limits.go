@@ -76,7 +76,7 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	if call, ok := a.calls[u.CallID]; ok && u.Dimension == contract.DimensionCallSeconds && !call.Counted {
 		counted := *call
 		counted.Counted = true
-		if err := c.Store.PutCall(ctx, counted); err != nil {
+		if err := c.writes().put(ctx, counted); err != nil {
 			return 0, err
 		}
 		*call = counted

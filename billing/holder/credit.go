@@ -253,6 +253,16 @@ type Credit struct {
 	// kept is what each running call's holds have left, by call, payer and category: credits its payer's balance
 	// gave up already that no line spent yet, so still the payer's to judge it by.
 	kept map[string]map[contract.AccountRef]map[string]float64
+	// writer writes the calls, grouped (callWriter)
+	writer *callWriter
+}
+
+// writes is the credit's call writer. Under c.mu.
+func (c *Credit) writes() *callWriter {
+	if c.writer == nil {
+		c.writer = newCallWriter(c.Store)
+	}
+	return c.writer
 }
 
 // Load reads the running calls back after a start.
@@ -498,7 +508,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 			call.GrantedUntil = m.AnsweredAt.Add(span)
 		}
 	}
-	if err := c.Store.PutCall(ctx, call); err != nil {
+	if err := c.writes().put(ctx, call); err != nil {
 		return err
 	}
 	a.calls[call.CallID] = &call
@@ -517,7 +527,7 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	}
 	ended := *call
 	ended.EndedAt = m.EndedAt
-	if err := c.Store.PutCall(ctx, ended); err != nil {
+	if err := c.writes().put(ctx, ended); err != nil {
 		return err
 	}
 	*call = ended
@@ -544,7 +554,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 	if !ok {
 		return nil
 	}
-	if err := c.Store.DeleteCall(ctx, *a.calls[callID], c.Remember); err != nil {
+	if err := c.writes().delete(ctx, *a.calls[callID], c.Remember); err != nil {
 		return err
 	}
 	if err := c.countCall(ctx, ref, a, a.calls[callID]); err != nil {
@@ -658,7 +668,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 			// an answer that comes after all starts it again
 			if call.AnsweredAt.IsZero() && call.EndedAt.IsZero() && !call.SetupUntil.IsZero() &&
 				!now.Before(call.SetupUntil) {
-				if err := c.Store.DeleteCall(ctx, *call, c.Remember); err != nil {
+				if err := c.writes().delete(ctx, *call, c.Remember); err != nil {
 					errs = append(errs, err)
 					continue
 				}
@@ -677,7 +687,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					errs = append(errs, err)
 					continue
 				}
-				if err := c.Store.DeleteCall(ctx, *call, c.Remember); err != nil {
+				if err := c.writes().delete(ctx, *call, c.Remember); err != nil {
 					errs = append(errs, err)
 					continue
 				}

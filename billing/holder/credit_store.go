@@ -54,6 +54,19 @@ func (r *RedisCredit) PutCall(ctx context.Context, c Call) error {
 		Build()).Error()
 }
 
+// PutCalls writes many calls in one round trip.
+func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call) error {
+	hset := r.Client.B().Hset().Key(r.Prefix + "calls").FieldValue()
+	for _, c := range calls {
+		s, err := marshalCall(c)
+		if err != nil {
+			return err
+		}
+		hset = hset.FieldValue(c.CallID, s)
+	}
+	return r.Client.Do(ctx, hset.Build()).Error()
+}
+
 func (r *RedisCredit) decidedKey(a contract.AccountRef, callID string) string {
 	return r.Prefix + "decided:" + a.Tenant + ":" + a.Account + ":" + callID
 }

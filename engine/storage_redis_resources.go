@@ -60,37 +60,43 @@ func (rs *RedisStorage) GetResourceDrv(tenant, id string) (*Resource, error) {
 
 // SetResourceDrv writes the usages that changed since the resource was loaded or stored, or the whole resource when
 // that is not known; in one transaction either way.
-func (rs *RedisStorage) SetResourceDrv(r *Resource) error {
-	key := utils.ResourcesPrefix + r.TenantID()
-	head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID})
-	if err != nil {
-		return err
-	}
-	ids, known := r.Changed()
-	if !known {
-		ids = slices.Collect(maps.Keys(r.Usages))
-	}
-	set := rs.client.B().Hset().Key(key).FieldValue().FieldValue(redisResourceField, string(head))
-	var gone []string
-	for _, id := range ids {
-		ru, has := r.Usages[id]
-		if !has {
-			gone = append(gone, redisUsageField+id)
-			continue
-		}
-		value, err := rs.ms.Marshal(ru)
+func (rs *RedisStorage) SetResourceDrv(r *Resource) error { return rs.SetResourcesDrv([]*Resource{r}) }
+
+// SetResourcesDrv writes resources as SetResourceDrv does, all in one MULTI: the resources one allocation matched
+// are stored together, in one round trip.
+func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
+	cmds := rueidis.Commands{rs.client.B().Multi().Build()}
+	for _, r := range resources {
+		key := utils.ResourcesPrefix + r.TenantID()
+		head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID})
 		if err != nil {
 			return err
 		}
-		set = set.FieldValue(redisUsageField+id, string(value))
-	}
-	cmds := rueidis.Commands{rs.client.B().Multi().Build()}
-	if !known {
-		cmds = append(cmds, rs.client.B().Del().Key(key).Build())
-	}
-	cmds = append(cmds, set.Build())
-	if len(gone) != 0 {
-		cmds = append(cmds, rs.client.B().Hdel().Key(key).Field(gone...).Build())
+		ids, known := r.Changed()
+		if !known {
+			ids = slices.Collect(maps.Keys(r.Usages))
+		}
+		set := rs.client.B().Hset().Key(key).FieldValue().FieldValue(redisResourceField, string(head))
+		var gone []string
+		for _, id := range ids {
+			ru, has := r.Usages[id]
+			if !has {
+				gone = append(gone, redisUsageField+id)
+				continue
+			}
+			value, err := rs.ms.Marshal(ru)
+			if err != nil {
+				return err
+			}
+			set = set.FieldValue(redisUsageField+id, string(value))
+		}
+		if !known {
+			cmds = append(cmds, rs.client.B().Del().Key(key).Build())
+		}
+		cmds = append(cmds, set.Build())
+		if len(gone) != 0 {
+			cmds = append(cmds, rs.client.B().Hdel().Key(key).Field(gone...).Build())
+		}
 	}
 	cmds = append(cmds, rs.client.B().Exec().Build())
 	resps := rs.client.DoMulti(context.Background(), cmds...)

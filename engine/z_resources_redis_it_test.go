@@ -84,6 +84,46 @@ func TestRedisKeepsEachUsageOnItsOwn(t *testing.T) {
 	}
 }
 
+// TestRedisStoresTheResourcesOfAnAllocationTogether: the resources one allocation matched (an account's and its
+// plan's, a parent's) are stored in one write, each with its own changes.
+func TestRedisStoresTheResourcesOfAnAllocationTogether(t *testing.T) {
+	rs := newResourcesRedis(t)
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 36)
+	ttl := time.Hour
+	var all []*Resource
+	for _, id := range []string{"acc-" + stamp, "acc-" + stamp + "/plan", "parent-" + stamp} {
+		r := &Resource{Tenant: "t", ID: id, Usages: map[string]*ResourceUsage{}, ttl: &ttl}
+		if err := r.recordUsage(&ResourceUsage{Tenant: "t", ID: "old", Units: 1}); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, r)
+	}
+	if err := rs.SetResourcesDrv(all); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range all {
+		r.Stored()
+		if err := r.recordUsage(&ResourceUsage{Tenant: "t", ID: "s1", Units: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.clearUsage("old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rs.SetResourcesDrv(all); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range all {
+		got, err := rs.GetResourceDrv("t", r.ID)
+		if err != nil || len(got.Usages) != 1 || got.Usages["s1"] == nil {
+			t.Fatalf("%s read back %v (%v), want s1 only", r.ID, got, err)
+		}
+		if err := rs.RemoveResourceDrv("t", r.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // BenchmarkRedisStoresOneUsage is one usage recorded and stored in a resource holding 5,000.
 func BenchmarkRedisStoresOneUsage(b *testing.B) {
 	rs := newResourcesRedis(b)

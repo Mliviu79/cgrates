@@ -1932,6 +1932,40 @@ func (dm *DataManager) SetResource(rs *Resource) (err error) {
 	return nil
 }
 
+// SetResources stores resources: in one write when the data DB can (SetResourcesDrv), else one by one.
+func (dm *DataManager) SetResources(rs []*Resource) (err error) {
+	if dm == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	if len(rs) == 1 {
+		return dm.SetResource(rs[0])
+	}
+	many, ok := dm.DataDB().(interface{ SetResourcesDrv([]*Resource) error })
+	if !ok {
+		for _, r := range rs {
+			if err = dm.SetResource(r); err != nil {
+				return
+			}
+		}
+		return
+	}
+	if err = many.SetResourcesDrv(rs); err != nil {
+		return
+	}
+	itm := config.CgrConfig().DataDbCfg().Items[utils.MetaResources]
+	for _, r := range rs {
+		dm.replicator.replicate(
+			utils.ResourcesPrefix, r.TenantID(), // these are used to get the host IDs from cache
+			utils.ReplicatorSv1SetResource,
+			&ResourceWithAPIOpts{
+				Resource: r,
+				APIOpts: utils.GenerateDBItemOpts(itm.APIKey, itm.RouteID,
+					config.CgrConfig().DataDbCfg().RplCache, utils.EmptyString),
+			}, itm)
+	}
+	return
+}
+
 func (dm *DataManager) RemoveResource(tenant, id string) (err error) {
 	if dm == nil {
 		return utils.ErrNoDatabaseConn

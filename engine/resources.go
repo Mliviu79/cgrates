@@ -665,6 +665,7 @@ func (rS *ResourceService) storeMatchedResources(mtcRLs Resources) (err error) {
 		rS.storedMu.Lock()
 		defer rS.storedMu.Unlock()
 	}
+	var now []*Resource
 	for _, r := range mtcRLs {
 		if r.dirty != nil {
 			*r.dirty = true // mark it to be saved
@@ -672,11 +673,35 @@ func (rS *ResourceService) storeMatchedResources(mtcRLs Resources) (err error) {
 				rS.storedResources.Add(r.TenantID())
 				continue
 			}
-			if err = rS.storeResource(r); err != nil {
+			now = append(now, r)
+		}
+	}
+	return rS.storeResourcesNow(now)
+}
+
+// storeResourcesNow stores the dirty resources of one allocation in one write, as storeResource stores one.
+func (rS *ResourceService) storeResourcesNow(rs []*Resource) (err error) {
+	rs = slices.DeleteFunc(rs, func(r *Resource) bool { return r.dirty == nil || !*r.dirty })
+	if len(rs) == 0 {
+		return
+	}
+	if err = rS.dm.SetResources(rs); err != nil {
+		utils.Logger.Warning(
+			fmt.Sprintf("<ResourceS> failed saving %d resources, error: %s", len(rs), err.Error()))
+		return
+	}
+	for _, r := range rs {
+		r.Stored()
+		if tntID := r.TenantID(); Cache.HasItem(utils.CacheResources, tntID) { // only cache if previously there
+			if err = Cache.Set(utils.CacheResources, tntID, r, nil,
+				true, utils.NonTransactional); err != nil {
+				utils.Logger.Warning(
+					fmt.Sprintf("<ResourceS> failed caching Resource with ID: %s, error: %s",
+						tntID, err.Error()))
 				return
 			}
 		}
-
+		*r.dirty = false
 	}
 	return
 }

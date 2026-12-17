@@ -686,7 +686,7 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		camp[id] = &scope{}
 	}
 	for _, call := range a.calls {
-		h := call.Rate * call.heldSeconds(now)
+		h := c.estimate(a, call, now)
 		held += h
 		kept += c.keptFor(call.CallID, ref)
 		running := 0.0
@@ -694,11 +694,11 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 			running = 1
 		}
 		acct.running += running
-		acct.maxRate = max(acct.maxRate, call.Rate)
+		acct.maxRate = max(acct.maxRate, callRate(a, call))
 		for _, id := range keysOf(call.Resources) {
 			if s, ok := camp[id]; ok {
 				s.running += running
-				s.maxRate = max(s.maxRate, call.Rate)
+				s.maxRate = max(s.maxRate, callRate(a, call))
 				campHeld[id] += h
 			}
 		}
@@ -862,13 +862,32 @@ func (call *Call) aheadSeconds(from, now time.Time) float64 {
 	return max(call.GrantedUntil.Sub(start).Seconds(), 0)
 }
 
-// seenRate is the rate an account's next call is assumed to run at while none runs: the highest this process saw,
-// else what its ended calls took per second (kept in the store, so a restart keeps it).
+// seenRate is the rate an account's next call is assumed to run at while none runs: the highest call time rate this
+// process saw, or what its ended calls took per second (kept in the store, so a restart keeps it) when more.
 func seenRate(a *account) float64 {
-	if a.lastRate == 0 && a.done.Seconds > 0 {
-		return a.done.Credits / a.done.Seconds
+	return max(a.lastRate, tookRate(a))
+}
+
+// tookRate is what the account's ended calls took per second, all their charges included: models, recording,
+// transfers and burst as well as call time. 0 before any of them ended.
+func tookRate(a *account) float64 {
+	if a.done.Seconds <= 0 {
+		return 0
 	}
-	return a.lastRate
+	return a.done.Credits / a.done.Seconds
+}
+
+// callRate is the rate a call is held at: its call time rate, or what the account's calls took per second when more.
+// A call's call time rate prices only its duration line; the rest of what it costs comes as other lines.
+func callRate(a *account, call *Call) float64 {
+	return max(call.Rate, tookRate(a))
+}
+
+// estimate is what a call is held for: the time it holds (heldSeconds) at its call rate (callRate), less what its
+// charges took already, and never less than its duration line will cost, which is charged only once it ends.
+func (c *Credit) estimate(a *account, call *Call, now time.Time) float64 {
+	held := call.heldSeconds(now)
+	return max(call.Rate*held, callRate(a, call)*held-c.took[call.CallID])
 }
 
 // judge derives a scope's state from what it has left. It is exhausted at 0. The low threshold covers one more grant

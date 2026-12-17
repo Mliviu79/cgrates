@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"maps"
 	"slices"
 	"strconv"
@@ -986,5 +987,41 @@ func TestAnEndedCallsEstimateCountsUntilItsDurationLineComes(t *testing.T) {
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
 	if _, ok := f.credit.accounts[ref].calls["g1"]; ok {
 		t.Fatal("a call that ended unanswered is still kept")
+	}
+}
+
+// A call is held at what its account's calls take per second, models, recording, transfers and burst included, not
+// at its call time rate alone, less what its charges took already: its grants are cut to that rate as well.
+func TestACallIsHeldAtWhatItsAccountsCallsTake(t *testing.T) {
+	f := newCreditFixture(t)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	// ended calls took 0.02 a second, twice the call time rate
+	if err := f.credit.Store.AddCallTime(t.Context(), ref, 600, 12); err != nil {
+		t.Fatal(err)
+	}
+	f.account("platform", "a", 10, nil)
+	f.credit.Config.GrantWindow = 10 * time.Minute
+	r, err := f.credit.Grant(t.Context(), grantRequest(0, 1000), f.start)
+	if err != nil || r.GrantedSeconds != 500 {
+		t.Fatalf("grant %+v (%v), want the 500 s 10 credits cover at 0.02/s", r, err)
+	}
+	f.answer("g1", "platform", "a", "0.01")
+	// 100 s in, its model lines took 1.20 (debited), so 8.80 left; the call holds 0.02 x 500 - 1.20 = 8.80
+	f.eng.balances["platform/a"] = 8.8
+	if err := f.credit.OnCharge(t.Context(), contract.Charge{CallID: "g1", Tenant: "platform", Account: "a",
+		Cost: "1.2", Billed: true, AppliedAt: f.start.Add(100 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnMoney(t.Context(), ref, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.credit.accounts[ref].credit; math.Abs(got) > 1e-9 {
+		t.Fatalf("credit left %v, want 0: the charge taken counts once, in the balance", got)
+	}
+	other := grantRequest(0, 100)
+	other.CallID = "g2"
+	if r, err := f.credit.Grant(t.Context(), other, f.start.Add(100*time.Second)); err != nil ||
+		r.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("second call's grant %+v (%v), want refused: the first call holds what is left", r, err)
 	}
 }

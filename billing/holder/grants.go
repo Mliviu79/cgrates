@@ -84,6 +84,8 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 			avail = min(avail, s.avail)
 		}
 	}
+	// what the call takes per second is its call time rate, or what the account's calls took per second when more
+	rate = callRate(a, &Call{Rate: rate})
 	seconds := int(math.Floor(avail / rate))
 	creditSeconds := int(math.Floor(credit / rate))
 	if parent != nil && call.WholesaleRate > 0 {

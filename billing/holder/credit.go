@@ -362,6 +362,14 @@ func (c *Credit) OnSettled(ctx context.Context, callID string) error {
 	return c.refresh(ctx, ref, time.Now())
 }
 
+// AccountOf is the account of a running call the credit holds.
+func (c *Credit) AccountOf(callID string) (contract.AccountRef, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	in, ok := c.calls.owner[callID]
+	return in.account, ok
+}
+
 // callOf finds a running call and its account.
 func (c *Credit) callOf(callID string) (contract.AccountRef, *account, *Call, bool) {
 	in, ok := c.calls.owner[callID]

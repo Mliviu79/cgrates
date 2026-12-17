@@ -7,6 +7,7 @@
 # rated record writer (cgr-billing -write-rated) keeps them in the StorDB. HOLDER_FLAGS adds holder flags, e.g. "-workers 8".
 # PROF_AT and PROF_SECS: the profiles start PROF_AT seconds into the run (default 0) and last PROF_SECS (default 15); a
 # goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
+# GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
 set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
 out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
 CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
@@ -38,6 +39,14 @@ cp engine.json run/conf/cgrates.json
   -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
 [ "$rated" = 1 ] && (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
 ./bin/load accounts -accounts 1000; sleep 10
+if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead of the profile: one line per backlog
+  for b in $GRANTS; do for same in false true; do
+    ./bin/load grants -accounts 1000 -backlog "$b" -same=$same -samples "${SAMPLES:-10}" -start $((b * 100 + ${#same} * 7)) \
+      | tee -a "$out/grants.txt"
+  done; done
+  echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/grants.txt"
+  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
+fi
 vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }
 before=$(vars)
 ./bin/load calls -accounts 1000 -calls $calls >/dev/null

@@ -18,7 +18,9 @@ import (
 )
 
 // DefaultWindow is how many messages the holder reads ahead of its position: the messages in flight.
-const DefaultWindow = 1024
+// Messages are read this far ahead of the position so that a credit decision for one tree waits only for that tree's
+// messages, not for the window to move past other trees' backlog (doc 36 § 8.3 R1).
+const DefaultWindow = 16384
 
 // The stream is applied by payer tree (doc 36 § 7, § 8). A tree is a root account and its children; a message's
 // trees are its account's (through the account's parent) and, for a call's message, the tree of the parent stamped
@@ -37,6 +39,7 @@ type job struct {
 	subject string
 	data    []byte
 	headers nats.Header
+	trees   []string // its payer trees, none when not known
 }
 
 // dispatch hands one stream reading's messages to the workers and keeps the position.
@@ -97,6 +100,7 @@ func (d *dispatch) submit(j job) error {
 	}); err != nil {
 		return err
 	}
+	j.trees = trees
 	worker, barrier := d.workerOf(trees)
 	d.mu.Lock()
 	for len(d.pending) >= d.window {
@@ -105,6 +109,7 @@ func (d *dispatch) submit(j job) error {
 		}
 	}
 	d.pending = append(d.pending, j.seq)
+	d.h.progress.readOne(j.seq, trees)
 	if !barrier {
 		d.mu.Unlock()
 		d.queues[worker] <- j // never blocks: a queue holds the window
@@ -195,6 +200,7 @@ func (d *dispatch) run(j job) error {
 	if err != nil {
 		return err
 	}
+	d.h.progress.applyOne(j.seq, j.trees)
 	d.complete(j.seq)
 	return nil
 }
@@ -356,7 +362,7 @@ func (h *Holder) consume(ctx context.Context) error {
 		<-d.ctx.Done()
 		msgs.Stop()
 	}()
-	h.progress.set(applied)
+	h.progress.start(applied)
 	h.Log.Info("applying stream", "from", applied+1, "workers", len(d.queues))
 	for {
 		msg, err := msgs.Next()

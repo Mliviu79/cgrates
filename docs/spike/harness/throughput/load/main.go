@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"time"
 
@@ -43,6 +44,9 @@ func main() {
 	tenantFlag := fs.String("tenant", "t-bench", "")
 	accBase := fs.Int("accbase", 0, "first account number")
 	prefix := fs.String("prefix", "billing_holder:", "holder Redis key prefix")
+	backlog := fs.Int("backlog", 0, "grants: messages queued before each grant")
+	same := fs.Bool("same", false, "grants: the backlog is on the grant's account")
+	samples := fs.Int("samples", 10, "grants: grants asked")
 	fs.Parse(os.Args[2:])
 	tenant := *tenantFlag
 	nc, err := nats.Connect(*url)
@@ -92,47 +96,72 @@ func main() {
 		}
 		wait(js)
 	case "calls":
-		// per call: answered, 22 usage lines, ended. Calls interleaved like concurrent calls.
-		t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-		type call struct{ id, acc string }
 		var cs []call
 		for n := *start; n < *start+*calls; n++ {
 			cs = append(cs, call{fmt.Sprintf("call-%07d", n), fmt.Sprintf("acc-%05d", *accBase+n%*accounts)})
 		}
-		msgs := 0
-		for _, c := range cs {
-			send(js, "billing.in.call.answered", map[string]any{"v": 1, "call_id": c.id, "tenant": tenant, "account": c.acc,
-				"card_version": card, "rate": "0.0015", "models": []string{"platform", "gpt-4o-mini", "nova-3", "eleven_flash_v2_5"},
-				"answered_at": t0})
-			msgs++
-		}
-		line := func(c call, id, role, prov, model, dim, count string) {
-			send(js, "billing.in.usage", map[string]any{"v": 1, "line_id": c.id + "/" + id, "call_id": c.id, "tenant": tenant,
-				"account": c.acc, "occurred_at": t0.Add(30 * time.Second), "role": role, "provider": prov, "model": model,
-				"dimension": dim, "count": count, "key_owner": "seller"})
-			msgs++
-		}
-		for t := range *turns {
-			for _, c := range cs {
-				ts := strconv.Itoa(t)
-				line(c, "llm/text_in/"+ts, "llm", "openai", "gpt-4o-mini", "text_in", "1250")
-				line(c, "llm/text_out/"+ts, "llm", "openai", "gpt-4o-mini", "text_out", "180")
-				line(c, "tts/characters/"+ts, "tts", "elevenlabs", "eleven_flash_v2_5", "characters", "312")
-			}
-		}
-		for _, c := range cs {
-			line(c, "stt/seconds", "stt", "deepgram", "nova-3", "seconds", "67.4")
-			line(c, "telephony/seconds", "base", "sip", "outbound", "seconds", "67.4")
-			line(c, "call_seconds", "base", "platform", "platform", "call_seconds", "67.42")
-			line(c, "recording_seconds", "base", "platform", "platform", "recording_seconds", "67.42")
-			send(js, "billing.in.call.ended", map[string]any{"v": 1, "call_id": c.id, "ended_at": t0.Add(70 * time.Second),
-				"answered": true, "tenant": tenant, "account": c.acc})
-			msgs++
-		}
-		wait(js)
+		msgs := publishCalls(js, tenant, cs, *turns)
 		s, _ := js.Stream(ctx, "BILLING")
 		info, _ := s.Info(ctx)
 		fmt.Printf("published %d msgs (%d calls), last seq %d\n", msgs, len(cs), info.State.LastSeq)
+	case "grants":
+		// grant latency with a backlog (doc 36 B1): each sample publishes -backlog messages (whole calls of 24) on
+		// the grant's account (-same) or spread over the other accounts, then asks for one grant on acc-00000 and
+		// waits for the backlog to apply before the next sample
+		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
+		var lat []time.Duration
+		var queued []int // messages not applied yet when each grant was asked
+		answers := map[string]int{}
+		n := *start
+		for sample := range *samples {
+			var cs []call
+			for range *backlog / 24 {
+				acc := fmt.Sprintf("acc-%05d", 1+n%(*accounts-1))
+				if *same {
+					acc = "acc-00000"
+				}
+				cs = append(cs, call{fmt.Sprintf("call-%07d", n), acc})
+				n++
+			}
+			publishCalls(js, tenant, cs, *turns)
+			s, _ := js.Stream(ctx, "BILLING")
+			info, _ := s.Info(ctx)
+			req, _ := json.Marshal(map[string]any{"v": 1, "call_id": fmt.Sprintf("grant-%07d-%d", *start, sample),
+				"seq": 0, "tenant": tenant, "account": "acc-00000", "card_version": card, "rate": "0.0015",
+				"want_seconds": 60})
+			applied, _ := rdb.Get(ctx, *prefix+"position").Uint64()
+			queued = append(queued, int(info.State.LastSeq-min(applied, info.State.LastSeq)))
+			t := time.Now()
+			m, err := nc.Request("billing.grant", req, 10*time.Second)
+			d := time.Since(t)
+			answer := "no answer"
+			if err == nil {
+				var r struct {
+					Granted int    `json:"granted_seconds"`
+					Refused string `json:"refused"`
+				}
+				json.Unmarshal(m.Data, &r)
+				answer = "granted"
+				if r.Refused != "" {
+					answer = "refused " + r.Refused
+				}
+			}
+			answers[answer]++
+			lat = append(lat, d)
+			for { // the backlog applied
+				p, _ := rdb.Get(ctx, *prefix+"position").Uint64()
+				if p >= info.State.LastSeq {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		slices.Sort(lat)
+		q := func(f float64) time.Duration { return lat[min(len(lat)-1, int(f*float64(len(lat))))] }
+		slices.Sort(queued)
+		fmt.Printf("backlog %d same=%v samples %d: queued at the grant p50 %d; latency p50 %s p99 %s max %s; %v\n",
+			*backlog, *same, len(lat), queued[len(queued)/2], q(0.5).Round(time.Millisecond), q(0.99).Round(time.Millisecond),
+			lat[len(lat)-1].Round(time.Millisecond), answers)
 	case "rtt":
 		// round-trip time of PING to Redis, 2,000 in a row
 		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
@@ -160,6 +189,46 @@ func main() {
 			}
 		}
 	}
+}
+
+type call struct{ id, acc string }
+
+// publishCalls publishes each call's answer, its turns' lines and its closing lines and end, interleaved like
+// concurrent calls, and returns how many messages it sent once all are stored.
+func publishCalls(js jetstream.JetStream, tenant string, cs []call, turns int) int {
+	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	msgs := 0
+	for _, c := range cs {
+		send(js, "billing.in.call.answered", map[string]any{"v": 1, "call_id": c.id, "tenant": tenant, "account": c.acc,
+			"card_version": card, "rate": "0.0015", "models": []string{"platform", "gpt-4o-mini", "nova-3", "eleven_flash_v2_5"},
+			"answered_at": t0})
+		msgs++
+	}
+	line := func(c call, id, role, prov, model, dim, count string) {
+		send(js, "billing.in.usage", map[string]any{"v": 1, "line_id": c.id + "/" + id, "call_id": c.id, "tenant": tenant,
+			"account": c.acc, "occurred_at": t0.Add(30 * time.Second), "role": role, "provider": prov, "model": model,
+			"dimension": dim, "count": count, "key_owner": "seller"})
+		msgs++
+	}
+	for t := range turns {
+		for _, c := range cs {
+			ts := strconv.Itoa(t)
+			line(c, "llm/text_in/"+ts, "llm", "openai", "gpt-4o-mini", "text_in", "1250")
+			line(c, "llm/text_out/"+ts, "llm", "openai", "gpt-4o-mini", "text_out", "180")
+			line(c, "tts/characters/"+ts, "tts", "elevenlabs", "eleven_flash_v2_5", "characters", "312")
+		}
+	}
+	for _, c := range cs {
+		line(c, "stt/seconds", "stt", "deepgram", "nova-3", "seconds", "67.4")
+		line(c, "telephony/seconds", "base", "sip", "outbound", "seconds", "67.4")
+		line(c, "call_seconds", "base", "platform", "platform", "call_seconds", "67.42")
+		line(c, "recording_seconds", "base", "platform", "platform", "recording_seconds", "67.42")
+		send(js, "billing.in.call.ended", map[string]any{"v": 1, "call_id": c.id, "ended_at": t0.Add(70 * time.Second),
+			"answered": true, "tenant": tenant, "account": c.acc})
+		msgs++
+	}
+	wait(js)
+	return msgs
 }
 
 func send(js jetstream.JetStream, subj string, v any) {

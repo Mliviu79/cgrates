@@ -398,7 +398,10 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		}
 		var caught bool
 		if err == nil && reply.Refused == "" {
-			if caught, err = h.caughtUp(ctx); err == nil && !caught {
+			ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
+			if caught, err = h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
+				return h.callTrees(ctx, ref, req.CallID)
+			}); err == nil && !caught {
 				reply.Refused = contract.RefusedRetry
 			}
 		}
@@ -439,7 +442,13 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		rep, err := contract.DecodeGrantReport(m.Data)
 		if err == nil { // a report is no decision: it is never refused, only left unanswered to be sent again
 			var caught bool
-			if caught, err = h.caughtUp(ctx); err == nil && !caught {
+			if caught, err = h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
+				ref, ok := h.Credit.AccountOf(rep.CallID)
+				if !ok {
+					return nil, nil // a call the credit does not hold: wait for the whole stream
+				}
+				return h.callTrees(ctx, ref, rep.CallID)
+			}); err == nil && !caught {
 				return
 			}
 		}
@@ -471,7 +480,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.respond(m, contract.ReserveReply{V: contract.Version, Refused: contract.RefusedInvalid})
 			return
 		}
-		caught, err := h.caughtUp(ctx)
+		caught, err := h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
+			return h.accountTrees(ctx, contract.AccountRef{Tenant: req.Tenant, Account: req.Account})
+		})
 		if err != nil {
 			telemetry.Fail(span, err)
 			h.Log.ErrorContext(ctx, "reservation failed", "error", err)
@@ -503,7 +514,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.respond(m, map[string]any{"v": contract.Version, "ok": false, "error": err.Error()})
 			return
 		}
-		if caught, err := h.caughtUp(ctx); err != nil || !caught {
+		if caught, err := h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
+			return h.accountTrees(ctx, contract.AccountRef{Tenant: req.Tenant, Account: req.Account})
+		}); err != nil || !caught {
 			return // no answer: the caller may send it again
 		}
 		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)

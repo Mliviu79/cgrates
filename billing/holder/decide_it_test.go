@@ -149,8 +149,13 @@ func TestACreditDecisionSeesTheUsagePublishedBeforeIt(t *testing.T) {
 		Lease: &Lease{KV: kv, Holder: "decide", TTL: 3 * time.Second},
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
 		MaxBackoff: 50 * time.Millisecond, GrantWait: time.Second}
+	other := "other-" + run // another payer tree
 	publish(contract.SubjectAccount, "account_billing_method.json", nil)
 	publish(contract.SubjectCredit, "credit_topup.json", func(m map[string]any) { m["credit_id"] = run + "/tu" })
+	publish(contract.SubjectAccount, "account_billing_method.json", func(m map[string]any) { m["account"] = other })
+	publish(contract.SubjectCredit, "credit_topup.json", func(m map[string]any) {
+		m["account"], m["credit_id"] = other, run+"/tu-other"
+	})
 	answered := publish(contract.SubjectCallAnswered, "call_answered.json", func(m map[string]any) {
 		m["answered_at"] = time.Now().UTC().Format(time.RFC3339)
 	})
@@ -167,10 +172,10 @@ func TestACreditDecisionSeesTheUsagePublishedBeforeIt(t *testing.T) {
 		}
 	}
 
-	grant := func(seq int) (contract.GrantReply, time.Duration) {
+	grantOf := func(acc string, seq int) (contract.GrantReply, time.Duration) {
 		t.Helper()
-		req, _ := json.Marshal(contract.GrantRequest{V: 1, CallID: "grant-" + run, Seq: seq, Tenant: "r-acme",
-			Account: account, CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
+		req, _ := json.Marshal(contract.GrantRequest{V: 1, CallID: "grant-" + acc, Seq: seq, Tenant: "r-acme",
+			Account: acc, CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
 		start := time.Now()
 		msg, err := nc.Request(contract.SubjectGrant, req, 10*time.Second)
 		if err != nil {
@@ -182,6 +187,7 @@ func TestACreditDecisionSeesTheUsagePublishedBeforeIt(t *testing.T) {
 		}
 		return reply, time.Since(start)
 	}
+	grant := func(seq int) (contract.GrantReply, time.Duration) { t.Helper(); return grantOf(account, seq) }
 
 	// R1: four lines queued, 150 ms each at the engine, within the grant's wait of 1 s: the grant waits for them
 	var last uint64
@@ -203,6 +209,11 @@ func TestACreditDecisionSeesTheUsagePublishedBeforeIt(t *testing.T) {
 	reply, took := grant(1)
 	if reply.Refused != contract.RefusedRetry || took > 3*time.Second {
 		t.Fatalf("grant %+v after %s while the stream is blocked, want refused with retry", reply, took)
+	}
+	// another tree, with nothing queued, is granted at once while this one is blocked (R1 per tree, T24)
+	if reply, took := grantOf(other, 0); reply.GrantedSeconds != 60 || took > 500*time.Millisecond {
+		t.Fatalf("another account's grant %+v after %s while the first's tree is blocked, want 60 s at once", reply,
+			took)
 	}
 	res, _ := json.Marshal(contract.ReserveRequest{V: 1, ID: "res-" + run, Tenant: "r-acme", Account: account,
 		Metric: "test_executions", Quantity: "1"})

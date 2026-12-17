@@ -143,7 +143,7 @@ func (h *Holder) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := h.Credit.Load(runCtx); err != nil {
+	if err := h.loadCredit(runCtx); err != nil {
 		cancel(nil)
 		<-kept
 		return err
@@ -185,7 +185,7 @@ func (h *Holder) Run(ctx context.Context) error {
 		// and the credit states are read again from what it kept.
 		h.Log.Warn("applied position moved back, reading the stream again", "error", err)
 		h.forget()
-		if err = h.Credit.Load(runCtx); err != nil {
+		if err = h.loadCredit(runCtx); err != nil {
 			break
 		}
 	}
@@ -339,7 +339,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		var made []contract.Charge
 		var waits bool
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
-		st.Money = Debited{}
+		st.Money, st.Held = Debited{}, map[heldOf]int64{}
 		refused, taken, sent = nil, nil, nil // what an earlier attempt found is found again
 		eng, rated := h.engine(), (*ratedEngine)(nil)
 		if h.PublishRated {
@@ -384,6 +384,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
 			}
 		}
+		h.Credit.OnHeld(st.Held)
 		// told without waiting, like the outcome: stored waits for them before the position passes the message
 		noticed, sentNotices = noticed[:0], sentNotices[:0]
 		for _, n := range unpriced {
@@ -498,7 +499,33 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 	case *contract.CallAnswered:
 		return h.Credit.OnAnswered(ctx, m)
 	case *contract.CallEnded:
-		return h.Credit.OnEnded(ctx, m)
+		if err := h.Credit.OnEnded(ctx, m); err != nil {
+			return err
+		}
+		// the call's holds were refunded: the accounts they came from are read again
+		for ref := range debited {
+			if err := h.Credit.OnMoney(ctx, ref, Debited{ref: nil}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// loadCredit reads the credit states back, with what the running calls' holds have left.
+func (h *Holder) loadCredit(ctx context.Context) error {
+	if err := h.Credit.Load(ctx); err != nil {
+		return err
+	}
+	if h.Holds == nil {
+		return nil
+	}
+	for _, id := range h.Credit.RunningCalls() {
+		left, err := h.Holds.Left(ctx, id)
+		if err != nil {
+			return fmt.Errorf("read the holds of call %s: %w", id, err)
+		}
+		h.Credit.OnHeld(left)
 	}
 	return nil
 }

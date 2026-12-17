@@ -40,6 +40,7 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 	type result struct {
 		during, end float64 // balance before the call ended, and at the end
 		characters  float64 // the characters credit at the end
+		left        float64 // what the holds had left before the call ended
 		charges     []contract.Charge
 	}
 	play := func(mode, topUp string, holds Holds) result {
@@ -77,6 +78,15 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 			for i, s := range steps {
 				if s.subject == contract.SubjectCallEnded && pass == 0 {
 					r.during = balanceOf(t, eng, account)
+					if holds != nil {
+						left, err := holds.Left(t.Context(), callID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, n := range left {
+							r.left += float64(n) / amountScale
+						}
+					}
 				}
 				charges, err := applyAsHolder(t, eng, state, msg(s.subject, s.fixture))
 				if err != nil {
@@ -116,6 +126,10 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 		}
 		if math.Abs(held.end-each.end) > 1e-9 {
 			t.Fatalf("top-up %s: balance at the end %v held, %v each line on its own", topUp, held.end, each.end)
+		}
+		if math.Abs(held.left-(each.during-held.during)) > 1e-9 {
+			t.Fatalf("top-up %s: the holds had %v left, want the %v the account gave up past the lines", topUp,
+				held.left, each.during-held.during)
 		}
 		if held.during > each.during+1e-9 {
 			t.Fatalf("top-up %s: during the call the account gave up less held (%v) than the lines cost (%v)", topUp,

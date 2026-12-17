@@ -113,9 +113,19 @@ type state struct {
 	// a call holds at once, in billionths.
 	Holds      Holds
 	HoldAmount int64
+	// Held collects what each hold a line took from has left, in billionths: the credit counts a call's estimate
+	// only past what its holds already set aside. nil keeps none.
+	Held map[heldOf]int64
 	// Accumulations serializes the lines of one accumulation within the process; nil holds nothing (one worker per
 	// payer tree already applies them one at a time).
 	Accumulations *keyLocks
+}
+
+// held records what a hold has left once a line took from it.
+func (s state) held(h heldOf, left int64) {
+	if s.Held != nil {
+		s.Held[h] = left
+	}
 }
 
 // debited records what a debit left an account with: known, or nil when the debit did not tell.

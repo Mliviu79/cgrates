@@ -68,10 +68,19 @@ func heldParts(s string) ([]heldPart, error) {
 	return parts, json.Unmarshal([]byte(s), &parts)
 }
 
-// Taken is what a line took from its call's hold: the parts, in the order held, and what the hold lacked.
+// Taken is what a line took from its call's hold: the parts, in the order held, what the hold lacked, and what the
+// hold has left.
 type Taken struct {
 	Parts []heldPart
 	Short int64
+	Left  int64
+}
+
+// heldOf names one hold: a call's money held at an account for one category.
+type heldOf struct {
+	Call     string
+	Account  contract.AccountRef
+	Category string
 }
 
 // Holds keeps the money calls hold ahead of use.
@@ -89,6 +98,8 @@ type Holds interface {
 		error)
 	// Close lets go of the call's holds and tells what each account's kept, once: a repeat tells the same.
 	Close(ctx context.Context, callID string) (map[contract.AccountRef][]heldPart, error)
+	// Left tells what each of the call's holds has left, in billionths; none once they were let go.
+	Left(ctx context.Context, callID string) (map[heldOf]int64, error)
 }
 
 // RedisHolds keeps holds in Redis: the hash Prefix+"hold:<tenant>:<account>:<category>:<call>" (n, parts, by:<charge
@@ -105,17 +116,17 @@ func (r *RedisHolds) holdKey(a contract.AccountRef, category, callID string) str
 }
 
 var takeHeldScript = rueidis.NewLuaScript(`
-local by = redis.call('HGET', KEYS[1], 'by:' .. ARGV[1])
-if by then return {'taken', by} end
-if redis.call('EXISTS', KEYS[2]) == 1 then return {'closed'} end
 local parts = cjson.decode(redis.call('HGET', KEYS[1], 'parts') or '[]')
-local need = tonumber(ARGV[2])
 local left = 0
 for _, p in ipairs(parts) do left = left + tonumber(p[3]) end
+local by = redis.call('HGET', KEYS[1], 'by:' .. ARGV[1])
+if by then return {'taken', by, string.format('%d', left)} end
+if redis.call('EXISTS', KEYS[2]) == 1 then return {'closed'} end
+local need = tonumber(ARGV[2])
 if left < need and ARGV[3] ~= '1' then
   return {'short', tostring((tonumber(redis.call('HGET', KEYS[1], 'n') or '0')) + 1)}
 end
-local taken, rest = {}, {}
+local taken, rest, kept = {}, {}, 0
 for _, p in ipairs(parts) do
   local v = tonumber(p[3])
   if need > 0 then
@@ -124,11 +135,14 @@ for _, p in ipairs(parts) do
     need = need - t
     v = v - t
   end
-  if v > 0 then table.insert(rest, {p[1], p[2], string.format('%d', v)}) end
+  if v > 0 then
+    table.insert(rest, {p[1], p[2], string.format('%d', v)})
+    kept = kept + v
+  end
 end
 local rec = cjson.encode({p = taken, s = string.format('%d', need)})
 redis.call('HSET', KEYS[1], 'by:' .. ARGV[1], rec, 'parts', cjson.encode(rest))
-return {'taken', rec}`)
+return {'taken', rec, string.format('%d', kept)}`)
 
 // Take implements Holds.
 func (r *RedisHolds) Take(ctx context.Context, a contract.AccountRef, callID, category, chargeKey string,
@@ -174,6 +188,13 @@ func (r *RedisHolds) Take(ctx context.Context, a contract.AccountRef, callID, ca
 		return nil, 0, false, err
 	}
 	if t.Short, err = strconv.ParseInt(rec.S, 10, 64); err != nil {
+		return nil, 0, false, err
+	}
+	left, err := res[2].ToString()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if t.Left, err = strconv.ParseInt(left, 10, 64); err != nil {
 		return nil, 0, false, err
 	}
 	return t, 0, false, nil
@@ -254,6 +275,44 @@ func (r *RedisHolds) Close(ctx context.Context, callID string) (map[contract.Acc
 	return out, nil
 }
 
+var leftHeldScript = rueidis.NewLuaScript(`
+local out = {}
+if redis.call('EXISTS', KEYS[1]) == 1 then return cjson.encode(out) end
+for _, who in ipairs(redis.call('SMEMBERS', KEYS[2])) do
+  local w = cjson.decode(who)
+  local left = 0
+  local hk = ARGV[1] .. 'hold:' .. w[1] .. ':' .. w[2] .. ':' .. w[3] .. ':' .. ARGV[2]
+  for _, p in ipairs(cjson.decode(redis.call('HGET', hk, 'parts') or '[]')) do left = left + tonumber(p[3]) end
+  table.insert(out, {w[1], w[2], w[3], string.format('%d', left)})
+end
+return cjson.encode(out)`)
+
+// Left implements Holds.
+func (r *RedisHolds) Left(ctx context.Context, callID string) (map[heldOf]int64, error) {
+	s, err := leftHeldScript.Exec(ctx, r.Client,
+		[]string{r.Prefix + "holdend:" + callID, r.Prefix + "holds:" + callID},
+		[]string{r.Prefix, callID}).ToString()
+	if err != nil {
+		return nil, err
+	}
+	out := map[heldOf]int64{}
+	if s == "{}" {
+		return out, nil
+	}
+	var left [][4]string
+	if err := json.Unmarshal([]byte(s), &left); err != nil {
+		return nil, fmt.Errorf("holds of %s: %w", callID, err)
+	}
+	for _, l := range left {
+		n, err := strconv.ParseInt(l[3], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("holds of %s: %w", callID, err)
+		}
+		out[heldOf{Call: callID, Account: contract.AccountRef{Tenant: l[0], Account: l[1]}, Category: l[2]}] = n
+	}
+	return out, nil
+}
+
 // errHoldClosed tells a line that its call's holds were let go: it is debited directly.
 var errHoldClosed = errors.New("holds let go")
 
@@ -273,6 +332,7 @@ func takeHeld(ctx context.Context, eng Engine, st state, m *contract.Usage, bill
 			return nil, 0, errHoldClosed
 		}
 		if taken != nil {
+			st.held(heldOf{Call: m.CallID, Account: ref, Category: m.Dimension}, taken.Left)
 			return heldDebits(taken.Parts), taken.Short, nil
 		}
 		// the hold lacks it: hold a part of at least the hold amount, as much as the line needs
@@ -305,6 +365,7 @@ func takeHeld(ctx context.Context, eng Engine, st state, m *contract.Usage, bill
 			if closed {
 				return nil, 0, errHoldClosed
 			}
+			st.held(heldOf{Call: m.CallID, Account: ref, Category: m.Dimension}, taken.Left)
 			return heldDebits(taken.Parts), taken.Short, nil
 		}
 	}

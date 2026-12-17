@@ -96,9 +96,6 @@ func (rec *MoneyRecord) verified() error {
 type moneyRequest struct {
 	Key, Hash string
 	fence     moneyFence
-	// legacy are the ids (and hashes, "" when the id holds the content) the same request had under earlier record
-	// formats: a record kept under one, before it expires, answers the request as its own does.
-	legacy []moneyRequest
 }
 
 // moneyRequestOf names one charging request of cd for its money record. Its id is the account, the method, the
@@ -125,19 +122,6 @@ func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyReq
 		Hash: contentHash(append([]string{cd.Subject, cd.Category, cd.Destination, cd.ToR,
 			cd.TimeEnd.Sub(cd.TimeStart).String(), cd.DurationIndex.String(), usage.String(),
 			strconv.FormatFloat(cost, 'g', -1, 64)}, extra...)...),
-		legacy: []moneyRequest{
-			{ // id with the request's start time, hash with its end time (records of 2026-12-16 18:10-19:09)
-				Key: utils.ConcatenatedKey(cd.Tenant, cd.Account, method, cd.CgrID, cd.RunID,
-					strconv.FormatInt(cd.TimeStart.UnixNano(), 10)),
-				Hash: contentHash(append([]string{cd.Subject, cd.Category, cd.Destination, cd.ToR,
-					strconv.FormatInt(cd.TimeEnd.UnixNano(), 10), cd.DurationIndex.String(), usage.String(),
-					strconv.FormatFloat(cost, 'g', -1, 64)}, extra...)...),
-			},
-			{ // id holding the whole content, no hash (records before 2026-12-16 18:10)
-				Key: utils.ConcatenatedKey(cd.Tenant, cd.Account, cd.Subject, cd.Category, cd.Destination,
-					rpcCacheKey(method, cd)),
-			},
-		},
 	}
 }
 
@@ -164,7 +148,7 @@ func (rec *MoneyRecord) sameRequest(req moneyRequest) error {
 func (dm *DataManager) recordOf(req moneyRequest) (*MoneyRecord, error) {
 	rec, err := dm.GetMoneyRecord(req.Key)
 	if err == utils.ErrNotFound {
-		return dm.legacyRecordOf(req)
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -243,27 +227,4 @@ func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) 
 		}
 	}
 	return nil
-}
-
-// legacyRecordOf finds req's record under an earlier record format (moneyRequest.legacy), nil when there is none. One
-// whose hash is not the request's is another request's: utils.ErrIDReused, kept for an operator. Such records keep
-// no account evidence, so the reply carries none (recordedDebit).
-func (dm *DataManager) legacyRecordOf(req moneyRequest) (*MoneyRecord, error) {
-	for _, old := range req.legacy {
-		rec, err := dm.GetMoneyRecord(old.Key)
-		if err == utils.ErrNotFound {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if old.Hash != "" && rec.Hash != old.Hash {
-			return nil, fmt.Errorf("%w: money record %s (earlier format) holds other content", utils.ErrIDReused,
-				old.Key)
-		}
-		utils.Logger.Warning(fmt.Sprintf("<Rater> request %s answered from its record of an earlier format, %s",
-			req.Key, old.Key))
-		return rec, nil
-	}
-	return nil, nil
 }

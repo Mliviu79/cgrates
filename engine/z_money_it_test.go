@@ -235,48 +235,6 @@ func testMoneyOldRecordRepeatHasNoEvidence(t *testing.T, backend string) {
 	}
 }
 
-// A request whose record was kept under an earlier record format, before it expires, is answered from it and never
-// charged again; a record under the earlier id with other content refuses it.
-func testMoneyEarlierFormatRecordsAnswer(t *testing.T, backend string) {
-	for i, format := range []string{"start time", "whole content"} {
-		_, dmMoney := newMoneyDM(t, backend)
-		moneyAccount(t, dmMoney, 10)
-		cd := moneyCD()
-		acc, err := dmMoney.GetAccount(cd.GetAccountKey())
-		if err != nil {
-			t.Fatal(err)
-		}
-		old := moneyRequestOf(utils.ResponderDebitMonetary, cd, "2.5").legacy[i]
-		if err := dmMoney.setAccountsForRequest([]*Account{acc}, old, &CallCost{Cost: 2.5}); err != nil {
-			t.Fatal(err)
-		}
-		again, err := moneyCD().DebitMonetary(nil, 2.5)
-		if err != nil {
-			t.Fatalf("%s: %v", format, err)
-		}
-		if !again.FromRecord || again.AccountSummary != nil {
-			t.Errorf("%s: want answered from the record, without evidence; got %+v", format, again)
-		}
-		if got := moneyBalance(t, dmMoney); got != 10 {
-			t.Errorf("%s: balance %v, want 10 (not charged again)", format, got)
-		}
-	}
-	_, dmMoney := newMoneyDM(t, backend)
-	moneyAccount(t, dmMoney, 10)
-	cd := moneyCD()
-	acc, err := dmMoney.GetAccount(cd.GetAccountKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := moneyRequestOf(utils.ResponderDebitMonetary, cd, "3").legacy[0] // same start time, other cost
-	if err := dmMoney.setAccountsForRequest([]*Account{acc}, other, &CallCost{Cost: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := moneyCD().DebitMonetary(nil, 2.5); err == nil || !strings.Contains(err.Error(), utils.ErrIDReused.Error()) {
-		t.Errorf("other content under the earlier id: %v, want %v", err, utils.ErrIDReused)
-	}
-}
-
 // An engine that read the account before another engine wrote it cannot store its stale copy.
 func testMoneyStaleAccountIsRefused(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)

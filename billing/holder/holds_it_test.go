@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/engine"
+	"github.com/cgrates/cgrates/utils"
 	"github.com/redis/rueidis"
 )
 
@@ -19,7 +21,8 @@ import (
 // at BILLING_REDIS. A call whose billed lines are paid from money held ahead ends with the account, the charges and
 // their debits exactly as when each line is its own debit; while it runs the account has given up at least what the
 // lines cost, never less. The same messages applied again (a replay) change nothing, and a line after the call's end
-// is debited on its own.
+// is debited on its own. Credit kept for one category (here the TTS line's characters, weighted first) is spent by
+// the held lines of that category as by their own debits.
 func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 	eng, err := NewRPCEngine(envOr("BILLING_ENGINE", "127.0.0.1:2012"), CodecJSON)
 	if err != nil {
@@ -36,6 +39,7 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 
 	type result struct {
 		during, end float64 // balance before the call ended, and at the end
+		characters  float64 // the characters credit at the end
 		charges     []contract.Charge
 	}
 	play := func(mode, topUp string, holds Holds) result {
@@ -78,6 +82,15 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s pass %d step %d %s: %v", mode, pass, i, s.fixture, err)
 				}
+				if s.subject == contract.SubjectCredit && pass == 0 {
+					var reply string
+					if err := eng.Call(t.Context(), utils.APIerSv1SetBalance, &utils.AttrSetBalance{
+						Tenant: "r-acme", Account: account, BalanceType: utils.MetaMonetary, Value: 0.01,
+						Balance: map[string]any{utils.ID: "characters", utils.Categories: "characters",
+							utils.Weight: 100}}, &reply); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if pass == 0 {
 					r.charges = append(r.charges, charges...)
 				} else if len(charges) > 0 && !sameCharges(t, charges, r.charges) {
@@ -86,6 +99,7 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 			}
 			if pass == 0 {
 				r.end = balanceOf(t, eng, account)
+				r.characters = creditOf(t, eng, account, "characters")
 			} else if b := balanceOf(t, eng, account); b != r.end {
 				t.Fatalf("%s replay moved the balance from %v to %v", mode, r.end, b)
 			}
@@ -96,6 +110,10 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 	for _, topUp := range []string{"50.00", "0.05"} {
 		each := play("each"+topUp, topUp, nil)
 		held := play("held"+topUp, topUp, &RedisHolds{Client: rc, Prefix: run + ":"})
+		if math.Abs(held.characters-each.characters) > 1e-9 || each.characters >= 0.01 {
+			t.Fatalf("top-up %s: characters credit at the end %v held, %v each line on its own (of 0.01)", topUp,
+				held.characters, each.characters)
+		}
 		if math.Abs(held.end-each.end) > 1e-9 {
 			t.Fatalf("top-up %s: balance at the end %v held, %v each line on its own", topUp, held.end, each.end)
 		}
@@ -115,6 +133,22 @@ func TestEngineHoldsACallsMoneyAndEndsAsIfEachLineWereDebited(t *testing.T) {
 		t.Logf("top-up %s: balance during the call %v held, %v each; at the end %v", topUp, held.during,
 			each.during, held.end)
 	}
+}
+
+func creditOf(t *testing.T, eng Engine, account, id string) float64 {
+	t.Helper()
+	var acc engine.Account
+	if err := eng.Call(t.Context(), utils.APIerSv2GetAccount,
+		&utils.AttrGetAccount{Tenant: "r-acme", Account: account}, &acc); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		if b.ID == id {
+			return b.Value
+		}
+	}
+	t.Fatalf("account %s has no balance %s", account, id)
+	return 0
 }
 
 func sameCharges(t *testing.T, got, before []contract.Charge) bool {

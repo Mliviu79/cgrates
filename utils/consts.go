@@ -771,31 +771,31 @@ const (
 	MetaRALsDryRun           = "*ralsDryRun"
 	// OptsMoneyFenceKey and OptsMoneyFence fence a request's money writes: each write happens only while the key
 	// holds the value (a lease generation), so a writer that lost its lease cannot change money.
-	OptsMoneyFenceKey = "*moneyFenceKey"
-	OptsMoneyFence    = "*moneyFence"
-	Event                    = "Event"
-	EmptyString              = ""
-	DynamicDataPrefix        = "~"
-	AttrValueSep             = "="
-	ANDSep                   = "&"
-	PipeSep                  = "|"
-	RSRConstSep              = "`"
-	RSRConstChar             = '`'
-	RSRDataConverterPrefix   = "{*"
-	RSRDataConverterSufix    = "}"
-	RSRDynStartChar          = '<'
-	RSRDynEndChar            = '>'
-	MetaApp                  = "*app"
-	MetaCmd                  = "*cmd"
-	MetaEnv                  = "*env:" // use in config for describing enviormant variables
-	MetaTemplate             = "*template"
-	MetaCCA                  = "*cca"
-	MetaErr                  = "*err"
-	OriginRealm              = "OriginRealm"
-	ProductName              = "ProductName"
-	IdxStart                 = "["
-	IdxEnd                   = "]"
-	IdxCombination           = "]["
+	OptsMoneyFenceKey      = "*moneyFenceKey"
+	OptsMoneyFence         = "*moneyFence"
+	Event                  = "Event"
+	EmptyString            = ""
+	DynamicDataPrefix      = "~"
+	AttrValueSep           = "="
+	ANDSep                 = "&"
+	PipeSep                = "|"
+	RSRConstSep            = "`"
+	RSRConstChar           = '`'
+	RSRDataConverterPrefix = "{*"
+	RSRDataConverterSufix  = "}"
+	RSRDynStartChar        = '<'
+	RSRDynEndChar          = '>'
+	MetaApp                = "*app"
+	MetaCmd                = "*cmd"
+	MetaEnv                = "*env:" // use in config for describing enviormant variables
+	MetaTemplate           = "*template"
+	MetaCCA                = "*cca"
+	MetaErr                = "*err"
+	OriginRealm            = "OriginRealm"
+	ProductName            = "ProductName"
+	IdxStart               = "["
+	IdxEnd                 = "]"
+	IdxCombination         = "]["
 
 	// *vars consts in agents
 	MetaAppID          = "*appid"
@@ -1619,6 +1619,7 @@ const (
 	APIerSv1DebitBalance                      = "APIerSv1.DebitBalance"
 	APIerSv1SetAccount                        = "APIerSv1.SetAccount"
 	APIerSv1TopUpOnce                         = "APIerSv1.TopUpOnce"
+	APIerSv1DebitAmount                       = "APIerSv1.DebitAmount"
 	APIerSv1WithdrawOnce                      = "APIerSv1.WithdrawOnce"
 	APIerSv1GetAccountsCount                  = "APIerSv1.GetAccountsCount"
 	APIerSv1GetAccountIDs                     = "APIerSv1.GetAccountIDs"

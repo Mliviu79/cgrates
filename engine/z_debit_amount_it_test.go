@@ -1,0 +1,185 @@
+//go:build integration
+// +build integration
+
+// Copyright ITsysCOM GmbH
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package engine
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/cgrates/cgrates/utils"
+)
+
+// Needs the same MongoDB and Redis as TestMoneyWrite.
+func TestDebitAmount(t *testing.T) {
+	tests := map[string]func(*testing.T, string){
+		"SpendsInOrderThenGoesNegative": testDebitAmountSpendsInOrderThenGoesNegative,
+		"RepeatIsAnsweredFromItsRecord": testDebitAmountRepeatIsAnsweredFromItsRecord,
+		"ChargeByPlacesIsNotTakenAgain": testDebitAmountChargeByPlacesIsNotTakenAgain,
+		"RefusesWhatItCannotSpend":      testDebitAmountRefusesWhatItCannotSpend,
+	}
+	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
+		for name, test := range tests {
+			t.Run(backend+"/"+name, func(t *testing.T) { test(t, backend) })
+		}
+	}
+}
+
+var debitAt = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+// amountAccount has a plan credit (weight 30), an expired credit (weight 40), a credit (weight 20) and top-ups (0).
+func amountAccount(t *testing.T, dmMoney *DataManager) {
+	t.Helper()
+	if err := dmMoney.SetAccount(&Account{ID: "cgrates.org:1001", BalanceMap: map[string]Balances{
+		utils.MetaMonetary: {
+			&Balance{Uuid: "u-main", ID: "main", Value: 10},
+			&Balance{Uuid: "u-credit", ID: "credit_c", Value: 2, Weight: 20},
+			&Balance{Uuid: "u-plan", ID: "credit_p", Value: 1, Weight: 30,
+				ExpirationDate: debitAt.Add(time.Hour)},
+			&Balance{Uuid: "u-old", ID: "credit_old", Value: 5, Weight: 40,
+				ExpirationDate: debitAt.Add(-time.Second)},
+		}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func amountBalances(t *testing.T, dmMoney *DataManager) map[string]float64 {
+	t.Helper()
+	acc, err := dmMoney.GetAccount("cgrates.org:1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]float64{}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		out[b.ID] = b.GetValue()
+	}
+	return out
+}
+
+func debit(key string, amount float64, places ...string) AmountDebit {
+	return AmountDebit{Tenant: "cgrates.org", Account: "1001", Key: key, Category: "output_text", Amount: amount,
+		At: debitAt, Places: places}
+}
+
+// An amount is taken from the balances by weight, an expired one skipped, each down to zero, then from the top-ups,
+// and what is left below zero from the default balance; the answer tells the account before and after.
+func testDebitAmountSpendsInOrderThenGoesNegative(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	amountAccount(t, dmMoney)
+	got, err := DebitAmount(debit("c1/l1", 2.5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Fresh || got.Cost != 2.5 {
+		t.Fatalf("debit %+v, want fresh at 2.5", got)
+	}
+	want := map[string]float64{"main": 10, "credit_c": 0.5, "credit_p": 0, "credit_old": 5}
+	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
+		t.Fatalf("balances %v, want %v", b, want)
+	}
+	taken := map[string]float64{}
+	for _, b := range got.AccountSummary.BalanceSummaries {
+		taken[b.ID] = utils.Round(b.Initial-b.Value, 9, utils.MetaRoundingMiddle)
+	}
+	if !mapsEqual(taken, map[string]float64{"main": 0, "credit_c": 1.5, "credit_p": 1, "credit_old": 0}) {
+		t.Fatalf("summary tells taken %v", taken)
+	}
+	if _, err := DebitAmount(debit("c1/l2", 11.000001)); err != nil {
+		t.Fatal(err)
+	}
+	want = map[string]float64{"main": 0, "credit_c": 0, "credit_p": 0, "credit_old": 5, utils.MetaDefault: -0.500001}
+	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
+		t.Fatalf("balances %v, want %v", b, want)
+	}
+}
+
+func mapsEqual(a, b map[string]float64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+// A repeat of a key is answered from its record, taking nothing and telling the account as the first debit left it;
+// the key with another amount is refused.
+func testDebitAmountRepeatIsAnsweredFromItsRecord(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	amountAccount(t, dmMoney)
+	first, err := DebitAmount(debit("c1/l1", 1.25))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(debit("c1/l2", 1)); err != nil {
+		t.Fatal(err)
+	}
+	again, err := DebitAmount(debit("c1/l1", 1.25))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Fresh || again.Cost != 1.25 || len(again.AccountSummary.BalanceSummaries) !=
+		len(first.AccountSummary.BalanceSummaries) {
+		t.Fatalf("repeat %+v, want the first debit's answer, not fresh", again)
+	}
+	for i, b := range again.AccountSummary.BalanceSummaries {
+		if f := first.AccountSummary.BalanceSummaries[i]; b.ID != f.ID || b.Value != f.Value || b.Initial != f.Initial {
+			t.Fatalf("repeat summary %+v, first %+v", b, f)
+		}
+	}
+	want := map[string]float64{"main": 10, "credit_c": 0.75, "credit_p": 0, "credit_old": 5}
+	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
+		t.Fatalf("balances %v, want %v (2.25 taken once)", b, want)
+	}
+	if _, err := DebitAmount(debit("c1/l1", 1.5)); !errors.Is(err, utils.ErrIDReused) {
+		t.Fatalf("the key with another amount: %v, want %v", err, utils.ErrIDReused)
+	}
+}
+
+// A charge with a money record of one of its decimal places was started place by place: the amount debit takes
+// nothing and says so, whichever place it was; a charge without one is taken.
+func testDebitAmountChargeByPlacesIsNotTakenAgain(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	amountAccount(t, dmMoney)
+	acc, err := dmMoney.GetAccount("cgrates.org:1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dmMoney.setAccountsWithRecord([]*Account{acc}, (&MoneyRecord{
+		Key:  placeRecordKey("cgrates.org", "1001", "cgrid-of-place-3"),
+		Hash: "h", CallCost: &CallCost{Cost: 0.5}, CreatedAt: time.Now()}).sealed()); err != nil {
+		t.Fatal(err)
+	}
+	before := amountBalances(t, dmMoney)
+	if _, err := DebitAmount(debit("c1/l1", 1.5, "cgrid-of-place-0", "cgrid-of-place-3")); !errors.Is(err,
+		utils.ErrChargedByPlaces) {
+		t.Fatalf("debit = %v, want %v", err, utils.ErrChargedByPlaces)
+	}
+	if b := amountBalances(t, dmMoney); !mapsEqual(b, before) {
+		t.Fatalf("balances %v, want unchanged %v", b, before)
+	}
+	if _, err := DebitAmount(debit("c1/l2", 1.5, "cgrid-of-other-place-0")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testDebitAmountRefusesWhatItCannotSpend(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	if _, err := DebitAmount(debit("c1/l1", 1)); !errors.Is(err, utils.ErrAccountNotFound) {
+		t.Fatalf("missing account: %v", err)
+	}
+	if err := dmMoney.SetAccount(&Account{ID: "cgrates.org:1001", Disabled: true, BalanceMap: map[string]Balances{
+		utils.MetaMonetary: {&Balance{Uuid: "u", ID: "main", Value: 3}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(debit("c1/l1", 1)); !errors.Is(err, utils.ErrAccountDisabled) {
+		t.Fatalf("disabled account: %v", err)
+	}
+}

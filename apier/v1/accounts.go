@@ -456,6 +456,37 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 	return nil
 }
 
+// AttrDebitAmount is an exact amount to take from an account once per Key (engine.AmountDebit).
+type AttrDebitAmount struct {
+	Tenant   string
+	Account  string
+	Key      string
+	Category string
+	Amount   float64
+	At       time.Time
+	Places   []string       // the CGRIDs the charge had when debited one decimal place at a time
+	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+}
+
+// DebitAmount takes an amount the caller priced from the account's monetary balances, without rating it
+// (engine.DebitAmount); it needs a DataDB that stores money records.
+func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmount, reply *engine.AmountDebited) error {
+	if missing := utils.MissingStructFields(attr, []string{utils.AccountField, "Key"}); len(missing) != 0 {
+		return utils.NewErrMandatoryIeMissing(missing...)
+	}
+	tnt := attr.Tenant
+	if tnt == utils.EmptyString {
+		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
+	}
+	out, err := engine.DebitAmount(engine.AmountDebit{Tenant: tnt, Account: attr.Account, Key: attr.Key,
+		Category: attr.Category, Amount: attr.Amount, At: attr.At, Places: attr.Places, APIOpts: attr.APIOpts})
+	if err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = *out
+	return nil
+}
+
 // AttrWithdrawOnce names a withdrawal that is applied once per Key, however often it is sent.
 type AttrWithdrawOnce struct {
 	Tenant    string

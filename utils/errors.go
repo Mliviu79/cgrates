@@ -81,6 +81,9 @@ var (
 	ErrMoneyRecordAltered = errors.New("MONEY_RECORD_ALTERED")
 	// ErrMoneyFenced: a money write whose fence key no longer holds the request's fence value changed nothing.
 	ErrMoneyFenced = errors.New("MONEY_FENCED")
+	// ErrChargedByPlaces: an amount debit whose charge has money records of its decimal places (the format before
+	// amount debits) changed nothing; the charge is finished place by place.
+	ErrChargedByPlaces = errors.New("CHARGED_BY_PLACES")
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():                       ErrNoMoreData,

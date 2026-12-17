@@ -371,11 +371,48 @@ func TestRedisBeginsAnAuthorizationOnceAndDecidesItWithTheCall(t *testing.T) {
 		if err != nil || kept == nil || kept.State != authorizationAuthorized || kept.Reply.GrantedSeconds != 60 {
 			t.Fatalf("fenced %v: after the call's write %+v (%v), want authorized", fenced, kept, err)
 		}
-		if calls, err := r.Calls(ctx); err != nil || len(calls) != 1 {
-			t.Fatalf("fenced %v: calls %+v (%v)", fenced, calls, err)
+		if ttl, err := client.Do(ctx, client.B().Pttl().Key(r.authorizationKey(ref, "s1", 0)).Build()).AsInt64(); err != nil ||
+			ttl <= 0 {
+			t.Fatalf("fenced %v: decided kept for %d ms (%v), want the replay window", fenced, ttl, err)
 		}
-		if err := r.DeleteCall(ctx, call, time.Hour); err != nil {
-			t.Fatal(err)
+		// several calls and authorizations in one write: each lands on its own key
+		calls := []Call{{CallID: "s2", Account: ref, Rate: 0.02}, {CallID: "s3", Account: ref, Rate: 0.03}}
+		auths := []authorizationWrite{{ref: ref, session: "s2", z: authorized, keep: time.Hour},
+			{ref: ref, session: "s3", seq: 1, z: other, keep: 0}}
+		if err := r.PutCalls(ctx, calls, auths); err != nil {
+			t.Fatalf("fenced %v: %v", fenced, err)
+		}
+		if got, err := r.Calls(ctx); err != nil || len(got) != 3 {
+			t.Fatalf("fenced %v: calls %+v (%v)", fenced, got, err)
+		}
+		if kept, _, err = r.BeginAuthorization(ctx, ref, "s3", 1, pending, 0); err != nil || kept == nil || kept.Hash != "h2" {
+			t.Fatalf("fenced %v: s3/1 %+v (%v), want h2", fenced, kept, err)
+		}
+		if kept, _, err = r.BeginAuthorization(ctx, ref, "s2", 0, pending, 0); err != nil || kept == nil ||
+			kept.State != authorizationAuthorized {
+			t.Fatalf("fenced %v: s2 %+v (%v), want authorized", fenced, kept, err)
+		}
+		if fenced { // another holder's generation: nothing begun or put
+			if err := client.Do(ctx, client.B().Set().Key(prefix+"fence").Value("4").Build()).Error(); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := r.BeginAuthorization(ctx, ref, "s9", 0, pending, 0); !errors.Is(err, utils.ErrMoneyFenced) {
+				t.Fatalf("begun under another generation: %v", err)
+			}
+			if err := r.PutAuthorization(ctx, ref, "s9", 0, authorized, 0); !errors.Is(err, utils.ErrMoneyFenced) {
+				t.Fatalf("put under another generation: %v", err)
+			}
+			if n, _ := client.Do(ctx, client.B().Exists().Key(r.authorizationKey(ref, "s9", 0)).Build()).AsInt64(); n != 0 {
+				t.Fatal("authorization written under another generation")
+			}
+			if err := client.Do(ctx, client.B().Set().Key(prefix+"fence").Value("3").Build()).Error(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, c := range append(calls, call) {
+			if err := r.DeleteCall(ctx, c, time.Hour); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

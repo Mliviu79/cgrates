@@ -277,8 +277,17 @@ type Credit struct {
 	kept map[string]map[contract.AccountRef]map[string]float64
 	// writer writes the calls, grouped (callWriter)
 	writer *callWriter
+	// letGo counts the calls let go: a decision read before (Authorize) stands while it is the same
+	letGo uint64
 	// prepGen counts the credit's changes: what evaluate found stands while it is the same (changed)
 	prepGen uint64
+}
+
+// lettingGo is how many calls were let go so far (letGo).
+func (c *Credit) lettingGo() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.letGo
 }
 
 // writes is the credit's call writer. Under c.mu.
@@ -605,6 +614,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return err
 	}
 	delete(a.calls, callID)
+	c.letGo++
 	delete(a.told, callID)
 	c.calls.drop(callID)
 	delete(c.kept, callID)
@@ -721,6 +731,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					continue
 				}
 				delete(a.calls, id)
+				c.letGo++
 				c.calls.drop(id)
 				delete(c.kept, id)
 				delete(a.told, id)
@@ -740,6 +751,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					continue
 				}
 				delete(a.calls, id)
+				c.letGo++
 				c.calls.drop(id)
 				delete(c.kept, id)
 				delete(a.told, id)

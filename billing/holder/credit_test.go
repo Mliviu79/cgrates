@@ -36,6 +36,7 @@ type fakeCreditStore struct {
 	decided map[string]Decision
 	// failDeletes is how many call deletes fail next
 	failDeletes  int
+	failPuts     int // combined writes (PutCalls) still to fail
 	failCallTime int // fail the next n AddCallTime
 	// authorizations are the sessions' authorizations, by tenant:account:session/seq
 	authorizations map[string]Authorization
@@ -122,6 +123,23 @@ func (s *fakeCreditStore) Calls(context.Context) ([]Call, error) {
 
 func (s *fakeCreditStore) PutCall(_ context.Context, c Call) error {
 	s.calls[c.CallID] = c
+	return nil
+}
+
+// PutCalls is the atomic write of calls with the authorizations decided with them (callPutter): all or nothing.
+func (s *fakeCreditStore) PutCalls(ctx context.Context, calls []Call, auths []authorizationWrite) error {
+	if s.failPuts > 0 {
+		s.failPuts--
+		return errors.New("redis unreachable")
+	}
+	for _, c := range calls {
+		s.calls[c.CallID] = c
+	}
+	for _, a := range auths {
+		if err := s.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

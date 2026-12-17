@@ -16,6 +16,9 @@ import (
 // in the background, so no grant waits for the system of record but the first of a card and model.
 const EstimateFresh = time.Minute
 
+// maxRefused is how many prices are kept before stale refusals are forgotten.
+const maxRefused = 10_000
+
 // estimateAsk bounds a background ask for a price.
 const estimateAsk = 10 * time.Second
 
@@ -40,6 +43,9 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 	price func(context.Context) (*big.Rat, error)) (*big.Rat, error) {
 	r.mu.Lock()
 	k, ok := r.m[key]
+	if ok && k.refused != nil && !k.asking && now.Sub(k.at) >= EstimateFresh {
+		ok = false // a refusal stands only while fresh: one older is asked again here, the price may be given now
+	}
 	var kept *big.Rat
 	var refused error
 	if ok {
@@ -85,6 +91,13 @@ func (r *rateCache) put(key string, rate *big.Rat, refused error, at time.Time) 
 	}
 	if k, ok := r.m[key]; ok && k.asking {
 		return // a background ask brings a newer one
+	}
+	if refused != nil && len(r.m) >= maxRefused {
+		for k, kept := range r.m { // refusals of cards and models no longer asked are not kept for good
+			if kept.refused != nil && !kept.asking && at.Sub(kept.at) >= EstimateFresh {
+				delete(r.m, k)
+			}
+		}
 	}
 	r.m[key] = &keptRate{rate: rate, refused: refused, at: at}
 }

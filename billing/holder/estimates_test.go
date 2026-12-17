@@ -88,8 +88,8 @@ func TestAnOldEstimateAnswersWhileAskedAgain(t *testing.T) {
 	}
 }
 
-// A price the system of record stops giving is kept as its refusal: the grants after it are refused without asking on
-// the request, and it is asked again in the background as a price is.
+// A price the system of record stops giving is kept as its refusal while fresh: the grants after it are refused
+// without asking on the request; an older refusal is asked again before it answers.
 func TestAnEstimateNoLongerPricedIsKeptRefused(t *testing.T) {
 	var r rateCache
 	var refusing atomic.Bool
@@ -136,13 +136,12 @@ func TestAnEstimateNoLongerPricedIsKeptRefused(t *testing.T) {
 		t.Fatalf("asked %d times on the request, want the refusal kept", n)
 	}
 	refusing.Store(false)
-	if _, err := r.rate(t.Context(), "k", time.Now().Add(EstimateFresh), price); !errors.Is(err, errRefused) {
-		t.Fatalf("stale refusal: %v, want refused while asked again", err)
+	// a refusal no longer fresh is not served: asked again on the request, the price given now answers
+	if got, err := r.rate(t.Context(), "k", time.Now().Add(EstimateFresh), price); err != nil ||
+		got.Cmp(big.NewRat(1, 100)) != 0 {
+		t.Fatalf("stale refusal: %v (%v), want the price given now", got, err)
 	}
 	settled(func(k *keptRate) bool { return k.refused == nil && k.rate != nil })
-	if got, err := r.rate(t.Context(), "k", time.Now(), price); err != nil || got.Cmp(big.NewRat(1, 100)) != 0 {
-		t.Fatalf("priced again: %v (%v)", got, err)
-	}
 }
 
 // Whether a new call comes past its account's lines is counted from the calls the credit holds, not read from the

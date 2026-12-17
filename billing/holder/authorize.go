@@ -69,6 +69,7 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	}
 	// kept pending before anything is taken, in the round trip that reads whether the call was let go decided
 	z := &Authorization{Hash: hash, State: authorizationPending, At: now}
+	letGo := c.lettingGo()
 	kept, decided, err := c.Store.BeginAuthorization(ctx, ref, req.CallID, req.Seq, *z, c.Remember)
 	if err != nil {
 		return contract.AuthorizeReply{}, err
@@ -121,7 +122,7 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 			Reply: contract.AuthorizeReply{GrantReply: g, SetupUntil: setupUntil}}
 	}
 	granted, err := grantWith(ctx, eng, st, c, req, now, grantOpts{lines: chain, linesUntil: setupUntil,
-		burst: &burst, decidedRead: true, decided: decided, authorized: authorized, carried: &carried})
+		burst: &burst, decidedRead: true, decided: decided, letGo: letGo, authorized: authorized, carried: &carried})
 	if err != nil {
 		return contract.AuthorizeReply{}, err // still pending: the request asked again carries it on
 	}

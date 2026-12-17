@@ -189,46 +189,77 @@ func (r *RedisCredit) authorizationKey(a contract.AccountRef, session string, se
 	return r.Prefix + "authz:" + a.Tenant + ":" + a.Account + ":" + session + ":" + strconv.Itoa(seq)
 }
 
-// BeginAuthorization implements CreditStore: SET NX GET and HGET in one pipeline.
+// fencedBegin is BeginAuthorization's write, only while the fence KEYS[1] holds ARGV[1]: the authorization KEYS[2]
+// is set to ARGV[2] (kept ARGV[3] ms, 0: for good) unless it is there; the one there ("" for none) and the decision
+// field ARGV[4] of KEYS[3] ("" for none) are returned.
+var fencedBegin = rueidis.NewLuaScript(`
+local cur = redis.call('GET', KEYS[1]) or '0'
+if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
+local old = redis.call('GET', KEYS[2])
+if not old then
+  if tonumber(ARGV[3]) > 0 then redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3]) else redis.call('SET', KEYS[2], ARGV[2]) end
+end
+return {old or '', redis.call('HGET', KEYS[3], ARGV[4]) or ''}`)
+
+// BeginAuthorization implements CreditStore: SET NX GET and HGET in one round trip (one script under a Fence).
 func (r *RedisCredit) BeginAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
 	z Authorization, keep time.Duration) (*Authorization, *Decision, error) {
 	b, err := json.Marshal(z)
 	if err != nil {
 		return nil, nil, err
 	}
-	set := r.Client.B().Set().Key(r.authorizationKey(a, session, seq)).Value(string(b)).Nx().Get()
-	var begin rueidis.Completed
-	if keep > 0 {
-		begin = set.Px(keep).Build()
+	key, field := r.authorizationKey(a, session, seq), strconv.Itoa(seq)
+	var kept, decided string
+	if gen := r.Fence.value(); gen != "" {
+		got, err := fencedBegin.Exec(ctx, r.Client, []string{r.Fence.Key, key, r.decidedKey(a, session)},
+			[]string{gen, string(b), strconv.FormatInt(keep.Milliseconds(), 10), field}).AsStrSlice()
+		if err != nil {
+			return nil, nil, fencedErr(err)
+		}
+		if len(got) != 2 {
+			return nil, nil, fmt.Errorf("authorization %s/%d: %d values back", session, seq, len(got))
+		}
+		kept, decided = got[0], got[1]
 	} else {
-		begin = set.Build()
+		set := r.Client.B().Set().Key(key).Value(string(b)).Nx().Get()
+		var begin rueidis.Completed
+		if keep > 0 {
+			begin = set.Px(keep).Build()
+		} else {
+			begin = set.Build()
+		}
+		res := r.Client.DoMulti(ctx, begin, r.Client.B().Hget().Key(r.decidedKey(a, session)).Field(field).Build())
+		for i, out := range []*string{&kept, &decided} {
+			v, err := res[i].ToString()
+			if err != nil && !rueidis.IsRedisNil(err) {
+				return nil, nil, err
+			}
+			*out = v
+		}
 	}
-	res := r.Client.DoMulti(ctx, begin,
-		r.Client.B().Hget().Key(r.decidedKey(a, session)).Field(strconv.Itoa(seq)).Build())
-	var kept *Authorization
-	if s, err := res[0].ToString(); err == nil {
-		kept = new(Authorization)
-		if err := json.Unmarshal([]byte(s), kept); err != nil {
+	var z0 *Authorization
+	if kept != "" {
+		z0 = new(Authorization)
+		if err := json.Unmarshal([]byte(kept), z0); err != nil {
 			return nil, nil, fmt.Errorf("authorization %s/%d: %w", session, seq, err)
 		}
-	} else if !rueidis.IsRedisNil(err) {
-		return nil, nil, err
 	}
-	var decided *Decision
-	if s, err := res[1].ToString(); err == nil {
-		decided = new(Decision)
-		if err := json.Unmarshal([]byte(s), decided); err != nil {
+	var d *Decision
+	if decided != "" {
+		d = new(Decision)
+		if err := json.Unmarshal([]byte(decided), d); err != nil {
 			return nil, nil, fmt.Errorf("decision of grant %s/%d: %w", session, seq, err)
 		}
-	} else if !rueidis.IsRedisNil(err) {
-		return nil, nil, err
 	}
-	return kept, decided, nil
+	return z0, d, nil
 }
 
 // PutAuthorization implements CreditStore.
 func (r *RedisCredit) PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
 	z Authorization, keep time.Duration) error {
+	if r.Fence.value() != "" { // under the fence, as the calls are
+		return r.PutCalls(ctx, nil, []authorizationWrite{{ref: a, session: session, seq: seq, z: z, keep: keep}})
+	}
 	b, err := json.Marshal(z)
 	if err != nil {
 		return err

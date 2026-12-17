@@ -596,3 +596,78 @@ func TestReadingTheCallsBackForgetsFailedWrites(t *testing.T) {
 		t.Fatal("still unstored once read back")
 	}
 }
+
+// The authorization is decided in the write that stores its grant: when that write fails the authorization stays
+// pending and nothing is answered; asked again it is decided, with the same answer, and kept for the replay window.
+func TestAnAuthorizationIsDecidedOnlyWithItsGrantStored(t *testing.T) {
+	f, _, now := authorizeFixture(t, 10, 2)
+	store := f.credit.Store.(*fakeCreditStore)
+	store.failPuts = 1
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now); err == nil {
+		t.Fatalf("answered %+v though its write failed", r)
+	}
+	kept, _, _ := store.BeginAuthorization(t.Context(), ref, "s1", 0, Authorization{}, 0)
+	if kept == nil || kept.State != authorizationPending {
+		t.Fatalf("authorization %+v, want pending", kept)
+	}
+	r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now)
+	if err != nil || r.GrantedSeconds != 60 {
+		t.Fatalf("asked again %+v (%v), want its 60 s", r, err)
+	}
+	kept, _, _ = store.BeginAuthorization(t.Context(), ref, "s1", 0, Authorization{}, 0)
+	if kept == nil || kept.State != authorizationAuthorized || kept.Reply.GrantedSeconds != 60 ||
+		!kept.Reply.SetupUntil.Equal(r.SetupUntil) {
+		t.Fatalf("authorization %+v, want authorized as answered", kept)
+	}
+	if _, ok := store.calls["s1"]; !ok {
+		t.Fatal("decided without its call stored")
+	}
+}
+
+// A decision read before the call was let go (Authorize reads it as it begins) is read again when the credit let a
+// call go since: a call let go in between keeps the answer it got, it is not granted again.
+func TestADecisionReadBeforeACallWasLetGoIsReadAgain(t *testing.T) {
+	f, _, now := authorizeFixture(t, 10, 2)
+	store := f.credit.Store.(*fakeCreditStore)
+	req := authorizeRequest("s1", 60)
+	hash, err := grantHash(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := contract.GrantReply{V: contract.Version, GrantedSeconds: 42}
+	if store.decided == nil {
+		store.decided = map[string]Decision{}
+	}
+	store.decided["platform:a:s1/0"] = Decision{Hash: hash, Reply: kept}
+	f.credit.mu.Lock()
+	f.credit.letGo++ // let go after the decision was read (as nothing)
+	f.credit.mu.Unlock()
+	got, err := f.credit.grant(t.Context(), req, *now, grantOpts{decidedRead: true, letGo: 0})
+	if err != nil || got.GrantedSeconds != 42 {
+		t.Fatalf("grant %+v (%v), want the kept answer", got, err)
+	}
+}
+
+// A later grant of a call holding lines keeps whether its first claim was a burst line.
+func TestALaterGrantKeepsTheFirstClaimsBurst(t *testing.T) {
+	f, _, now := authorizeFixture(t, 10, 2)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	burst, notBurst := true, false
+	opts := func(b *bool) grantOpts {
+		return grantOpts{lines: []contract.AccountRef{ref}, linesUntil: now.Add(time.Minute), burst: b}
+	}
+	if _, err := f.credit.grant(t.Context(), authorizeRequest("s1", 60), *now, opts(&burst)); err != nil {
+		t.Fatal(err)
+	}
+	next := authorizeRequest("s1", 60)
+	next.Seq = 1
+	if _, err := f.credit.grant(t.Context(), next, *now, opts(&notBurst)); err != nil {
+		t.Fatal(err)
+	}
+	f.credit.mu.Lock()
+	defer f.credit.mu.Unlock()
+	if c := f.credit.accounts[ref].calls["s1"]; !c.Burst {
+		t.Fatalf("call %+v, want the first claim's burst", c)
+	}
+}

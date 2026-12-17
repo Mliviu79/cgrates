@@ -185,7 +185,7 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 	}
 	ref := contract.AccountRef{Tenant: ch.Tenant, Account: ch.Account}
 	c.mu.Lock()
-	c.changed()
+	c.dirty(ref)
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {

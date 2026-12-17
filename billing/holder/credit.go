@@ -391,7 +391,6 @@ func (c *Credit) moneyOf(ctx context.Context, ref contract.AccountRef, debited D
 		}
 		if !wasDebited {
 			c.mu.Lock()
-			c.changed()
 			a, ok := c.accounts[ref]
 			var last Money
 			if ok && a.loaded {
@@ -486,7 +485,7 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef, debited D
 		return err
 	}
 	c.mu.Lock()
-	c.changed()
+	c.dirty(ref)
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -512,7 +511,6 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		}
 	}
 	c.mu.Lock()
-	c.changed()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -537,9 +535,13 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	if err := c.writes().put(ctx, call); err != nil {
 		return err
 	}
+	if granted, ok := a.calls[call.CallID]; ok {
+		c.dirtyCall(granted)
+	}
 	a.calls[call.CallID] = &call
 	a.fresh[call.CallID] = true
 	c.calls.put(ref, &call)
+	c.dirtyCall(&call)
 	return c.refresh(ctx, ref, time.Now())
 }
 
@@ -547,12 +549,12 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 // SettleGrace at most.
 func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	c.mu.Lock()
-	c.changed()
 	defer c.mu.Unlock()
 	ref, a, call, ok := c.callOf(m.CallID)
 	if !ok {
 		return nil // never answered, or already settled
 	}
+	c.dirtyCall(call)
 	ended := *call
 	ended.EndedAt = m.EndedAt
 	if err := c.writes().put(ctx, ended); err != nil {
@@ -578,12 +580,12 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return err
 	}
 	c.mu.Lock()
-	c.changed()
 	defer c.mu.Unlock()
-	ref, a, _, ok := c.callOf(callID)
+	ref, a, settled, ok := c.callOf(callID)
 	if !ok {
 		return nil
 	}
+	c.dirtyCall(settled)
 	if err := c.writes().delete(ctx, *a.calls[callID], c.Remember); err != nil {
 		return err
 	}
@@ -605,15 +607,16 @@ func (c *Credit) OnHeld(left map[heldOf]int64) {
 		return
 	}
 	c.mu.Lock()
-	c.changed()
 	defer c.mu.Unlock()
 	if c.kept == nil {
 		c.kept = make(map[string]map[contract.AccountRef]map[string]float64)
 	}
 	for h, n := range left {
-		if _, _, call, ok := c.callOf(h.Call); !ok || !call.EndedAt.IsZero() {
+		_, _, call, ok := c.callOf(h.Call)
+		if !ok || !call.EndedAt.IsZero() {
 			continue
 		}
+		c.dirtyCall(call)
 		byAccount := c.kept[h.Call]
 		if byAccount == nil {
 			byAccount = map[contract.AccountRef]map[string]float64{}
@@ -916,6 +919,33 @@ func (c *Credit) horizon() time.Duration {
 // changed says the credit's state changed: what evaluate found of every account is worked out again when next asked.
 // Under c.mu.
 func (c *Credit) changed() { c.prepGen++ }
+
+// dirty says what evaluate found of these accounts is worked out again when next asked; an account not held is
+// worked out when it is. Under c.mu.
+func (c *Credit) dirty(refs ...contract.AccountRef) {
+	for _, ref := range refs {
+		if a := c.accounts[ref]; a != nil {
+			a.prep = nil
+		}
+	}
+}
+
+// dirtyCall says a call changed: its account's evaluation, and those of the parents counting it (the one paying its
+// wholesale part, and the account's parent, which counts its calls not stamped yet), are worked out again. Under
+// c.mu.
+func (c *Credit) dirtyCall(call *Call) {
+	a := c.accounts[call.Account]
+	c.dirty(call.Account)
+	if a == nil {
+		return
+	}
+	if a.parent != nil {
+		c.dirty(*a.parent)
+	}
+	if p := payerOf(a, call); p != nil {
+		c.dirty(*p)
+	}
+}
 
 // live is what evaluate found of an account while it stands, else nil.
 func (c *Credit) live(a *account, now time.Time) *prepared {
@@ -1220,7 +1250,9 @@ func (c *Credit) ownState(ctx context.Context, ref contract.AccountRef, a *accou
 }
 
 // refresh derives the account's state and pushes it when it changed. A child's state is the worse of its own and
-// its parent's, so when a parent's own state changes every child is pushed again.
+// its parent's, so when a parent's own state changes every child is pushed again. A child's event may change its
+// parent's state too (a grant or a call of the child holds the parent's credit): the parent is judged again first,
+// so it is pushed with the event, not at the next tick.
 func (c *Credit) refresh(ctx context.Context, ref contract.AccountRef, now time.Time) error {
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -1232,14 +1264,15 @@ func (c *Credit) refresh(ctx context.Context, ref contract.AccountRef, now time.
 		return err
 	}
 	state := a.own
+	var errs []error
 	if a.parent != nil {
+		errs = append(errs, c.refresh(ctx, *a.parent, now))
 		parentOwn, err := c.ownOf(ctx, *a.parent, now)
 		if err != nil {
 			return err
 		}
 		state = worse(state, parentOwn)
 	}
-	var errs []error
 	errs = append(errs, c.push(ctx, ref, a, state, avail, now))
 	if a.own != prevOwn && prevOwn != "" {
 		errs = append(errs, c.refreshChildren(ctx, ref, a.own, now))

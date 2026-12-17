@@ -64,7 +64,7 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	}
 	ref := contract.AccountRef{Tenant: u.Tenant, Account: u.Account}
 	c.mu.Lock()
-	c.changed()
+	c.dirty(ref)
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -300,7 +300,7 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 	}
 	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	c.mu.Lock()
-	c.changed()
+	c.dirty(ref)
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -382,8 +382,9 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 
 // Release lets go of a reservation no line will use; an unknown one is already gone.
 func (c *Credit) Release(ctx context.Context, req *contract.ReleaseRequest) error {
+	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	c.mu.Lock()
-	c.changed()
+	c.dirty(ref)
 	defer c.mu.Unlock()
-	return c.Store.DropReservation(ctx, contract.AccountRef{Tenant: req.Tenant, Account: req.Account}, req.ID)
+	return c.Store.DropReservation(ctx, ref, req.ID)
 }

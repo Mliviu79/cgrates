@@ -246,12 +246,12 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 		return fmt.Errorf("%w: grant %s is not of call %s", contract.ErrInvalid, rep.GrantID, rep.CallID)
 	}
 	c.mu.Lock()
-	c.changed()
 	defer c.mu.Unlock()
 	ref, _, call, ok := c.callOf(rep.CallID)
 	if !ok {
 		return nil
 	}
+	c.dirtyCall(call)
 	if rep.Accounts != nil && !slices.Contains(rep.Accounts, ref.Account) {
 		return fmt.Errorf("%w: grant %s is not of the reporter's accounts", contract.ErrInvalid, rep.GrantID)
 	}

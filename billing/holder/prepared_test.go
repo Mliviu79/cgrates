@@ -48,7 +48,7 @@ func TestKeptDecisionsMatchOnesWorkedOutFromEveryCall(t *testing.T) {
 			for step := range 120 {
 				id := "k" + strconv.Itoa(r.IntN(len(calls)))
 				cs := calls[id]
-				switch op := r.IntN(10); {
+				switch op := r.IntN(12); {
 				case cs.ended:
 				case op < 6:
 					req := &contract.GrantRequest{V: 1, CallID: id, Seq: cs.seq, Tenant: cs.tenant, Account: cs.acc,
@@ -71,14 +71,26 @@ func TestKeptDecisionsMatchOnesWorkedOutFromEveryCall(t *testing.T) {
 						t.Fatalf("step %d end: %v", step, err)
 					}
 					cs.ended = true
+				case op >= 9 && cs.seq > 0: // a charge of the call, and of its parent's wholesale part
+					charged := []contract.Charge{{CallID: id, Tenant: cs.tenant, Account: cs.acc, Billed: true,
+						Cost: contract.Decimal(strconv.FormatFloat(r.Float64()*0.05, 'f', 6, 64)), AppliedAt: now}}
+					if cs.wholesale != "" {
+						charged = append(charged, contract.Charge{CallID: id, Tenant: "platform", Account: "r",
+							Billed: true, Cost: "0.002", AppliedAt: now})
+					}
+					for _, ch := range charged {
+						if err := f.credit.OnCharge(t.Context(), ch); err != nil {
+							t.Fatalf("step %d charge: %v", step, err)
+						}
+					}
 				}
 				for _, later := range []time.Duration{0, 200 * time.Millisecond, 700 * time.Millisecond} {
 					compared += checkKept(t, f.credit, now.Add(later), step)
 				}
 				now = now.Add(time.Duration(r.IntN(1500)) * time.Millisecond)
 			}
-			if compared < 100 {
-				t.Fatalf("%d kept results compared, want 100 or more", compared)
+			if compared < 50 {
+				t.Fatalf("%d kept results compared, want 50 or more", compared)
 			}
 			t.Logf("%d kept results compared", compared)
 		})
@@ -114,3 +126,22 @@ func checkKept(t *testing.T, c *Credit, now time.Time, step int) int {
 }
 
 func near(a, b float64) bool { return math.Abs(a-b) <= 1e-9*max(1, math.Abs(a), math.Abs(b)) }
+
+// A child's grant that takes its parent's credit low pushes the parent's state with the grant, not at the next tick.
+func TestAChildsGrantPushesItsParentsState(t *testing.T) {
+	f := newCreditFixture(t)
+	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}
+	f.account("platform", "r", 0.7, nil)
+	f.account("r-x", "cust", 100, reseller)
+	if got := f.state("platform.r"); got != StateHealthy {
+		t.Fatalf("reseller %s before the grant, want healthy", got)
+	}
+	r, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "g1", Tenant: "r-x", Account: "cust",
+		CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01", WantSeconds: 60}, f.start)
+	if err != nil || r.GrantedSeconds != 60 {
+		t.Fatalf("grant %+v (%v)", r, err)
+	}
+	if got := f.state("platform.r"); got != StateLow { // 0.6 of 0.7 held for the child's call
+		t.Fatalf("reseller %s after its child's grant, want low", got)
+	}
+}

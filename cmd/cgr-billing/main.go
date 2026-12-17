@@ -82,7 +82,8 @@ func main() {
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.StringVar(&c.entitleBucket, "entitle-bucket", "entitle", "key-value bucket of the accounts' entitlements")
-	flag.DurationVar(&c.credit.GrantWindow, "grant-window", time.Minute, "call time one grant covers")
+	flag.DurationVar(&c.credit.GrantWindow, "grant-window", 3*time.Minute,
+		"call time one grant covers for an account with no ended call yet; else its average call length")
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", 2*time.Minute, "how long an ended call's estimated cost counts")
 	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")

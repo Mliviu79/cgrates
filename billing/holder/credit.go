@@ -34,8 +34,9 @@ const (
 
 // CreditConfig sets how the credit states are derived.
 type CreditConfig struct {
-	// GrantWindow is the seconds of a call one grant covers; an account is low when what it has left would not cover
-	// one more window for each of its running calls and one new call.
+	// GrantWindow is the call time one grant covers for an account with no answered call ended yet; an account with
+	// such calls is granted its average call length instead. An account is low when what it has left would not cover
+	// one more of its grants for each of its running calls and one new call.
 	GrantWindow time.Duration
 	// Recovery is how much more than the low threshold an account needs to turn healthy again.
 	Recovery float64
@@ -110,6 +111,10 @@ type CreditStore interface {
 	PutReservation(ctx context.Context, a contract.AccountRef, id string, r Reservation) error
 	// DropReservation lets a reservation go; an unknown one is already gone.
 	DropReservation(ctx context.Context, a contract.AccountRef, id string) error
+	// CallTime reads how many answered calls of the account ended and how long they ran in all, in seconds.
+	CallTime(ctx context.Context, a contract.AccountRef) (calls int64, seconds float64, err error)
+	// AddCallTime counts an answered call of the account that ended after running seconds.
+	AddCallTime(ctx context.Context, a contract.AccountRef, seconds float64) error
 }
 
 // Publisher carries the credit states out.
@@ -145,9 +150,13 @@ type account struct {
 	soon float64
 	// lastRate is the highest rate of a call seen on the account, for the low threshold with no call running.
 	lastRate float64
-	credit   float64 // what the credits alone had left at the last evaluation
-	own      string  // the state from this account's own credit and account budgets
-	state    string  // the state pushed: the worse of its own and its parent's
+	// ended and ranFor are how many answered calls of the account ended and their call time in all, in seconds: its
+	// average call length is the call time one grant covers.
+	ended  int64
+	ranFor float64
+	credit float64 // what the credits alone had left at the last evaluation
+	own    string  // the state from this account's own credit and account budgets
+	state  string  // the state pushed: the worse of its own and its parent's
 	// resOwn and res are each budgeted resource's own state and the state pushed for it, by resource Key.
 	resOwn map[string]string
 	res    map[string]string
@@ -187,8 +196,8 @@ type Credit struct {
 	accounts map[contract.AccountRef]*account
 	calls    callIndex
 	spent    map[string]spentEntry
-	// kept is what each running call's holds have left, by call, payer and category: money its payer's balance
-	// gave up already that no line spent yet, so still the payer's to judge its credit by.
+	// kept is what each running call's holds have left, by call, payer and category: credits its payer's balance
+	// gave up already that no line spent yet, so still the payer's to judge it by.
 	kept map[string]map[contract.AccountRef]map[string]float64
 }
 
@@ -233,6 +242,9 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	}
 	if a.parent, err = c.Parents.Parent(ctx, ref.Tenant, ref.Account); err != nil {
 		return nil, err
+	}
+	if a.ended, a.ranFor, err = c.Store.CallTime(ctx, ref); err != nil {
+		return nil, fmt.Errorf("read the call time of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	money, err := c.read(ctx, ref)
 	if err != nil {
@@ -432,6 +444,15 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	if err := c.Store.PutCall(ctx, ended); err != nil {
 		return err
 	}
+	if call.EndedAt.IsZero() && !call.AnsweredAt.IsZero() && m.EndedAt.After(call.AnsweredAt) {
+		ran := m.EndedAt.Sub(call.AnsweredAt).Seconds()
+		if err := c.Store.AddCallTime(ctx, ref, ran); err != nil {
+			return err
+		}
+		if a, ok := c.accounts[ref]; ok {
+			a.ended, a.ranFor = a.ended+1, a.ranFor+ran
+		}
+	}
 	*call = ended
 	delete(c.kept, m.CallID) // its holds were let go: what they kept is back in the balance
 	return c.refresh(ctx, ref, time.Now())
@@ -629,8 +650,8 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		kept += c.keptFor(call.CallID, ref)
 		acct.maxRate = max(acct.maxRate, call.WholesaleRate)
 	}
-	// money the calls' holds set aside is still the account's until a line spends it: the credit is judged as if
-	// each line were debited on its own
+	// credits the calls' holds set aside are still the account's until a line spends them: it is judged as if each
+	// line were debited on its own
 	credit := a.balance + kept - held
 	accountUses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", now)
 	if err != nil {
@@ -707,6 +728,15 @@ func payerOf(a *account, call *Call) *contract.AccountRef {
 	return nil
 }
 
+// window is the call time, in seconds, one grant of the account covers: its average call length once answered calls
+// of it ended, else the configured grant window.
+func (c *Credit) window(a *account) float64 {
+	if a.ended > 0 {
+		return max(a.ranFor/float64(a.ended), 1)
+	}
+	return c.Config.GrantWindow.Seconds()
+}
+
 // heldSeconds is the call time counted against its account: spent since answer, and granted but not yet spent.
 func (call *Call) heldSeconds(now time.Time) float64 {
 	return call.spentSeconds(time.Time{}, now) + call.aheadSeconds(time.Time{}, now)
@@ -746,10 +776,10 @@ func (call *Call) aheadSeconds(from, now time.Time) float64 {
 }
 
 // judge derives a scope's state from what it has left. It is exhausted at 0. The low threshold covers one more grant
-// window for each running call and one new call, at the highest running rate (with none running, the highest rate the
+// window (window seconds) for each running call and one new call, at the highest running rate (with none running, the highest rate the
 // account has seen, else IdleRate); credit expiring within one window does not count towards staying healthy, and
 // turning healthy again needs Recovery times the threshold.
-func (c *Credit) judge(prev string, s scope, lastRate float64) string {
+func (c *Credit) judge(prev string, s scope, lastRate, window float64) string {
 	if s.avail <= 0 {
 		return StateExhausted
 	}
@@ -760,7 +790,7 @@ func (c *Credit) judge(prev string, s scope, lastRate float64) string {
 	if rate == 0 {
 		rate = c.Config.IdleRate
 	}
-	threshold := (s.running + 1) * rate * c.Config.GrantWindow.Seconds()
+	threshold := (s.running + 1) * rate * window
 	if prev == StateHealthy || prev == "" {
 		if s.lowAvail < threshold {
 			return StateLow
@@ -788,10 +818,11 @@ func (c *Credit) ownState(ctx context.Context, ref contract.AccountRef, a *accou
 	if err != nil {
 		return 0, err
 	}
-	a.own, a.credit = c.judge(a.own, acct, a.lastRate), credit
+	window := c.window(a)
+	a.own, a.credit = c.judge(a.own, acct, a.lastRate, window), credit
 	next := make(map[string]string, len(campScopes))
 	for id, s := range campScopes {
-		next[id] = worse(c.judge(a.resOwn[id], s, a.lastRate), a.own)
+		next[id] = worse(c.judge(a.resOwn[id], s, a.lastRate, window), a.own)
 	}
 	a.resOwn = next
 	return acct.avail, nil

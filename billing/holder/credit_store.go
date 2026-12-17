@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -226,4 +227,41 @@ func (r *RedisCredit) PutReservation(ctx context.Context, a contract.AccountRef,
 // DropReservation implements CreditStore.
 func (r *RedisCredit) DropReservation(ctx context.Context, a contract.AccountRef, id string) error {
 	return r.Client.Do(ctx, r.Client.B().Hdel().Key(r.reservationsKey(a)).Field(id).Build()).Error()
+}
+
+func (r *RedisCredit) callTimeKey(a contract.AccountRef) string {
+	return r.Prefix + "calltime:" + a.Tenant + ":" + a.Account
+}
+
+// CallTime implements CreditStore.
+func (r *RedisCredit) CallTime(ctx context.Context, a contract.AccountRef) (int64, float64, error) {
+	m, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.callTimeKey(a)).Build()).AsStrMap()
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(m) == 0 {
+		return 0, 0, nil
+	}
+	calls, err := strconv.ParseInt(m["calls"], 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("call time of %s/%s: %w", a.Tenant, a.Account, err)
+	}
+	seconds, err := strconv.ParseFloat(m["seconds"], 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("call time of %s/%s: %w", a.Tenant, a.Account, err)
+	}
+	return calls, seconds, nil
+}
+
+// AddCallTime implements CreditStore.
+func (r *RedisCredit) AddCallTime(ctx context.Context, a contract.AccountRef, seconds float64) error {
+	key := r.callTimeKey(a)
+	for _, err := range r.Client.DoMulti(ctx,
+		r.Client.B().Hincrby().Key(key).Field("calls").Increment(1).Build(),
+		r.Client.B().Hincrbyfloat().Key(key).Field("seconds").Increment(seconds).Build()) {
+		if err := err.Error(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -138,6 +138,7 @@ func TestAResourceBudgetStopsOnlyItsCalls(t *testing.T) {
 
 func TestChargesCountOnceAgainstBudgetsAndWarn(t *testing.T) {
 	f := newCreditFixture(t)
+	f.credit.Config.GrantWindow = 3 * time.Minute // a grant may cover all the call time the credits leave
 	f.budgets("platform", "a", 100,
 		contract.Budget{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodCycle, WarnAt: []int{50, 90}},
 		contract.Budget{Scope: contract.ScopeResource, Kind: "campaign", ID: "x", Amount: "4",
@@ -237,6 +238,7 @@ func TestCycleBudgetsFollowTheAccountsCycle(t *testing.T) {
 
 func TestALateChargeCountsInTheBudgetPeriodItIsDeductedIn(t *testing.T) {
 	f := newCreditFixture(t)
+	f.credit.Config.GrantWindow = 3 * time.Minute // a grant may cover all the call time the credits leave
 	f.budgets("platform", "a", 100,
 		contract.Budget{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodDay})
 	if err := f.credit.OnCharge(t.Context(), contract.Charge{V: 1, Key: "late", Layer: contract.LayerOwn,

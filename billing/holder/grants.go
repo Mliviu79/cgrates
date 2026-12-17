@@ -94,7 +94,8 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 	case seconds <= 0:
 		reply.Refused = contract.RefusedBudget
 	default:
-		granted := min(seconds, req.WantSeconds, limitSeconds)
+		// one grant covers the account's typical call at most: the low threshold counts one such grant per call
+		granted := min(seconds, req.WantSeconds, limitSeconds, int(math.Ceil(c.window(a))))
 		from := now
 		if call.GrantedUntil.After(now) {
 			from = call.GrantedUntil
@@ -102,7 +103,8 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		reply.GrantID = req.CallID + "/" + strconv.Itoa(req.Seq)
 		reply.GrantedSeconds = granted
 		reply.ValidUntil = from.Add(time.Duration(granted) * time.Second)
-		reply.Final = granted < req.WantSeconds
+		// final only when the credit or a limit ran short, not when the grant covers one typical call
+		reply.Final = granted < min(req.WantSeconds, int(math.Ceil(c.window(a))))
 		next.GrantedUntil = reply.ValidUntil
 		if next.GrantedFrom.IsZero() {
 			next.GrantedFrom = from

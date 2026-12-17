@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strconv"
 	"testing"
 	"time"
 
@@ -26,12 +27,25 @@ type fakeCreditStore struct {
 	reads int
 	// seenFor is how long each counted charge is remembered, as asked
 	seenFor []time.Duration
+	// callTime is how many answered calls of each account ended and their call time in all
+	callTime map[contract.AccountRef][2]float64
 }
 
 func newFakeCreditStore() *fakeCreditStore {
 	return &fakeCreditStore{calls: map[string]Call{}, settings: map[contract.AccountRef]Settings{},
 		spent: map[string]float64{}, seen: map[string]bool{}, over: map[string]float64{},
-		reserved: map[contract.AccountRef]map[string]Reservation{}}
+		reserved: map[contract.AccountRef]map[string]Reservation{}, callTime: map[contract.AccountRef][2]float64{}}
+}
+
+func (s *fakeCreditStore) CallTime(_ context.Context, a contract.AccountRef) (int64, float64, error) {
+	t := s.callTime[a]
+	return int64(t[0]), t[1], nil
+}
+
+func (s *fakeCreditStore) AddCallTime(_ context.Context, a contract.AccountRef, seconds float64) error {
+	t := s.callTime[a]
+	s.callTime[a] = [2]float64{t[0] + 1, t[1] + seconds}
+	return nil
 }
 
 func (s *fakeCreditStore) Spent(_ context.Context, key string) (float64, error) {
@@ -488,7 +502,8 @@ func TestANewPlanReachesTheEntitlementThoughTheStateStays(t *testing.T) {
 
 func TestACallRunsOutTheGrantThatTookTheLastCredit(t *testing.T) {
 	f := newCreditFixture(t)
-	f.account("platform", "a", 1, nil) // 100 s at 0.01/s
+	f.credit.Config.GrantWindow = 3 * time.Minute // a grant may cover all the call time the credits leave
+	f.account("platform", "a", 1, nil)            // 100 s at 0.01/s
 	f.answer("g1", "platform", "a", "0.01")
 	reply, err := f.credit.Grant(t.Context(), grantRequest(0, 100), f.start)
 	if err != nil || reply.GrantedSeconds != 100 {
@@ -732,13 +747,14 @@ func TestGrantedTimeIsHeldUntilTheCallIsKnownAnswered(t *testing.T) {
 	}
 }
 
-// Money a call's holds set aside and no line spent yet is still its payer's: the credit judges the account as if each
-// line were debited on its own, neither poorer by the hold nor richer.
-func TestMoneyAHoldSetAsideIsStillTheAccounts(t *testing.T) {
+// Credits a call's holds set aside and no line spent yet are still its payer's: the account is judged as if each line
+// were debited on its own, neither poorer by the hold nor richer.
+func TestCreditsAHoldSetAsideAreStillTheAccounts(t *testing.T) {
 	f := newCreditFixture(t)
-	f.account("platform", "a", 1, nil) // 100 s at 0.01/s
+	f.credit.Config.GrantWindow = 3 * time.Minute // a grant may cover all the call time the credits leave
+	f.account("platform", "a", 1, nil)            // 100 s at 0.01/s
 	f.answer("g0", "platform", "a", "0.01")
-	// the call's first line held 0.10 and spent 0.02 of it
+	// the call's first line held 0.10 credits and spent 0.02 of them
 	f.eng.balances["platform/a"] = 0.90
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
 	f.credit.OnHeld(map[heldOf]int64{{Call: "g0", Account: ref, Category: "input_tokens"}: 80_000_000})
@@ -750,5 +766,34 @@ func TestMoneyAHoldSetAsideIsStillTheAccounts(t *testing.T) {
 	r, err := f.credit.Grant(t.Context(), other, f.start.Add(10*time.Second))
 	if err != nil || r.GrantedSeconds != 88 {
 		t.Fatalf("grant %+v (%v), want 88 s: 0.98 left less the 0.10 the running call spent in 10 s", r, err)
+	}
+}
+
+// One grant covers the account's typical call: its average call length once answered calls of it ended, else the
+// configured window. A grant cut to it is not final: the call asks again. The low threshold counts the same window.
+func TestAGrantCoversTheAccountsTypicalCall(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 10, nil) // 1,000 s at 0.01/s
+	if r, err := f.credit.Grant(t.Context(), grantRequest(0, 600), f.start); err != nil || r.GrantedSeconds != 60 ||
+		r.Final {
+		t.Fatalf("grant with no call history %+v (%v), want the 60 s window, not final", r, err)
+	}
+	// two answered calls ended after 20 s and 40 s: the account's calls run 30 s
+	for i, ran := range []int{20, 40} {
+		id := "done" + strconv.Itoa(i)
+		f.answer(id, "platform", "a", "0.01")
+		if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: id,
+			EndedAt: f.start.Add(time.Duration(ran) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := grantRequest(0, 600)
+	other.CallID = "g2"
+	if r, err := f.credit.Grant(t.Context(), other, f.start); err != nil || r.GrantedSeconds != 30 || r.Final {
+		t.Fatalf("grant after two calls of 20 and 40 s %+v (%v), want 30 s, not final", r, err)
+	}
+	if n, secs, _ := f.credit.Store.CallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); n != 2 ||
+		secs != 60 {
+		t.Fatalf("call time kept %d calls, %v s; want 2, 60", n, secs)
 	}
 }

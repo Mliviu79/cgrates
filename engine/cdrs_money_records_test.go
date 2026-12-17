@@ -22,6 +22,8 @@ type storeFailing struct {
 	*InternalDB
 	fail   bool
 	refuse error
+	// fromRecord makes the rater answer debits from a money record of an earlier request
+	fromRecord bool
 }
 
 func (db *storeFailing) SetCDR(cdr *CDR, allowUpdate bool) error {
@@ -57,6 +59,9 @@ func moneyRecordsCDRServer(t *testing.T, name string) (*CDRServer, *storeFailing
 							BalanceInfo: &DebitInfo{AccountID: "cgrates.org:1001",
 								Monetary: &MonetaryInfo{UUID: "money", Value: 9}}}},
 					}},
+					AccountSummary: &AccountSummary{Tenant: "cgrates.org", AccountID: "1001",
+						BalanceSummaries: BalanceSummaries{{UUID: "money", ID: "money", Type: utils.MetaMonetary, Value: 9}}},
+					FromRecord: stor.fromRecord,
 				}
 				return nil
 			},
@@ -133,5 +138,22 @@ func TestCDRsARefusedRatingKeepsTheStoredCDR(t *testing.T) {
 	}
 	if cdrs[0].Cost != 1 || cdrs[0].ExtraInfo != "" {
 		t.Fatalf("stored CDR cost %v, extra info %q: want the rated one (cost 1) kept", cdrs[0].Cost, cdrs[0].ExtraInfo)
+	}
+}
+
+// A debit made by the request marks its rated event as telling the account's balance now; a debit answered from an
+// earlier request's money record carries the account as it was then, and is not marked.
+func TestCDRsOnlyADebitMadeNowTellsTheBalance(t *testing.T) {
+	for _, fromRecord := range []bool{false, true} {
+		cdrS, stor, _, _ := moneyRecordsCDRServer(t, "freshBalance")
+		stor.fromRecord = fromRecord
+		evs, err := cdrS.processEvents(moneyRecordsEvent(), &cdrProcessingArgs{ralS: true, store: true, reprocess: true})
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("events %v (%v)", evs, err)
+		}
+		fresh, _ := evs[0].Event[FreshBalance].(bool)
+		if fresh == fromRecord {
+			t.Errorf("answered from a record %v: marked fresh %v", fromRecord, fresh)
+		}
 	}
 }

@@ -83,7 +83,13 @@ type CDR struct {
 	Cost          float64           //
 	CostDetails   *EventCost        // Attach the cost details to CDR when possible
 	chargedBefore bool              // its cost was debited before this request: never refunded by it
+	debitedNow    bool              // debited by this request: its cost details' account summary is the account now
 }
+
+// FreshBalance names the event field of a rated CDR's event that is true when its cost was debited by the request
+// that rated it, so the account summary in its cost details is the account as that debit left it. A debit answered
+// from an earlier request's money record carries the account as it was then, and is not marked.
+const FreshBalance = "BalanceFresh"
 
 type CompressedCostCDR struct {
 	CGRID                 string

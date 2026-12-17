@@ -312,6 +312,10 @@ func (b *Balance) AsBalanceSummary(typ string) *BalanceSummary {
 		Disabled: b.Disabled,
 		Factors:  b.Factors,
 	}
+	if !b.ExpirationDate.IsZero() {
+		at := b.ExpirationDate
+		bd.Expires = &at
+	}
 	if bd.ID == "" {
 		bd.ID = b.Uuid
 	}
@@ -432,6 +436,8 @@ type BalanceSummary struct {
 	Weight   float64 `json:",omitempty"`
 	Disabled bool
 	Factors  ValueFactors `json:",omitempty"`
+	// Expires is when the balance expires, nil for never
+	Expires *time.Time `json:",omitempty"`
 }
 
 // BalanceSummaries is a list of BalanceSummaries

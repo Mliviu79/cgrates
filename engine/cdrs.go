@@ -229,6 +229,7 @@ func (cdrS *CDRServer) rateCDR(cdr *CDRWithAPIOpts) ([]*CDR, error) {
 		cdr.Cost = qryCC.Cost
 		cdr.CostDetails = NewEventCostFromCallCost(qryCC, cdr.CGRID, cdr.RunID)
 		cdr.chargedBefore = qryCC.FromRecord
+		cdr.debitedNow = !qryCC.FromRecord && cdr.CostDetails != nil && cdr.CostDetails.AccountSummary != nil
 	}
 	cdr.CostDetails.Compute()
 	return []*CDR{cdr.CDR}, nil
@@ -770,6 +771,9 @@ func (cdrS *CDRServer) processEvents(evs []*utils.CGREvent, args *cdrProcessingA
 			for j, rtCDR := range rtCDRs {
 				cgrEv := rtCDR.AsCGREvent()
 				cgrEv.APIOpts = cgrEvs[i].APIOpts
+				if rtCDR.debitedNow {
+					cgrEv.Event[FreshBalance] = true
+				}
 				if j == 0 { // the first CDR will replace the events we got already as a small optimization
 					cdrs[i] = rtCDR
 					cgrEvs[i] = cgrEv

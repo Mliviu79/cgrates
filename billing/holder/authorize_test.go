@@ -246,6 +246,15 @@ func (s *cutStore) PutCall(ctx context.Context, c Call) error {
 	return s.CreditStore.PutCall(ctx, c)
 }
 
+func (s *cutStore) BeginAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
+	z Authorization, keep time.Duration,
+) (*Authorization, *Decision, error) {
+	if s.putAuthorization--; s.putAuthorization == 0 {
+		return nil, nil, errCut
+	}
+	return s.CreditStore.BeginAuthorization(ctx, a, session, seq, z, keep)
+}
+
 func (s *cutStore) PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
 	z Authorization, keep time.Duration,
 ) error {

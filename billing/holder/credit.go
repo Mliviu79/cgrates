@@ -140,8 +140,11 @@ type CreditStore interface {
 	DeleteCall(ctx context.Context, c Call, keep time.Duration) error
 	// Decided reads the decision a grant of a call let go was answered with; nil for none.
 	Decided(ctx context.Context, a contract.AccountRef, callID string, seq int) (*Decision, error)
-	// Authorization reads a session's authorization (Authorize) by its key; nil for none.
-	Authorization(ctx context.Context, a contract.AccountRef, session string, seq int) (*Authorization, error)
+	// BeginAuthorization keeps z as a session's authorization (Authorize) for keep (0: for good) unless one is kept
+	// already, which it returns (nil when z was kept), and reads the decision of the session's grant seq of a call
+	// let go (Decided), all in one round trip.
+	BeginAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int, z Authorization,
+		keep time.Duration) (kept *Authorization, decided *Decision, err error)
 	// PutAuthorization keeps a session's authorization for keep (0: for good).
 	PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int, z Authorization,
 		keep time.Duration) error

@@ -52,17 +52,29 @@ func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	return calls, nil
 }
 
-// fencedHset sets fields of KEYS[2] (ARGV[2..] field, value pairs) only while the fence KEYS[1] holds ARGV[1].
+// fencedHset sets fields of KEYS[2] (ARGV[3..] field, value pairs, ARGV[2] of them) and keeps the authorizations
+// KEYS[3..] (after the pairs, a value and milliseconds to keep it, 0: for good, for each), only while the fence
+// KEYS[1] holds ARGV[1].
 var fencedHset = rueidis.NewLuaScript(`
 local cur = redis.call('GET', KEYS[1]) or '0'
 if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
-return redis.call('HSET', KEYS[2], unpack(ARGV, 2))`)
+local n = tonumber(ARGV[2])
+if n > 0 then redis.call('HSET', KEYS[2], unpack(ARGV, 3, 2 + 2 * n)) end
+local at = 3 + 2 * n
+for i = 3, #KEYS do
+  local keep = tonumber(ARGV[at + 1])
+  if keep > 0 then redis.call('SET', KEYS[i], ARGV[at], 'PX', keep) else redis.call('SET', KEYS[i], ARGV[at]) end
+  at = at + 2
+end
+return 'OK'`)
 
 // PutCall implements CreditStore.
-func (r *RedisCredit) PutCall(ctx context.Context, c Call) error { return r.PutCalls(ctx, []Call{c}) }
+func (r *RedisCredit) PutCall(ctx context.Context, c Call) error {
+	return r.PutCalls(ctx, []Call{c}, nil)
+}
 
-// PutCalls writes many calls in one round trip.
-func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call) error {
+// PutCalls writes many calls, and the authorizations decided with them, in one atomic round trip.
+func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call, auths []authorizationWrite) error {
 	pairs := make([]string, 0, 2*len(calls))
 	for _, c := range calls {
 		s, err := marshalCall(c)
@@ -71,15 +83,44 @@ func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call) error {
 		}
 		pairs = append(pairs, c.CallID, s)
 	}
+	keys := make([]string, 0, len(auths))
+	values := make([]string, 0, 2*len(auths))
+	for _, a := range auths {
+		b, err := json.Marshal(a.z)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, r.authorizationKey(a.ref, a.session, a.seq))
+		values = append(values, string(b), strconv.FormatInt(a.keep.Milliseconds(), 10))
+	}
 	if gen := r.Fence.value(); gen != "" {
-		return fencedErr(fencedHset.Exec(ctx, r.Client, []string{r.Fence.Key, r.Prefix + "calls"},
-			append([]string{gen}, pairs...)).Error())
+		args := append(append([]string{gen, strconv.Itoa(len(calls))}, pairs...), values...)
+		return fencedErr(fencedHset.Exec(ctx, r.Client, append([]string{r.Fence.Key, r.Prefix + "calls"}, keys...),
+			args).Error())
 	}
-	hset := r.Client.B().Hset().Key(r.Prefix + "calls").FieldValue()
-	for i := 0; i < len(pairs); i += 2 {
-		hset = hset.FieldValue(pairs[i], pairs[i+1])
+	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
+	if len(pairs) > 0 {
+		hset := r.Client.B().Hset().Key(r.Prefix + "calls").FieldValue()
+		for i := 0; i < len(pairs); i += 2 {
+			hset = hset.FieldValue(pairs[i], pairs[i+1])
+		}
+		cmds = append(cmds, hset.Build())
 	}
-	return r.Client.Do(ctx, hset.Build()).Error()
+	for i, a := range auths {
+		set := r.Client.B().Set().Key(keys[i]).Value(values[2*i])
+		if a.keep > 0 {
+			cmds = append(cmds, set.Px(a.keep).Build())
+		} else {
+			cmds = append(cmds, set.Build())
+		}
+	}
+	cmds = append(cmds, r.Client.B().Exec().Build())
+	for _, res := range r.Client.DoMulti(ctx, cmds...) {
+		if err := res.Error(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fencedErr names a write the fence refused as utils.ErrMoneyFenced.
@@ -148,21 +189,41 @@ func (r *RedisCredit) authorizationKey(a contract.AccountRef, session string, se
 	return r.Prefix + "authz:" + a.Tenant + ":" + a.Account + ":" + session + ":" + strconv.Itoa(seq)
 }
 
-// Authorization implements CreditStore: kept under Prefix+"authz:"+tenant+":"+account+":"+session+":"+seq.
-func (r *RedisCredit) Authorization(ctx context.Context, a contract.AccountRef, session string, seq int) (
-	*Authorization, error) {
-	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.authorizationKey(a, session, seq)).Build()).ToString()
-	if rueidis.IsRedisNil(err) {
-		return nil, nil
-	}
+// BeginAuthorization implements CreditStore: SET NX GET and HGET in one pipeline.
+func (r *RedisCredit) BeginAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
+	z Authorization, keep time.Duration) (*Authorization, *Decision, error) {
+	b, err := json.Marshal(z)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var z Authorization
-	if err := json.Unmarshal([]byte(s), &z); err != nil {
-		return nil, fmt.Errorf("authorization %s/%d: %w", session, seq, err)
+	set := r.Client.B().Set().Key(r.authorizationKey(a, session, seq)).Value(string(b)).Nx().Get()
+	var begin rueidis.Completed
+	if keep > 0 {
+		begin = set.Px(keep).Build()
+	} else {
+		begin = set.Build()
 	}
-	return &z, nil
+	res := r.Client.DoMulti(ctx, begin,
+		r.Client.B().Hget().Key(r.decidedKey(a, session)).Field(strconv.Itoa(seq)).Build())
+	var kept *Authorization
+	if s, err := res[0].ToString(); err == nil {
+		kept = new(Authorization)
+		if err := json.Unmarshal([]byte(s), kept); err != nil {
+			return nil, nil, fmt.Errorf("authorization %s/%d: %w", session, seq, err)
+		}
+	} else if !rueidis.IsRedisNil(err) {
+		return nil, nil, err
+	}
+	var decided *Decision
+	if s, err := res[1].ToString(); err == nil {
+		decided = new(Decision)
+		if err := json.Unmarshal([]byte(s), decided); err != nil {
+			return nil, nil, fmt.Errorf("decision of grant %s/%d: %w", session, seq, err)
+		}
+	} else if !rueidis.IsRedisNil(err) {
+		return nil, nil, err
+	}
+	return kept, decided, nil
 }
 
 // PutAuthorization implements CreditStore.

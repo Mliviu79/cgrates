@@ -288,7 +288,7 @@ func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	}
 	stale := call
 	stale.Rate = 9
-	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}); !errors.Is(err,
+	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}, nil); !errors.Is(err,
 		utils.ErrMoneyFenced) {
 		t.Fatalf("older lease's write: %v, want fenced", err)
 	}
@@ -307,7 +307,7 @@ func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	if err := client.Do(ctx, client.B().Del().Key(prefix+"fence").Build()).Error(); err != nil {
 		t.Fatal(err) // Redis lost the fence altogether
 	}
-	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}); !errors.Is(err,
+	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}, nil); !errors.Is(err,
 		utils.ErrMoneyFenced) {
 		t.Fatalf("older lease's write once Redis lost the fence: %v, want fenced", err)
 	}
@@ -321,5 +321,61 @@ func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	}
 	if calls, err := current.Calls(ctx); err != nil || len(calls) != 1 || calls[0].Rate != 0.01 {
 		t.Fatalf("calls %+v (%v), want c1 as the current lease wrote it", calls, err)
+	}
+}
+
+// An authorization is begun once: asked again, the kept one comes back with the decision of a call let go, in one
+// round trip; decided with its grant, it is stored in the call's own write, fenced or not.
+func TestRedisBeginsAnAuthorizationOnceAndDecidesItWithTheCall(t *testing.T) {
+	ctx := t.Context()
+	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, fenced := range []bool{false, true} {
+		prefix := "authz_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
+		r := &RedisCredit{Client: client, Prefix: prefix}
+		if fenced {
+			r.Fence = &Fence{Client: client, Key: prefix + "fence"}
+			if err := r.Fence.Raise(ctx, 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+		pending := Authorization{Hash: "h1", State: authorizationPending, At: time.Unix(100, 0).UTC()}
+		kept, decided, err := r.BeginAuthorization(ctx, ref, "s1", 0, pending, time.Hour)
+		if err != nil || kept != nil || decided != nil {
+			t.Fatalf("first begin: %+v %+v (%v), want kept now", kept, decided, err)
+		}
+		other := pending
+		other.Hash = "h2"
+		if kept, _, err = r.BeginAuthorization(ctx, ref, "s1", 0, other, time.Hour); err != nil || kept == nil ||
+			kept.Hash != "h1" {
+			t.Fatalf("begun again: %+v (%v), want the first kept", kept, err)
+		}
+		if ttl, err := client.Do(ctx, client.B().Pttl().Key(r.authorizationKey(ref, "s1", 0)).Build()).AsInt64(); err != nil ||
+			ttl <= 0 {
+			t.Fatalf("kept for %d ms (%v), want the replay window", ttl, err)
+		}
+		authorized := pending
+		authorized.State = authorizationAuthorized
+		authorized.Reply.GrantedSeconds = 60
+		call := Call{CallID: "s1", Account: ref, Rate: 0.01}
+		if err := r.PutCalls(ctx, []Call{call}, []authorizationWrite{{ref: ref, session: "s1", z: authorized,
+			keep: time.Hour}}); err != nil {
+			t.Fatalf("fenced %v: %v", fenced, err)
+		}
+		kept, _, err = r.BeginAuthorization(ctx, ref, "s1", 0, pending, time.Hour)
+		if err != nil || kept == nil || kept.State != authorizationAuthorized || kept.Reply.GrantedSeconds != 60 {
+			t.Fatalf("fenced %v: after the call's write %+v (%v), want authorized", fenced, kept, err)
+		}
+		if calls, err := r.Calls(ctx); err != nil || len(calls) != 1 {
+			t.Fatalf("fenced %v: calls %+v (%v)", fenced, calls, err)
+		}
+		if err := r.DeleteCall(ctx, call, time.Hour); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

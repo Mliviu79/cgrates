@@ -39,6 +39,14 @@ type grantOpts struct {
 	linesUntil time.Time
 	// burst is what the line claimed says of the call: one of its plan's burst lines (Authorize); nil without lines
 	burst *bool
+	// decidedRead: decided is the decision of this grant of a call let go, as read already (Authorize reads it in
+	// the round trip that begins the authorization)
+	decidedRead bool
+	decided     *Decision
+	// authorized is the authorization a grant not refused stands for (Authorize): written with the call, in the same
+	// write, so the authorization is decided once the grant is stored. carried is set when it was.
+	authorized func(contract.GrantReply) Authorization
+	carried    *bool
 }
 
 func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time.Time, o grantOpts,
@@ -47,7 +55,13 @@ func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time
 	d, err := c.decideGrant(ctx, req, now, o)
 	var stored <-chan error
 	if err == nil && d.write != nil {
-		stored = c.writes().enqueue(callWrite{call: *d.write})
+		cw := callWrite{call: *d.write}
+		if o.authorized != nil && d.reply.Refused == "" {
+			cw.auths = []authorizationWrite{{ref: contract.AccountRef{Tenant: req.Tenant, Account: req.Account},
+				session: req.CallID, seq: req.Seq, z: o.authorized(d.reply), keep: c.Remember}}
+			*o.carried = true
+		}
+		stored = c.writes().enqueue(cw)
 	}
 	c.mu.Unlock()
 	if stored == nil {
@@ -99,8 +113,8 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
 		// a call let go keeps its grants' answers for the replay window: a late repeat gets its answer
-		var kept *Decision
-		if !o.unheld {
+		kept := o.decided
+		if !o.unheld && !o.decidedRead {
 			if kept, err = c.Store.Decided(ctx, ref, req.CallID, req.Seq); err != nil {
 				return grantDecision{}, err
 			}

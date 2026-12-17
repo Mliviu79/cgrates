@@ -67,16 +67,17 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	if err != nil {
 		return contract.AuthorizeReply{}, err
 	}
-	z, err := c.Store.Authorization(ctx, ref, req.CallID, req.Seq)
+	// kept pending before anything is taken, in the round trip that reads whether the call was let go decided
+	z := &Authorization{Hash: hash, State: authorizationPending, At: now}
+	kept, decided, err := c.Store.BeginAuthorization(ctx, ref, req.CallID, req.Seq, *z, c.Remember)
 	if err != nil {
 		return contract.AuthorizeReply{}, err
 	}
+	if kept != nil {
+		z = kept
+	}
 	switch {
-	case z == nil:
-		z = &Authorization{Hash: hash, State: authorizationPending, At: now}
-		if err := c.Store.PutAuthorization(ctx, ref, req.CallID, req.Seq, *z, c.Remember); err != nil {
-			return contract.AuthorizeReply{}, err
-		}
+	case kept == nil:
 	case z.Hash != hash:
 		return deny(contract.RefusedInvalid), fmt.Errorf("%w: authorization %s/%d", ErrGrantReused, req.CallID,
 			req.Seq)
@@ -114,8 +115,13 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	case err != nil:
 		return contract.AuthorizeReply{}, err
 	}
+	var carried bool
+	authorized := func(g contract.GrantReply) Authorization {
+		return Authorization{Hash: z.Hash, State: authorizationAuthorized, At: z.At,
+			Reply: contract.AuthorizeReply{GrantReply: g, SetupUntil: setupUntil}}
+	}
 	granted, err := grantWith(ctx, eng, st, c, req, now, grantOpts{lines: chain, linesUntil: setupUntil,
-		burst: &burst})
+		burst: &burst, decidedRead: true, decided: decided, authorized: authorized, carried: &carried})
 	if err != nil {
 		return contract.AuthorizeReply{}, err // still pending: the request asked again carries it on
 	}
@@ -128,7 +134,11 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	if err := c.holdLines(ctx, ref, req.CallID, chain, setupUntil, burst); err != nil {
 		return contract.AuthorizeReply{}, err
 	}
-	return decide(contract.AuthorizeReply{GrantReply: granted, SetupUntil: setupUntil}, authorizationAuthorized)
+	reply := contract.AuthorizeReply{GrantReply: granted, SetupUntil: setupUntil}
+	if carried { // decided in the write that stored the grant
+		return reply, nil
+	}
+	return decide(reply, authorizationAuthorized)
 }
 
 // holdLines records the lines a call holds and until when.

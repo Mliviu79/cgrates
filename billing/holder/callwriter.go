@@ -6,6 +6,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
 )
 
 // maxCallWrites bounds the calls one write takes; the rest go in the next.
@@ -39,11 +41,22 @@ type callWrite struct {
 	delete bool
 	keep   time.Duration
 	done   []chan error // the writes this one stores: a call's later state holds its earlier one
+	// auths are authorizations stored in the same write as the call (Authorize's decision with its grant)
+	auths []authorizationWrite
 }
 
-// callPutter is a CreditStore that writes many calls in one round trip.
+// authorizationWrite is a session's authorization to keep (CreditStore.PutAuthorization).
+type authorizationWrite struct {
+	ref     contract.AccountRef
+	session string
+	seq     int
+	z       Authorization
+	keep    time.Duration
+}
+
+// callPutter is a CreditStore that writes many calls, and authorizations with them, in one atomic round trip.
 type callPutter interface {
-	PutCalls(ctx context.Context, calls []Call) error
+	PutCalls(ctx context.Context, calls []Call, auths []authorizationWrite) error
 }
 
 func newCallWriter(store CreditStore, refence func(context.Context) error) *callWriter {
@@ -114,6 +127,7 @@ func (w *callWriter) enqueue(cw callWrite) <-chan error {
 	w.mu.Lock()
 	if was, ok := w.pending[cw.call.CallID]; ok {
 		cw.done = was.done
+		cw.auths = append(was.auths, cw.auths...)
 	} else {
 		w.order = append(w.order, cw.call.CallID)
 	}
@@ -179,18 +193,25 @@ func (w *callWriter) store1(batch []callWrite) error {
 	ctx, cancel := context.WithTimeout(context.Background(), callWriteTimeout)
 	defer cancel()
 	var puts []Call
+	var auths []authorizationWrite
 	for _, cw := range batch {
 		if !cw.delete {
 			puts = append(puts, cw.call)
 		}
+		auths = append(auths, cw.auths...)
 	}
-	if p, ok := w.store.(callPutter); ok && len(puts) > 1 {
-		if err := p.PutCalls(ctx, puts); err != nil {
+	if p, ok := w.store.(callPutter); ok && (len(puts) > 1 || len(auths) > 0) {
+		if err := p.PutCalls(ctx, puts, auths); err != nil {
 			return err
 		}
 	} else {
 		for _, c := range puts {
 			if err := w.store.PutCall(ctx, c); err != nil {
+				return err
+			}
+		}
+		for _, a := range auths { // after the calls: an authorization stored stands for its grant stored
+			if err := w.store.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep); err != nil {
 				return err
 			}
 		}

@@ -140,12 +140,13 @@ func (s *fakeCreditStore) DeleteCall(_ context.Context, c Call, _ time.Duration)
 	return nil
 }
 
-func (s *fakeCreditStore) Authorization(_ context.Context, a contract.AccountRef, session string, seq int) (
-	*Authorization, error) {
-	if z, ok := s.authorizations[a.Tenant+":"+a.Account+":"+session+"/"+strconv.Itoa(seq)]; ok {
-		return &z, nil
+func (s *fakeCreditStore) BeginAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
+	z Authorization, keep time.Duration) (*Authorization, *Decision, error) {
+	decided, _ := s.Decided(ctx, a, session, seq)
+	if kept, ok := s.authorizations[a.Tenant+":"+a.Account+":"+session+"/"+strconv.Itoa(seq)]; ok {
+		return &kept, decided, nil
 	}
-	return nil, nil
+	return nil, decided, s.PutAuthorization(ctx, a, session, seq, z, keep)
 }
 
 func (s *fakeCreditStore) PutAuthorization(_ context.Context, a contract.AccountRef, session string, seq int,

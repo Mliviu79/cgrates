@@ -567,16 +567,25 @@ func (h *Holder) forget() {
 func grant(ctx context.Context, eng Engine, st state, c *Credit, req *contract.GrantRequest,
 	now time.Time,
 ) (contract.GrantReply, error) {
-	reply, err := c.Grant(ctx, req, now)
+	return grantWith(ctx, eng, st, c, req, now, grantOpts{})
+}
+
+// grantWith is grant with what the one asking knows already (grantOpts).
+func grantWith(ctx context.Context, eng Engine, st state, c *Credit, req *contract.GrantRequest,
+	now time.Time, o grantOpts,
+) (contract.GrantReply, error) {
+	reply, err := c.grant(ctx, req, now, o)
 	if !errors.Is(err, errNotHeld) {
 		return reply, err
 	}
-	if err := stampGrant(ctx, eng, st, req); errors.Is(err, errRefused) {
+	s, err := stampGrant(ctx, eng, st, req)
+	if errors.Is(err, errRefused) {
 		return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}, nil
 	} else if err != nil {
 		return contract.GrantReply{V: contract.Version}, err
 	}
-	return c.Grant(ctx, req, now)
+	o.unheld, o.stamp = true, &s
+	return c.grant(ctx, req, now, o)
 }
 
 // answerGrants answers grant requests and reports, reservations and releases, until the subscriptions are closed.

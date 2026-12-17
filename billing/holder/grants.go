@@ -24,6 +24,23 @@ import (
 // req.Rate is read only for a call it does not hold yet: without one such a call is refused with errNotHeld. A request
 // repeated with other content than its first is refused as invalid, with ErrGrantReused.
 func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time.Time) (contract.GrantReply, error) {
+	return c.grant(ctx, req, now, grantOpts{})
+}
+
+// grantOpts is what the one asking a grant knows already, so the grant does not read it again.
+type grantOpts struct {
+	// unheld: the call was found neither held nor let go an instant before (its first grant asked without a rate);
+	// it is not looked for among the calls let go again: one that is held meanwhile is found held
+	unheld bool
+	// stamp is the call's stamp as just read or made, for its parent
+	stamp *Stamp
+	// lines and linesUntil are recorded on the call with a grant that is not refused (Authorize)
+	lines      []contract.AccountRef
+	linesUntil time.Time
+}
+
+func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time.Time, o grantOpts,
+) (contract.GrantReply, error) {
 	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -48,9 +65,11 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
 		// a call let go keeps its grants' answers for the replay window: a late repeat gets its answer
-		kept, err := c.Store.Decided(ctx, ref, req.CallID, req.Seq)
-		if err != nil {
-			return contract.GrantReply{}, err
+		var kept *Decision
+		if !o.unheld {
+			if kept, err = c.Store.Decided(ctx, ref, req.CallID, req.Seq); err != nil {
+				return contract.GrantReply{}, err
+			}
 		}
 		if kept != nil {
 			if kept.Hash != hash {
@@ -71,7 +90,9 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 				return contract.GrantReply{}, fmt.Errorf("wholesale_rate: %w", err)
 			}
 		}
-		if call.Parent, err = c.stampedParent(ctx, a, req.CallID); err != nil {
+		if o.stamp != nil {
+			call.Parent = o.stamp.Parent
+		} else if call.Parent, err = c.stampedParent(ctx, a, req.CallID); err != nil {
 			return contract.GrantReply{}, err
 		}
 	}
@@ -156,6 +177,9 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		next.GrantHashes[k] = v
 	}
 	next.GrantHashes[req.Seq] = hash
+	if reply.Refused == "" && len(o.lines) != 0 {
+		next.Lines, next.LeaseUntil = o.lines, o.linesUntil
+	}
 	if err := c.Store.PutCall(ctx, next); err != nil {
 		return contract.GrantReply{}, err
 	}

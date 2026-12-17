@@ -260,7 +260,7 @@ func (l *cutLines) Claim(ctx context.Context, chain []contract.AccountRef, sessi
 	return l.fakeLines.Claim(ctx, chain, session, ttl)
 }
 
-// An authorization cut short at any step (pending kept, line claimed, credit granted, line recorded on the call,
+// An authorization cut short at any step (pending kept, line claimed, credit granted with its lines on the call,
 // answer kept) and asked again ends authorized once: one line, one grant of the credit, the same answer after.
 func TestAnAuthorizationCutShortAtAnyStepEndsWithOneLineAndOneGrant(t *testing.T) {
 	for _, step := range []struct {
@@ -270,8 +270,7 @@ func TestAnAuthorizationCutShortAtAnyStepEndsWithOneLineAndOneGrant(t *testing.T
 	}{
 		{name: "pending not kept", store: cutStore{putAuthorization: 1}},
 		{name: "line claim", claim: 1},
-		{name: "grant kept", store: cutStore{putCall: 1}},
-		{name: "line recorded on the call", store: cutStore{putCall: 2}},
+		{name: "grant and its lines kept", store: cutStore{putCall: 1}},
 		{name: "answer kept", store: cutStore{putAuthorization: 2}},
 	} {
 		t.Run(step.name, func(t *testing.T) {

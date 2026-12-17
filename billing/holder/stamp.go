@@ -222,17 +222,17 @@ func stampUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) (b
 
 // stampGrant fills what a grant request left empty from its call's stamp, or, before the call is answered, from an
 // estimate at the cards now that fixes nothing.
-func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequest) error {
+func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequest) (Stamp, error) {
 	stored, err := st.Cards.Stamped(ctx, m.CallID)
 	if err != nil {
-		return fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
+		return Stamp{}, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
 	}
 	var s Stamp
 	if stored != nil {
 		s = *stored
 	} else if s, err = makeStamp(ctx, eng, st, time.Now(), m.Tenant, m.Account, m.CallID, "", m.CardVersion, "",
 		m.Rate, m.WholesaleRate, m.Models); err != nil {
-		return err
+		return Stamp{}, err
 	}
 	m.CardVersion = s.Card
 	if m.Rate == "" {
@@ -241,7 +241,7 @@ func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequ
 	if m.WholesaleRate == "" {
 		m.WholesaleRate = s.WholesaleRate
 	}
-	return nil
+	return s, nil
 }
 
 // RedisCards keeps stamps under Prefix+"stamp:"+callID and a call's sheet ids in the hash Prefix+"sheets:"+callID,

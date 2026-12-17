@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -112,7 +113,7 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	case err != nil:
 		return contract.AuthorizeReply{}, err
 	}
-	granted, err := grant(ctx, eng, st, c, req, now)
+	granted, err := grantWith(ctx, eng, st, c, req, now, grantOpts{lines: chain, linesUntil: setupUntil})
 	if err != nil {
 		return contract.AuthorizeReply{}, err // still pending: the request asked again carries it on
 	}
@@ -139,7 +140,7 @@ func (c *Credit) holdLines(ctx context.Context, ref contract.AccountRef, callID 
 		return nil
 	}
 	call, ok := a.calls[callID]
-	if !ok {
+	if !ok || slices.Equal(call.Lines, chain) && call.LeaseUntil.Equal(until) { // recorded with its grant
 		return nil
 	}
 	next := *call

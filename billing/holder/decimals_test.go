@@ -4,8 +4,10 @@ package holder
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/config"
@@ -76,4 +78,24 @@ func mustRat(t *testing.T, s string) *big.Rat {
 		t.Fatalf("%q", s)
 	}
 	return r
+}
+
+// A credit or withdrawal from a system of record that keeps credits to other decimals than the engine is refused, as
+// the ledger and the balances would keep amounts apart; one that keeps the engine's is applied.
+func TestACreditWithOtherDecimalsThanTheEngineIsRefused(t *testing.T) {
+	for _, d := range []int{4, 6} {
+		eng := &fakeEngine{}
+		credit := &contract.Credit{V: 1, CreditID: "c1", Tenant: "t", Account: "a", Amount: "1", Source: "topup",
+			Decimals: &d}
+		withdrawal := &contract.Withdrawal{V: 1, WithdrawalID: "w1", Tenant: "t", Account: "a", Amount: "1",
+			Decimals: &d}
+		_, cerr := applyCredit(t.Context(), eng, credit, time.Now())
+		werr := applyWithdrawal(t.Context(), eng, withdrawal)
+		refused := d != RoundingDecimals
+		if errors.Is(cerr, errRefused) != refused || errors.Is(werr, errRefused) != refused ||
+			(!refused && (cerr != nil || werr != nil)) || (refused && len(eng.calls) != 0) {
+			t.Fatalf("decimals %d (engine %d): credit %v, withdrawal %v, engine asked %d times", d, RoundingDecimals,
+				cerr, werr, len(eng.calls))
+		}
+	}
 }

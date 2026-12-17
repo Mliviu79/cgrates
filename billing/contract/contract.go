@@ -177,6 +177,9 @@ type Credit struct {
 	Amount    Decimal    `json:"amount"`
 	Source    string     `json:"source"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Decimals are the decimals the system of record keeps credits to: a credit is refused when they are not the
+	// engine's (general.rounding_decimals), so the ledger and the balances never keep amounts apart
+	Decimals *int `json:"decimals,omitempty"`
 }
 
 // Credit sources.
@@ -202,6 +205,8 @@ type Withdrawal struct {
 	Account      string  `json:"account"`
 	CreditID     string  `json:"credit_id,omitempty"`
 	Amount       Decimal `json:"amount"`
+	// Decimals are as a Credit's
+	Decimals *int `json:"decimals,omitempty"`
 }
 
 // Account is the current state of a billing account.

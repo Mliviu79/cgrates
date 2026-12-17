@@ -990,6 +990,9 @@ func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
 // top-up that filled anything it returns the fill, to publish: to billing the top-ups and the negative are one
 // balance, so a top-up's fill moves nothing it keeps apart.
 func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Time) (*contract.Fill, error) {
+	if err := sameDecimals(m.Decimals); err != nil {
+		return nil, fmt.Errorf("%w: credit %s: %v", errRefused, m.CreditID, err)
+	}
 	value, err := strconv.ParseFloat(string(m.Amount), 64)
 	if err != nil {
 		return nil, fmt.Errorf("amount: %w", err)
@@ -1020,6 +1023,9 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Ti
 // applyWithdrawal takes a withdrawal back once per id from the top-ups' main balance, or from one credit's own
 // balance; the engine never takes a balance below zero.
 func applyWithdrawal(ctx context.Context, eng Engine, m *contract.Withdrawal) error {
+	if err := sameDecimals(m.Decimals); err != nil {
+		return fmt.Errorf("%w: withdrawal %s: %v", errRefused, m.WithdrawalID, err)
+	}
 	value, err := strconv.ParseFloat(string(m.Amount), 64)
 	if err != nil {
 		return fmt.Errorf("amount: %w", err)
@@ -1035,6 +1041,15 @@ func applyWithdrawal(ctx context.Context, eng Engine, m *contract.Withdrawal) er
 			return fmt.Errorf("%w: withdrawal %s: %v", errRefused, m.WithdrawalID, err)
 		}
 		return err
+	}
+	return nil
+}
+
+// sameDecimals checks that the system of record keeps credits to the engine's decimals (RoundingDecimals): with
+// other decimals the ledger and the balances would keep amounts apart. A message that does not say is not checked.
+func sameDecimals(d *int) error {
+	if d != nil && *d != RoundingDecimals {
+		return fmt.Errorf("the system of record keeps credits to %d decimals, the engine to %d", *d, RoundingDecimals)
 	}
 	return nil
 }

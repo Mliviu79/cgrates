@@ -83,6 +83,14 @@ func (r *rateCache) ask(ctx context.Context, key string, price func(context.Cont
 	}
 }
 
+// kept tells whether rate answers key without asking for its price on the request.
+func (r *rateCache) kept(key string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k, ok := r.m[key]
+	return ok && (k.refused == nil || k.asking || now.Sub(k.at) < EstimateFresh)
+}
+
 func (r *rateCache) put(key string, rate *big.Rat, refused error, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -163,6 +163,12 @@ func estimate(ctx context.Context, eng Engine, st state, callID string, at time.
 	if err := callSheets(ctx, st, callID, at, tenant, card, models); err != nil {
 		return "", err
 	}
+	kept := callID == "" && st.Estimates != nil // an estimate that fixes nothing: the prices kept for the card
+	if kept {
+		if err := askEstimates(ctx, st, at, tenant, card, models, burst); err != nil {
+			return "", err
+		}
+	}
 	sum := new(big.Rat)
 	for _, m := range models {
 		price := func(ctx context.Context) (*big.Rat, error) {
@@ -170,8 +176,8 @@ func estimate(ctx context.Context, eng Engine, st state, callID string, at time.
 		}
 		var rate *big.Rat
 		var err error
-		if callID == "" && st.Estimates != nil { // an estimate that fixes nothing: the price kept for the card
-			rate, err = st.Estimates.rate(ctx, tenant+"/"+card+"/"+m+"/"+strconv.FormatBool(burst), time.Now(), price)
+		if kept {
+			rate, err = st.Estimates.rate(ctx, estimateKey(tenant, card, m, burst), time.Now(), price)
 		} else {
 			rate, err = price(ctx)
 		}
@@ -183,6 +189,46 @@ func estimate(ctx context.Context, eng Engine, st state, callID string, at time.
 	return contract.Decimal(trimZeros(sum.FloatString(12))), nil
 }
 
+// estimateKey is the key a model's per-second price at a card is kept under for grants.
+func estimateKey(tenant, card, model string, burst bool) string {
+	return tenant + "/" + card + "/" + model + "/" + strconv.FormatBool(burst)
+}
+
+// askEstimates asks the prices of the models whose price is not kept for grants in one request and keeps them, so
+// a grant on models no call had before waits for one answer, not one per model. Without a system of record that
+// answers several models at once, each is asked by itself as its price is needed.
+func askEstimates(ctx context.Context, st state, at time.Time, tenant, card string, models []string, burst bool) error {
+	ms, ok := st.Sheets.(manySheets)
+	if !ok {
+		return nil
+	}
+	now := time.Now()
+	req := contract.SheetsRequest{V: contract.Version, Tenant: tenant, CardVersion: card, At: at.UTC()}
+	for _, m := range models {
+		if !st.Estimates.kept(estimateKey(tenant, card, m, burst), now) {
+			req.Models = append(req.Models, contract.SheetModel{Model: m})
+		}
+	}
+	if len(req.Models) == 0 {
+		return nil
+	}
+	got, err := ms.SheetsOf(ctx, req)
+	if err != nil {
+		return err
+	}
+	for i := range got {
+		m, s := req.Models[i].Model, &got[i]
+		var rate *big.Rat
+		if s.Error != "" {
+			err = fmt.Errorf("%w: prices of %s at card %s of %s: %s", errRefused, m, card, tenant, s.Error)
+		} else {
+			rate, err = sheetPerSecond(s, tenant, card, m, burst)
+		}
+		st.Estimates.put(estimateKey(tenant, card, m, burst), rate, err, now)
+	}
+	return nil
+}
+
 // modelPerSecond is what a second of a call costs at the card for one model: its call_seconds price, and for a
 // burst call its burst price too.
 func modelPerSecond(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card, model string,
@@ -191,12 +237,18 @@ func modelPerSecond(ctx context.Context, eng Engine, st state, callID string, at
 	if err != nil {
 		return nil, err
 	}
-	rate, err := perSecond(p.sheet)
+	return sheetPerSecond(p.sheet, tenant, card, model, burst)
+}
+
+// sheetPerSecond is what a second of a call costs at a model's sheet: its call_seconds price, and for a burst call
+// its burst price too.
+func sheetPerSecond(sheet *contract.Sheet, tenant, card, model string, burst bool) (*big.Rat, error) {
+	rate, err := perSecond(sheet)
 	if err != nil {
 		return nil, fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, model, err)
 	}
 	if burst { // each second of a burst call is charged again at the burst price (burstOf)
-		b, err := perSecondOf(p.sheet, contract.DimensionBurstSeconds)
+		b, err := perSecondOf(sheet, contract.DimensionBurstSeconds)
 		if err != nil {
 			return nil, fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, model, err)
 		}

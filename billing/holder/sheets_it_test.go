@@ -60,26 +60,6 @@ func serveFakeSheets(t *testing.T, ctx context.Context, nc *nats.Conn, fake *fak
 	}
 }
 
-// manyFakeSheets answers several models in one request from a fakeSheets, counting the requests.
-type manyFakeSheets struct {
-	*fakeSheets
-	many int
-}
-
-func (f *manyFakeSheets) SheetsOf(ctx context.Context, req contract.SheetsRequest) ([]contract.Sheet, error) {
-	f.many++
-	out := make([]contract.Sheet, 0, len(req.Models))
-	for _, m := range req.Models {
-		s, err := f.Sheet(ctx, contract.SheetRequest{V: req.V, Tenant: req.Tenant, CardVersion: req.CardVersion,
-			Provider: m.Provider, Model: m.Model, At: req.At})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *s)
-	}
-	return out, nil
-}
-
 // A call's models are asked in one request as it is priced and kept in one write: its lines after find each
 // model's sheet as if asked model by model, and nothing is asked again, in this process or another reading Redis.
 func TestACallsSheetsAreAskedTogether(t *testing.T) {

@@ -36,6 +36,53 @@ func TestGrantsOfAModelAskItsPriceOnce(t *testing.T) {
 	}
 }
 
+// manyFakeSheets answers several models in one request from a fakeSheets, counting the requests.
+type manyFakeSheets struct {
+	*fakeSheets
+	many int
+}
+
+func (f *manyFakeSheets) SheetsOf(ctx context.Context, req contract.SheetsRequest) ([]contract.Sheet, error) {
+	f.many++
+	out := make([]contract.Sheet, 0, len(req.Models))
+	for _, m := range req.Models {
+		s, err := f.Sheet(ctx, contract.SheetRequest{V: req.V, Tenant: req.Tenant, CardVersion: req.CardVersion,
+			Provider: m.Provider, Model: m.Model, At: req.At})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *s)
+	}
+	return out, nil
+}
+
+// The first grant of a call on models no grant had before asks their prices in one request, and keeps no sheet:
+// the call's answer fixes its price and pins the sheets its lines are priced at.
+func TestAGrantOnNewModelsAsksTheirPricesTogether(t *testing.T) {
+	s, answered, _ := orderState(t)
+	s.Estimates = &rateCache{}
+	many := &manyFakeSheets{fakeSheets: s.Sheets.(*fakeSheets)}
+	s.Sheets, many.asked = many, nil
+	cards := s.Cards.(*fakeCards)
+	kept := len(cards.sheets)
+	for _, id := range []string{"x1", "x2"} {
+		grant := &contract.GrantRequest{V: contract.Version, CallID: id, Tenant: "platform", Account: "acc-acme",
+			Models: answered.Models, WantSeconds: 30}
+		if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant, nil); err != nil {
+			t.Fatal(err)
+		}
+		if grant.Rate != "0.002166666667" {
+			t.Fatalf("grant of %s at %s, want 0.13/60", id, grant.Rate)
+		}
+	}
+	if many.many != 1 || len(many.asked) != len(answered.Models) {
+		t.Fatalf("%d requests for %d sheets, want 1 for %d", many.many, len(many.asked), len(answered.Models))
+	}
+	if len(cards.sheets) != kept {
+		t.Fatalf("%d sheets kept for grants of calls not answered, want none", len(cards.sheets)-kept)
+	}
+}
+
 // A price older than EstimateFresh still answers while it is asked again in the background; a failed ask keeps it.
 func TestAnOldEstimateAnswersWhileAskedAgain(t *testing.T) {
 	var r rateCache

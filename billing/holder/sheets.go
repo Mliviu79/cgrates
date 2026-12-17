@@ -199,14 +199,14 @@ func lookupSheet(ctx context.Context, eng Engine, st state, callID string, at ti
 		return priced{}, fmt.Errorf("%w: prices of %s/%s at card %s of %s: %s", errRefused, provider, model, card,
 			tenant, s.Error)
 	}
+	if callID == "" { // an estimate: the call's price is fixed by its stamp, not here, and no line reads this sheet
+		return priced{sheet: s}, nil
+	}
 	if id == "" {
 		id = sheetID(tenant, s)
 	}
 	if err := keepSheet(ctx, st, id, s); err != nil {
 		return priced{}, err
-	}
-	if callID == "" { // an estimate: the call's price is fixed by its stamp, not here
-		return priced{id, s}, nil
 	}
 	kept, err := st.Cards.SetCallSheet(ctx, callID, key, id)
 	if err != nil {

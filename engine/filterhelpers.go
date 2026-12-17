@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/cgrates/cgrates/config"
-	"github.com/cgrates/cgrates/guardian"
 	"github.com/cgrates/cgrates/utils"
 )
 
@@ -30,9 +29,10 @@ func MatchingItemIDsForEvent(ev utils.MapStorage, stringFldIDs, prefixFldIDs, su
 	if indexedSelects && (stringFldIDs == nil || prefixFldIDs == nil || suffixFldIDs == nil || existsFldIDs == nil) {
 		allFieldIDs = ev.GetKeys(nestedFields, 2, utils.EmptyString)
 	}
-	// Guard will protect the function with automatic locking
-	lockID := utils.CacheInstanceToPrefix[cacheID] + itemIDPrefix
-	guardian.Guardian.Guard(func() (_ error) {
+	// No lock: the index writers (addItemToFilterIndex and the rest in libindex.go) lock idxItmType+tenant, never
+	// this key, so a lock here kept out no writer and only made every match of a tenant wait for the one before it
+	// (each holding it across its index reads). The indexes are read through the cache, safe side by side.
+	func() {
 		if !indexedSelects {
 			var keysWithID []string
 			if keysWithID, err = dm.DataDB().GetKeysForPrefix(utils.CacheIndexesToPrefix[cacheID], utils.EmptyString); err != nil {
@@ -114,8 +114,7 @@ func MatchingItemIDsForEvent(ev utils.MapStorage, stringFldIDs, prefixFldIDs, su
 				}
 			}
 		}
-		return
-	}, config.CgrConfig().GeneralCfg().LockingTimeout, lockID)
+	}()
 	if err != nil {
 		return nil, err
 	}

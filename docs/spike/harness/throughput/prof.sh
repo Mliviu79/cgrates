@@ -5,6 +5,8 @@
 # usage: ./prof.sh <label> [calls, default 1000]
 # RATED=1: the engine stores no rated records (store_cdrs false); the holder publishes them (-publish-rated) and the
 # rated record writer (cgr-billing -write-rated) keeps them in the StorDB. HOLDER_FLAGS adds holder flags, e.g. "-workers 8".
+# PROF_AT and PROF_SECS: the profiles start PROF_AT seconds into the run (default 0) and last PROF_SECS (default 15); a
+# goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
 set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
 out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
 CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
@@ -17,9 +19,15 @@ export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?s
 rated=${RATED:-0}; holderflags="${HOLDER_FLAGS:-}"; [ "$rated" = 1 ] && holderflags="$holderflags -publish-rated"
 stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
 stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
-docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
-docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
-docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
+if [ "${HOSTNET:-0}" = 1 ]; then # host networking: no docker port proxy in the path (it costs CPU on a small box)
+  docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 --appendonly yes --appendfsync everysec >/dev/null
+  docker run -d --name cgrtp-nats --network host -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
+  docker run -d --name cgrtp-pg --network host -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates -e PGPORT=25432 postgres:17-alpine -c listen_addresses=127.0.0.1 >/dev/null
+else
+  docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
+  docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
+  docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
+fi
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
 ./bin/cgr-billing -prepare-stordb run/sql >/dev/null 2>&1 || { echo "prepare-stordb failed"; exit 1; }
 cp engine.json run/conf/cgrates.json
@@ -34,8 +42,10 @@ vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json
 before=$(vars)
 ./bin/load calls -accounts 1000 -calls $calls >/dev/null
 sleep 2
-curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=15" > "$out/holder.cpu" &
-curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=15" > "$out/engine.cpu" &
+profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
+(sleep "$profat"; curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=$profsecs" > "$out/holder.cpu") &
+(sleep "$profat"; curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=$profsecs" > "$out/engine.cpu") &
+(sleep $((profat + profsecs / 2)); curl -s "127.0.0.1:36060/debug/pprof/goroutine?debug=1" > "$out/holder.goroutines") &
 ./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
 wait
 after=$(vars)

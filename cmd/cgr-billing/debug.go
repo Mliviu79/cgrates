@@ -65,8 +65,11 @@ type countingRedis struct{ rueidis.Client }
 func (c countingRedis) Do(ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
 	redisTrips.Add(1)
 	redisCmds.Add(1)
-	redisByCmd.Add(cmdName(cmd), 1)
-	defer waited(redisWait, time.Now())
+	name := cmdName(cmd)
+	redisByCmd.Add(name, 1)
+	start := time.Now()
+	defer func() { latencies.add("redis "+name, time.Since(start)) }()
+	defer waited(redisWait, start)
 	return c.Client.Do(ctx, cmd)
 }
 
@@ -77,8 +80,11 @@ func (c countingRedis) DoMulti(ctx context.Context, multi ...rueidis.Completed) 
 	for i, m := range multi {
 		names[i] = cmdName(m)
 	}
-	redisByCmd.Add(strings.Join(names, "+"), 1)
-	defer waited(redisWait, time.Now())
+	name := strings.Join(names, "+")
+	redisByCmd.Add(name, 1)
+	start := time.Now()
+	defer func() { latencies.add("redis "+name, time.Since(start)) }()
+	defer waited(redisWait, start)
 	return c.Client.DoMulti(ctx, multi...)
 }
 

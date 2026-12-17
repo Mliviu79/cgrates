@@ -61,7 +61,27 @@ if [ -n "${FIRSTGRANTS:-}" ]; then # a call's first grant prices it: latency by 
   stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi
 if [ -n "${AUTHORIZE:-}" ]; then # Authorize latency (needs -count-lines in HOLDER_FLAGS): one line per client count
-  for w in $AUTHORIZE; do ./bin/load authorize -workers "$w" -samples "${SAMPLES:-2000}" -start "$w" $parentflag | tee -a "$out/authorize.txt"; done
+  for w in $AUTHORIZE; do
+    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-before-$w.json"
+    ./bin/load authorize -workers "$w" -samples "${SAMPLES:-2000}" -start "$w" $parentflag | tee -a "$out/authorize.txt"
+    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$w.json"
+    python3 - "$out/vars-before-$w.json" "$out/vars-$w.json" <<'PY' | tee -a "$out/authorize.txt"
+import json, sys
+before = json.load(open(sys.argv[1])).get("latency_us_buckets", {}); after = json.load(open(sys.argv[2])).get("latency_us_buckets", {})
+b = {}
+for k, n in after.items():
+    n -= before.get(k, 0)
+    if n <= 0: continue
+    name, top = k.rsplit(" <=", 1); b.setdefault(name, []).append((int(top), n))
+for name, xs in sorted(b.items()):
+    xs.sort(); tot = sum(n for _, n in xs); acc = 0; ps = {}
+    for top, n in xs:
+        acc += n
+        for p in (50, 99):
+            if p not in ps and acc >= tot * p / 100: ps[p] = top
+    print(f"  {name}: n {tot}, p50 <={ps[50]} us, p99 <={ps[99]} us")
+PY
+  done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/authorize.txt"
   stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi

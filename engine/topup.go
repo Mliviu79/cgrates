@@ -27,12 +27,16 @@ type NewBalance struct {
 // the rest to the monetary balance with balanceID. It returns what went to the default balance. The account and the
 // key's money record are stored in one write, and a repeat finds the record, changes nothing and returns what the
 // first one filled; a repeat of the key with another account, balance, value or nb is refused (utils.ErrIDReused).
-// nb applies only when the balance is created. opts may fence the write (utils.OptsMoneyFence). It needs a DataDB
+// nb applies only when the balance is created. A value the balances cannot keep exactly (not finite, below zero or
+// finer than general rounding_decimals) is refused (utils.ErrInvalidAmount). opts may fence the write (utils.OptsMoneyFence). It needs a DataDB
 // that stores money records.
 func TopUpOnce(tenant, account, balanceID string, value float64, key string, nb NewBalance,
 	opts map[string]any) (filled float64, err error) {
 	if key == utils.EmptyString || balanceID == utils.EmptyString {
 		return 0, utils.NewErrMandatoryIeMissing("Key", "BalanceID")
+	}
+	if err := checkAmount("Value", value, true); err != nil {
+		return 0, err
 	}
 	fence, err := moneyFenceOf(opts)
 	if err != nil {
@@ -107,12 +111,15 @@ const withdrawKeyPrefix = "withdraw:"
 // refunded payment. It takes no more than the balance holds, never leaving it below zero, and returns what it took; a
 // missing account or balance gives nothing back. The account and the key's money record are stored in one write, and
 // a repeat finds the record and takes nothing again; a repeat of the key with another account, balance or value is
-// refused (utils.ErrIDReused). opts may fence the write (utils.OptsMoneyFence). It needs a DataDB that stores money
-// records.
+// refused (utils.ErrIDReused), and a value the balances cannot keep exactly (utils.ErrInvalidAmount). opts may fence
+// the write (utils.OptsMoneyFence). It needs a DataDB that stores money records.
 func WithdrawOnce(tenant, account, balanceID string, value float64, key string, opts map[string]any) (taken float64,
 	err error) {
 	if key == utils.EmptyString || balanceID == utils.EmptyString {
 		return 0, utils.NewErrMandatoryIeMissing("Key", "BalanceID")
+	}
+	if err := checkAmount("Value", value, true); err != nil {
+		return 0, err
 	}
 	fence, err := moneyFenceOf(opts)
 	if err != nil {

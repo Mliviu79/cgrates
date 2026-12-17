@@ -309,7 +309,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Cards:      cards,
 		Sheets:     &holder.NATSSheets{Conn: nc},
 		Holds:      holds,
-		HoldAmount: int64(math.Round(c.hold*1e6)) * 1000, // whole millionths: amounts keep holder.RoundingDecimals
+		HoldAmount: int64(math.Round(c.hold*math.Pow10(holder.RoundingDecimals))) * holder.AmountUnit(), // whole units of the engine's decimals
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
 			Store:    &holder.RedisCredit{IndexGrants: c.indexGrants, Client: rc, Prefix: c.prefix, Fence: fence},

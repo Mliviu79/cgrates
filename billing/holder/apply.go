@@ -1026,7 +1026,7 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Ti
 	}
 	var filled float64
 	if err := eng.Call(ctx, utils.APIerSv1TopUpOnce, attr, &filled); err != nil {
-		if idReused(err) {
+		if idReused(err) || invalidAmount(err) {
 			return nil, fmt.Errorf("%w: credit %s: %v", errRefused, m.CreditID, err)
 		}
 		return nil, err
@@ -1053,7 +1053,7 @@ func applyWithdrawal(ctx context.Context, eng Engine, m *contract.Withdrawal) er
 	}
 	var taken float64
 	if err := eng.Call(ctx, utils.APIerSv1WithdrawOnce, attr, &taken); err != nil {
-		if idReused(err) {
+		if idReused(err) || invalidAmount(err) {
 			return fmt.Errorf("%w: withdrawal %s: %v", errRefused, m.WithdrawalID, err)
 		}
 		return err
@@ -1145,17 +1145,33 @@ func idOf(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))[:20]
 }
 
-// RoundingDecimals is the decimals amounts keep, and the engine with them (general.rounding_decimals). A line is
-// charged the change it makes to a running total rounded once, so a call differs from its exact price by half a
-// millionth at most per row however many lines it has; and the engine's float balances keep six decimals exactly up
-// to 2^31 credits (nine only up to 2^21).
-const RoundingDecimals = 6
+// RoundingDecimals is the decimals amounts keep: the engine's general.rounding_decimals, which CheckEngine adopts
+// before the holder applies anything (useDecimals). A line is charged the change it makes to a running total rounded
+// once, so a call differs from its exact price by half a unit of the last decimal at most per row however many lines
+// it has. Read only once the holder runs.
+var RoundingDecimals = 6
+
+// maxDecimals is the most decimals amounts can keep: they are counted in billionths (amountScale).
+const maxDecimals = 9
+
+// useDecimals makes amounts keep n decimals, the engine's.
+func useDecimals(n int) error {
+	if n < 0 || n > maxDecimals {
+		return fmt.Errorf("engine keeps %d decimals, want 0 to %d (general.rounding_decimals)", n, maxDecimals)
+	}
+	RoundingDecimals = n
+	roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+	return nil
+}
+
+// AmountUnit is the smallest amount kept, in billionths: one unit of the last of RoundingDecimals.
+func AmountUnit() int64 { return amountScale / roundingScale.Int64() }
 
 // ErrEngineUnanswered: the engine did not answer, as while it is still starting.
 var ErrEngineUnanswered = errors.New("engine did not answer")
 
-// CheckEngine refuses an engine that would round the cost of a counted unit away. An engine that does not answer is
-// ErrEngineUnanswered.
+// CheckEngine reads the decimals the engine keeps and makes amounts keep them (RoundingDecimals); it refuses more
+// than maxDecimals. An engine that does not answer is ErrEngineUnanswered.
 func CheckEngine(ctx context.Context, eng Engine) error {
 	var general map[string]any
 	if err := eng.Call(ctx, utils.ConfigSv1GetConfig,
@@ -1171,11 +1187,7 @@ func CheckEngine(ctx context.Context, eng Engine) error {
 	if err != nil {
 		return fmt.Errorf("engine rounding decimals: %w", err)
 	}
-	if decimals != RoundingDecimals {
-		return fmt.Errorf("engine keeps %d decimals, want %d (general.rounding_decimals)", decimals,
-			RoundingDecimals)
-	}
-	return nil
+	return useDecimals(int(decimals))
 }
 
 // DefaultRetentionMargin is the margin of ReplayWindow.

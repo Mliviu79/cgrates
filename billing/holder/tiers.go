@@ -423,8 +423,9 @@ func rounded(r *big.Rat) *big.Rat {
 	return new(big.Rat).SetFrac(q, roundingScale)
 }
 
-// roundingScale is 10^RoundingDecimals: rounded keeps amounts as whole counts of it. Read only.
-var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(RoundingDecimals), nil)
+// roundingScale is 10^RoundingDecimals: rounded keeps amounts as whole counts of it. Set with RoundingDecimals
+// (useDecimals); read only once the holder runs.
+var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(RoundingDecimals)), nil)
 
 // amountBillionths is an amount of at most nine decimals in billionths of a money unit.
 func amountBillionths(amount *big.Rat) (int64, error) {

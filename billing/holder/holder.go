@@ -643,6 +643,12 @@ func (h *Holder) sweep(ctx context.Context, now time.Time) {
 	defer cancel()
 	h.applying.Lock()
 	defer h.applying.Unlock()
+	if h.Lease != nil { // a holder whose lease another took moves no call out of Redis
+		if owns, err := h.Lease.Owns(sweepCtx); err != nil || !owns {
+			h.Log.Warn("calls not archived: the lease is not this holder's", "error", err)
+			return
+		}
+	}
 	moved, err := h.Archive.Sweep(sweepCtx, now)
 	if err != nil {
 		h.Log.Error("calls not archived", "error", err)

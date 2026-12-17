@@ -17,10 +17,11 @@ type recordingDB struct{ *InternalDB }
 func (db *recordingDB) SetAccountsWithRecordDrv([]*Account, *MoneyRecord) error { return nil }
 func (db *recordingDB) GetMoneyRecordDrv(string) (*MoneyRecord, error)          { return nil, utils.ErrNotFound }
 
-// storeFailing fails every store while fail is set.
+// storeFailing fails every store while fail is set; refuse makes the rater refuse debits (a fenced write).
 type storeFailing struct {
 	*InternalDB
-	fail bool
+	fail   bool
+	refuse error
 }
 
 func (db *storeFailing) SetCDR(cdr *CDR, allowUpdate bool) error {
@@ -39,9 +40,13 @@ func moneyRecordsCDRServer(t *testing.T, name string) (*CDRServer, *storeFailing
 	ralsConn := utils.ConcatenatedKey(utils.MetaInternal, name)
 	cfg.CdrsCfg().RaterConns = []string{ralsConn}
 	var debits, refunds int
+	stor := &storeFailing{}
 	clMock := &ccMock{
 		calls: map[string]func(ctx *context.Context, args any, reply any) error{
 			utils.ResponderDebit: func(ctx *context.Context, args, reply any) error {
+				if stor.refuse != nil {
+					return stor.refuse
+				}
 				debits++
 				cd := args.(*CallDescriptorWithAPIOpts)
 				*reply.(*CallCost) = CallCost{
@@ -68,7 +73,7 @@ func moneyRecordsCDRServer(t *testing.T, name string) (*CDRServer, *storeFailing
 	if err != nil {
 		t.Fatal(err)
 	}
-	stor := &storeFailing{InternalDB: db}
+	stor.InternalDB = db
 	return &CDRServer{cgrCfg: cfg, cdrDb: stor, dm: NewDataManager(&recordingDB{db}, cfg.CacheCfg(), connMgr),
 		connMgr: connMgr}, stor, &debits, &refunds
 }
@@ -109,5 +114,24 @@ func TestCDRsAFailedStoreLeavesTheChargeToTheMoneyRecords(t *testing.T) {
 	}
 	if *refunds != 0 {
 		t.Errorf("refunds %d, want 0", *refunds)
+	}
+}
+
+// A request the rater refuses (a fenced write: another holder owns the money now) leaves the CDR already stored for
+// the line as it was: its error record (cost -1) never replaces the rated one.
+func TestCDRsARefusedRatingKeepsTheStoredCDR(t *testing.T) {
+	cdrS, stor, _, _ := moneyRecordsCDRServer(t, "refusedRating")
+	args := &cdrProcessingArgs{ralS: true, store: true, reprocess: true}
+	if _, err := cdrS.processEvents(moneyRecordsEvent(), args); err != nil {
+		t.Fatal(err)
+	}
+	stor.refuse = utils.ErrMoneyFenced
+	_, _ = cdrS.processEvents(moneyRecordsEvent(), args)
+	cdrs, _, err := stor.GetCDRs(&utils.CDRsFilter{}, false)
+	if err != nil || len(cdrs) != 1 {
+		t.Fatalf("cdrs %+v (%v)", cdrs, err)
+	}
+	if cdrs[0].Cost != 1 || cdrs[0].ExtraInfo != "" {
+		t.Fatalf("stored CDR cost %v, extra info %q: want the rated one (cost 1) kept", cdrs[0].Cost, cdrs[0].ExtraInfo)
 	}
 }

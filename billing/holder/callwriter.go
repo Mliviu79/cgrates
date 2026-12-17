@@ -19,6 +19,8 @@ const callWriteTimeout = 10 * time.Second
 // written again before its write went keeps only its last state, so the calls are stored in the order they changed.
 type callWriter struct {
 	store CreditStore
+	// refence raises the fence again once a write was refused as fenced (Credit.Refence); nil: the write fails
+	refence func(context.Context) error
 
 	mu      sync.Mutex
 	pending map[string]callWrite // by call id
@@ -44,8 +46,8 @@ type callPutter interface {
 	PutCalls(ctx context.Context, calls []Call) error
 }
 
-func newCallWriter(store CreditStore) *callWriter {
-	return &callWriter{store: store, pending: map[string]callWrite{}, writing: map[string]bool{},
+func newCallWriter(store CreditStore, refence func(context.Context) error) *callWriter {
+	return &callWriter{store: store, refence: refence, pending: map[string]callWrite{}, writing: map[string]bool{},
 		failed: map[string]bool{}}
 }
 
@@ -141,6 +143,11 @@ func (w *callWriter) run() {
 		}
 		w.mu.Unlock()
 		err := w.store1(batch)
+		if fenced(err) && w.refence != nil { // Redis lost the fence: raised again only while the lease is ours
+			if err = w.refence(context.Background()); err == nil {
+				err = w.store1(batch)
+			}
+		}
 		w.mu.Lock()
 		for _, cw := range batch {
 			delete(w.writing, cw.call.CallID)

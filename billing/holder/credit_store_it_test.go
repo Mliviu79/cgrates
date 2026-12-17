@@ -5,6 +5,7 @@
 package holder
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strconv"
@@ -300,10 +301,25 @@ func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	if err := client.Do(ctx, client.B().Set().Key(prefix+"fence").Value("1").Build()).Error(); err != nil {
 		t.Fatal(err) // Redis lost the raise to 2
 	}
-	if err := current.PutCall(ctx, call); err != nil {
-		t.Fatalf("current lease after the fence went back: %v", err)
+	if err := current.PutCall(ctx, call); !errors.Is(err, utils.ErrMoneyFenced) {
+		t.Fatalf("current lease after the fence went back: %v, want fenced until raised again", err)
 	}
-	if gen, err := client.Do(ctx, client.B().Get().Key(prefix+"fence").Build()).ToString(); err != nil || gen != "2" {
-		t.Fatalf("fence %q (%v), want raised again to 2", gen, err)
+	if err := client.Do(ctx, client.B().Del().Key(prefix+"fence").Build()).Error(); err != nil {
+		t.Fatal(err) // Redis lost the fence altogether
+	}
+	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}); !errors.Is(err,
+		utils.ErrMoneyFenced) {
+		t.Fatalf("older lease's write once Redis lost the fence: %v, want fenced", err)
+	}
+	if n, err := client.Do(ctx, client.B().Exists().Key(prefix+"fence").Build()).AsInt64(); err != nil || n != 0 {
+		t.Fatalf("a refused write set the fence (%d, %v)", n, err)
+	}
+	// the current holder raises it again (Holder.raiseOwnFence, lease checked) and its writer writes
+	w := newCallWriter(current, func(ctx context.Context) error { return current.Fence.Raise(ctx, 2) })
+	if err := w.put(ctx, call); err != nil {
+		t.Fatalf("current lease's write once raised again: %v", err)
+	}
+	if calls, err := current.Calls(ctx); err != nil || len(calls) != 1 || calls[0].Rate != 0.01 {
+		t.Fatalf("calls %+v (%v), want c1 as the current lease wrote it", calls, err)
 	}
 }

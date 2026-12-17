@@ -259,6 +259,9 @@ type Credit struct {
 	// Remember is how long a line counted in a budget or limit is remembered as counted, so a replay of it never
 	// counts it twice: the replay window (ReplayWindow). 0 remembers it for good.
 	Remember time.Duration
+	// Refence raises the fence again, only while this holder still holds the lease, once a write of the calls was
+	// refused as fenced; nil leaves such a write failed.
+	Refence func(context.Context) error
 
 	mu       sync.Mutex
 	accounts map[contract.AccountRef]*account
@@ -278,7 +281,7 @@ type Credit struct {
 // writes is the credit's call writer. Under c.mu.
 func (c *Credit) writes() *callWriter {
 	if c.writer == nil {
-		c.writer = newCallWriter(c.Store)
+		c.writer = newCallWriter(c.Store, c.Refence)
 	}
 	return c.writer
 }

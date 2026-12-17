@@ -20,9 +20,10 @@ import (
 //
 // Settings read are kept in the process (kept): the holder is the only writer of them.
 //
-// With a Fence, every write of the calls names the holder's generation and is made only while the fence holds no
-// newer one (MONEY_FENCED otherwise): a holder that lost its lease writes no call over its successor's. A fence that
-// went back to an older generation (Redis lost the write) is raised again by the write, as Fence.Raise would.
+// With a Fence, every write of the calls names the holder's generation and is made only while the fence holds that
+// generation (MONEY_FENCED otherwise), as the engine's money and the stream position are: a holder that lost its
+// lease writes no call over its successor's. A fence that went back (Redis lost the write) is never raised by a
+// write: only a holder that checked it still holds the lease raises it again (Holder.raiseOwnFence), then writes.
 type RedisCredit struct {
 	Client rueidis.Client
 	Prefix string
@@ -51,13 +52,10 @@ func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	return calls, nil
 }
 
-// fencedHset sets fields of KEYS[2] (ARGV[2..] field, value pairs) unless the fence KEYS[1] holds a generation newer
-// than ARGV[1]; an older one is raised to ARGV[1].
+// fencedHset sets fields of KEYS[2] (ARGV[2..] field, value pairs) only while the fence KEYS[1] holds ARGV[1].
 var fencedHset = rueidis.NewLuaScript(`
-local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
-local gen = tonumber(ARGV[1])
-if cur > gen then return redis.error_reply('MONEY_FENCED ' .. cur) end
-if cur < gen then redis.call('SET', KEYS[1], ARGV[1]) end
+local cur = redis.call('GET', KEYS[1]) or '0'
+if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
 return redis.call('HSET', KEYS[2], unpack(ARGV, 2))`)
 
 // PutCall implements CreditStore.
@@ -96,13 +94,11 @@ func (r *RedisCredit) decidedKey(a contract.AccountRef, callID string) string {
 	return r.Prefix + "decided:" + a.Tenant + ":" + a.Account + ":" + callID
 }
 
-// fencedDelete is DeleteCall's write under the fence KEYS[1] (as fencedHset): the call ARGV[2] leaves the hash
+// fencedDelete is DeleteCall's write, only while the fence KEYS[1] holds ARGV[1] (as fencedHset): the call ARGV[2] leaves the hash
 // KEYS[2], and its decisions (ARGV[4..] field, value pairs) go to KEYS[3], kept ARGV[3] ms (0: for good).
 var fencedDelete = rueidis.NewLuaScript(`
-local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
-local gen = tonumber(ARGV[1])
-if cur > gen then return redis.error_reply('MONEY_FENCED ' .. cur) end
-if cur < gen then redis.call('SET', KEYS[1], ARGV[1]) end
+local cur = redis.call('GET', KEYS[1]) or '0'
+if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
 if #ARGV > 3 then
   redis.call('HSET', KEYS[3], unpack(ARGV, 4))
   if tonumber(ARGV[3]) > 0 then redis.call('PEXPIRE', KEYS[3], ARGV[3]) end

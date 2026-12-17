@@ -133,6 +133,11 @@ func (h *Holder) Run(ctx context.Context) error {
 		cancel(h.Lease.Keep(runCtx, rev))
 	}()
 	if h.Fence != nil { // the lease's create revision is its generation: no older holder writes money from now on
+		h.Credit.Refence = func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+			defer cancel()
+			return h.raiseOwnFence(ctx, h.Fence.gen.Load())
+		}
 		if err := h.retry(runCtx, h.Log, "raise the fence", func(ctx context.Context) error {
 			return h.Fence.Raise(ctx, rev)
 		}); err != nil {

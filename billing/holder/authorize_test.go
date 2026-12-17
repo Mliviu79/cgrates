@@ -363,7 +363,7 @@ func TestAGrantAskedAgainWhileItsWriteIsUnderWayWaitsForIt(t *testing.T) {
 	f, _, now := authorizeFixture(t, 0.6, 10)
 	store := &slowStore{CreditStore: f.credit.Store, open: make(chan struct{}), stored: map[string]int{}}
 	f.credit.Store = store
-	f.credit.writer = newCallWriter(store)
+	f.credit.writer = newCallWriter(store, nil)
 	gaveUp, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if _, err := f.credit.Grant(gaveUp, authorizeRequest("s1", 60), *now); err == nil {
@@ -399,7 +399,7 @@ func TestReadingTheCallsBackWaitsForTheirWrites(t *testing.T) {
 	f, _, now := authorizeFixture(t, 0.6, 10)
 	store := &slowStore{CreditStore: f.credit.Store, open: make(chan struct{}), stored: map[string]int{}}
 	f.credit.Store = store
-	f.credit.writer = newCallWriter(store)
+	f.credit.writer = newCallWriter(store, nil)
 	granted := make(chan contract.GrantReply, 1)
 	go func() {
 		r, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now)

@@ -28,7 +28,10 @@ const InputSubjects = "billing.in.>"
 
 // Holder applies the billing stream to the engine.
 type Holder struct {
-	Stream    jetstream.Stream
+	Stream jetstream.Stream
+	// AcceptGap lets the holder go on when messages after its applied position are gone from the stream
+	// (ErrStreamGap): set by an operator who has looked, never by default
+	AcceptGap bool
 	Engine    Engine
 	Positions Positions
 	Parents   Parents

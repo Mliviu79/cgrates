@@ -443,11 +443,41 @@ func (h *Holder) callTrees(ctx context.Context, ref contract.AccountRef, callID 
 
 func treeID(ref contract.AccountRef) string { return ref.Tenant + "/" + ref.Account }
 
+// ErrStreamGap stops a holder whose next message to apply is gone from the stream: Redis came back without the
+// position of messages applied long ago (lost, or restored from a copy older than the stream's oldest message), or
+// the stream dropped messages never applied. Going on would skip them without a trace; an operator who has looked
+// starts the holder with -accept-gap.
+var ErrStreamGap = errors.New("messages never applied are gone from the stream")
+
+// streamGap is the stream's first message when it starts past the one after applied (the messages between are
+// gone), else 0.
+func streamGap(ctx context.Context, stream jetstream.Stream, applied uint64) (uint64, error) {
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read stream state: %w", err)
+	}
+	if first := info.State.FirstSeq; first > applied+1 {
+		return first, nil
+	}
+	return 0, nil
+}
+
 // consume reads the stream from the stored position and applies it by tree until ctx ends or applying fails.
 func (h *Holder) consume(ctx context.Context) error {
 	applied, err := h.Positions.Applied(ctx)
 	if err != nil {
 		return fmt.Errorf("read applied position: %w", err)
+	}
+	first, err := streamGap(ctx, h.Stream, applied)
+	if err != nil {
+		return err
+	}
+	if first > 0 {
+		if !h.AcceptGap {
+			return fmt.Errorf("%w: applied up to %d, the stream starts at %d", ErrStreamGap, applied, first)
+		}
+		h.Log.Warn("messages never applied are gone from the stream: going on from its first (-accept-gap)",
+			"applied", applied, "first", first)
 	}
 	cfg := jetstream.OrderedConsumerConfig{FilterSubjects: []string{InputSubjects}}
 	if applied > 0 {

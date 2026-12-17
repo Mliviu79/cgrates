@@ -50,6 +50,7 @@ type config struct {
 	ratedConsumer                                 string
 	outStream                                     string
 	ratedBatch                                    int
+	acceptGap                                     bool
 }
 
 func main() {
@@ -81,6 +82,8 @@ func main() {
 	flag.BoolVar(&c.accountLanes, "account-lanes", false,
 		"apply each account's messages on its own worker instead of its payer tree's (children of one parent side by side)")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
+	flag.BoolVar(&c.acceptGap, "accept-gap", false,
+		"go on when messages after the applied position are gone from the stream (otherwise the holder stops)")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.StringVar(&c.entitleBucket, "entitle-bucket", "entitle", "key-value bucket of the accounts' entitlements")
 	flag.DurationVar(&c.credit.GrantWindow, "grant-window", 3*time.Minute,
@@ -320,6 +323,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Log:          log,
 		CallTimeout:  c.callTimeout,
 		Workers:      c.workers,
+		AcceptGap:    c.acceptGap,
 		AccountLanes: c.accountLanes,
 		Window:       c.window,
 		MaxBackoff:   c.maxBackoff,

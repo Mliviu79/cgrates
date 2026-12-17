@@ -296,19 +296,21 @@ func (r *RedisCards) Forget() {
 func (r *RedisCards) appliedKey(callID string) string { return r.Prefix + "applied:" + callID }
 
 // Applied implements Cards; the times are kept for good, as the call's lines are.
-func (r *RedisCards) Applied(ctx context.Context, callID, lineID string, at time.Time) (time.Time, error) {
+func (r *RedisCards) Applied(ctx context.Context, callID, lineID string, at time.Time) (time.Time, bool, error) {
 	k := r.appliedKey(callID)
 	res := r.Client.DoMulti(ctx,
 		r.Client.B().Hsetnx().Key(k).Field(lineID).Value(at.UTC().Format(time.RFC3339Nano)).Build(),
 		r.Client.B().Hget().Key(k).Field(lineID).Build())
-	if err := res[0].Error(); err != nil {
-		return time.Time{}, err
+	set, err := res[0].AsBool()
+	if err != nil {
+		return time.Time{}, false, err
 	}
 	s, err := res[1].ToString()
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
-	return time.Parse(time.RFC3339Nano, s)
+	t, err := time.Parse(time.RFC3339Nano, s)
+	return t, set, err
 }
 
 // PutSheet implements Cards. A sheet is named by what it holds, so it is kept for good: writing it again writes the

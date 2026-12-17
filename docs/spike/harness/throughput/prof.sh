@@ -8,6 +8,8 @@
 # PROF_AT and PROF_SECS: the profiles start PROF_AT seconds into the run (default 0) and last PROF_SECS (default 15); a
 # goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
 # GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
+# ACCOUNTS: how many of the 1000 accounts the calls are spread over (1: one hot account). PARENT=1: every account
+# is a child of one parent, charged at the wholesale card too.
 set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
 out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
 CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
@@ -38,7 +40,8 @@ cp engine.json run/conf/cgrates.json
 (./bin/cgr-billing -nats nats://127.0.0.1:24222 -engine 127.0.0.1:32013 -redis 127.0.0.1:26379 -redis-db 10 \
   -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
 [ "$rated" = 1 ] && (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
-./bin/load accounts -accounts 1000; sleep 10
+parentflag=""; parentmsgs=0; [ "${PARENT:-0}" = 1 ] && parentflag=-parent && parentmsgs=2 # the parent account and its credit
+./bin/load accounts -accounts 1000 $parentflag; sleep 10
 if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead of the profile: one line per backlog
   for b in $GRANTS; do for same in false true; do
     ./bin/load grants -accounts 1000 -backlog "$b" -same=$same -samples "${SAMPLES:-10}" -start $((b * 100 + ${#same} * 7)) \
@@ -49,13 +52,15 @@ if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead
 fi
 vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }
 before=$(vars)
-./bin/load calls -accounts 1000 -calls $calls >/dev/null
+./bin/load calls -accounts "${ACCOUNTS:-1000}" -calls $calls $parentflag >/dev/null
 sleep 2
 profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
 (sleep "$profat"; curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=$profsecs" > "$out/holder.cpu") &
 (sleep "$profat"; curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=$profsecs" > "$out/engine.cpu") &
 (sleep $((profat + profsecs / 2)); curl -s "127.0.0.1:36060/debug/pprof/goroutine?debug=1" > "$out/holder.goroutines") &
-(sleep $((profat + profsecs)); curl -s "127.0.0.1:36060/debug/pprof/mutex" > "$out/holder.mutex"; curl -s "127.0.0.1:36060/debug/pprof/block" > "$out/holder.block") &
+# lock and blocking waits during the profile only, not since the holder started (setup's account messages)
+(sleep "$profat"; curl -s "127.0.0.1:36060/debug/pprof/mutex?seconds=$profsecs" > "$out/holder.mutex") &
+(sleep "$profat"; curl -s "127.0.0.1:36060/debug/pprof/block?seconds=$profsecs" > "$out/holder.block") &
 # CPU while the holder works through the backlog: per process (cores) and the whole box (vmstat)
 ticks(){ for n in "bin/cgr-billing -nats" "bin/cgr-billing -write-rated" "bin/cgr-engine" redis-server nats-server postgres; do
   t=0; for p in $(pgrep -f "$n"); do t=$((t + $(awk '{print $14 + $15}' /proc/$p/stat 2>/dev/null || echo 0))); done; echo -n "$t "; done; }
@@ -63,7 +68,7 @@ rport=6379; [ "${HOSTNET:-0}" = 1 ] && rport=26379 # inside the container: its o
 rstats(){ docker exec cgrtp-redis redis-cli -p "$rport" info commandstats; }
 rstats > "$out/redis-before.txt"
 cpu0=$(ticks); t0=$(date +%s.%N); (vmstat 1 > "$out/vmstat.log" &)
-./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
+./bin/load watch $((2000 + parentmsgs + calls*24)) > "$out/watch.log" 2>&1
 cpu1=$(ticks); t1=$(date +%s.%N); pkill -f "vmstat 1"; rstats > "$out/redis-after.txt"
 python3 - "$cpu0" "$cpu1" "$t0" "$t1" <<'PY' > "$out/cpu.txt"
 import sys, os

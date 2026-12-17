@@ -54,7 +54,8 @@ type Cards interface {
 	Sheet(ctx context.Context, id string) (*contract.Sheet, error)
 	// Applied records when a line (of the call or line stamp key callID) was first applied, at, unless it was
 	// already, and returns the recorded time: a retry or a replay of the line takes its money at the same time.
-	Applied(ctx context.Context, callID, lineID string, at time.Time) (time.Time, error)
+	// first is true when this call recorded it: the line was never applied before, so nothing of it is kept yet.
+	Applied(ctx context.Context, callID, lineID string, at time.Time) (applied time.Time, first bool, err error)
 	Accruals
 }
 

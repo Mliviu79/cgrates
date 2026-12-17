@@ -136,7 +136,7 @@ func TestReservationsHoldTheLastUnitsOnce(t *testing.T) {
 // fakeLimits says how much of each line was past its limits.
 type fakeLimits map[string]float64
 
-func (l fakeLimits) Count(_ context.Context, u contract.Usage) (float64, error) {
+func (l fakeLimits) Count(_ context.Context, u contract.Usage, _ bool) (float64, error) {
 	return l[u.LineID], nil
 }
 
@@ -191,7 +191,9 @@ func TestUsagePastALimitIsChargedAtTheCardsBurstPrice(t *testing.T) {
 }
 
 // A limit's burst is taken past its Max: the line's part past the Max is kept to be charged, reaching the Max plus
-// the burst is told as exhausted, and reservations hold up to the Max plus the burst.
+// the burst is told as exhausted, and reservations hold up to the Max plus the burst. A line applied for the first
+// time is answered from its count, with no read; one applied again reads what its first count kept, also once the
+// account's limits are gone.
 func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 	f := newCreditFixture(t)
 	f.eng.balances["platform/a"] = 100
@@ -203,11 +205,14 @@ func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	seen := map[string]bool{}
 	use := func(line, dimension, count string) float64 {
 		t.Helper()
 		u := contract.Usage{V: 1, LineID: line, Tenant: "platform", Account: "a", OccurredAt: now,
 			Dimension: dimension, Count: contract.Decimal(count)}
-		past, err := f.credit.Count(t.Context(), u)
+		first := !seen[line]
+		seen[line] = true
+		past, err := f.credit.Count(t.Context(), u, first)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,6 +232,10 @@ func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 		if got := use(tc.line, tc.dimension, tc.count); got != tc.past {
 			t.Fatalf("%s past its limits %v, want %v", tc.line, got, tc.past)
 		}
+	}
+	store := f.credit.Store.(*fakeCreditStore)
+	if store.reads != 1 {
+		t.Fatalf("%d reads of what lines were past their limits, want 1: only t2 applied again", store.reads)
 	}
 	var got []string
 	for _, n := range f.out.notices {
@@ -262,6 +271,14 @@ func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 	}
 	if r := reserve("input_text", "151"); r.Allowed {
 		t.Fatalf("a line past its max and burst: %+v", r)
+	}
+	// the account's limits are gone: the line applied again is past them as its first count found
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive}); err != nil {
+		t.Fatal(err)
+	}
+	if got := use("t2", "tool_calls", "4"); got != 2 {
+		t.Fatalf("t2 applied again with no limits: %v past, want the 2 its first count kept", got)
 	}
 }
 

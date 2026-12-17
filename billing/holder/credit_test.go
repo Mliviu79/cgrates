@@ -21,6 +21,8 @@ type fakeCreditStore struct {
 	spent    map[string]float64
 	seen     map[string]bool
 	reserved map[contract.AccountRef]map[string]Reservation
+	// reads counts the Spent reads
+	reads int
 }
 
 func newFakeCreditStore() *fakeCreditStore {
@@ -30,6 +32,7 @@ func newFakeCreditStore() *fakeCreditStore {
 }
 
 func (s *fakeCreditStore) Spent(_ context.Context, key string) (float64, error) {
+	s.reads++
 	return s.spent[key], nil
 }
 

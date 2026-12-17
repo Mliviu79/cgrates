@@ -95,12 +95,12 @@ func (f *fakeCards) SetCallSheet(_ context.Context, callID, key, id string) (str
 	return id, nil
 }
 
-func (f *fakeCards) Applied(_ context.Context, callID, lineID string, at time.Time) (time.Time, error) {
+func (f *fakeCards) Applied(_ context.Context, callID, lineID string, at time.Time) (time.Time, bool, error) {
 	if old, ok := f.applied[callID+"|"+lineID]; ok {
-		return old, nil
+		return old, false, nil
 	}
 	f.applied[callID+"|"+lineID] = at
-	return at, nil
+	return at, true, nil
 }
 
 func (f *fakeCards) PutSheet(_ context.Context, id string, s *contract.Sheet) error {

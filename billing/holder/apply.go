@@ -162,7 +162,9 @@ func partiallyApplied(m *contract.Usage, taken []contract.Charge, reason error, 
 // Limits counts a usage line against its account's limits, once however often it is counted, and says how much of it
 // was past them: the most past any one of them.
 type Limits interface {
-	Count(ctx context.Context, u contract.Usage) (float64, error)
+	// first says the line was never applied before (Cards.Applied): what it was past them is what counting it
+	// finds, with nothing kept from an earlier count to read back.
+	Count(ctx context.Context, u contract.Usage, first bool) (float64, error)
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -339,7 +341,8 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	// the line's money is taken as of when it was first applied: its processed time, never its usage time nor when it
 	// reached billing, and the same on a retry or a replay. The engine's money records know a repeat by the line's id,
 	// never by this time
-	if pr.applied, err = st.Cards.Applied(ctx, stampKey(m), m.LineID, pr.now().UTC().Truncate(time.Second)); err != nil {
+	if pr.applied, pr.first, err = st.Cards.Applied(ctx, stampKey(m), m.LineID,
+		pr.now().UTC().Truncate(time.Second)); err != nil {
 		return nil, fmt.Errorf("record when line %s was applied: %w", m.LineID, err)
 	}
 	out, err := applyLine(ctx, pr, m)
@@ -495,7 +498,7 @@ func limitBurstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contrac
 	if pr.st.Limits == nil {
 		return nil, nil
 	}
-	beyond, err := pr.st.Limits.Count(ctx, *m)
+	beyond, err := pr.st.Limits.Count(ctx, *m, pr.first)
 	if err != nil {
 		return nil, fmt.Errorf("count line %s against its limits: %w", m.LineID, err)
 	}
@@ -637,6 +640,8 @@ type pricing struct {
 	at     time.Time
 	// applied is when the line is applied: what it spends is the credit spendable then, and its charges say so.
 	applied time.Time
+	// first is true when the line is applied for the first time (Cards.Applied), not retried nor replayed.
+	first bool
 	// lineStart is how many charges the message made before this line (state.Taken).
 	lineStart int
 }

@@ -52,47 +52,57 @@ func limitCaps(l contract.Limit) (float64, float64, error) {
 // names, if any, is let go once the line is counted. The holder counts a line through Count as it applies it, once it
 // is priced and before its part past the limit is (limitBurstOf).
 func (c *Credit) OnUsage(ctx context.Context, u contract.Usage) error {
+	_, err := c.onUsage(ctx, u)
+	return err
+}
+
+// onUsage is OnUsage, returning how much of the line this count found past the limits it newly counted it against.
+func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error) {
 	count, err := strconv.ParseFloat(string(u.Count), 64)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ref := contract.AccountRef{Tenant: u.Tenant, Account: u.Account}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := c.countUsage(ctx, ref, a, u, count); err != nil {
-		return err
+	beyond, err := c.countUsage(ctx, ref, a, u, count)
+	if err != nil {
+		return 0, err
 	}
 	if call, ok := a.calls[u.CallID]; ok && u.Dimension == contract.DimensionCallSeconds && !call.Counted {
 		counted := *call
 		counted.Counted = true
 		if err := c.Store.PutCall(ctx, counted); err != nil {
-			return err
+			return 0, err
 		}
 		*call = counted
 	}
 	if u.Reservation == "" {
-		return nil
+		return beyond, nil
 	}
-	return c.Store.DropReservation(ctx, ref, u.Reservation)
+	return beyond, c.Store.DropReservation(ctx, ref, u.Reservation)
 }
 
 // Count counts a usage line against its account's limits (OnUsage) and returns how much of it was past them when it
-// was first counted: the most past any one of them. Counting it again changes nothing and returns the same.
-func (c *Credit) Count(ctx context.Context, u contract.Usage) (float64, error) {
-	if err := c.OnUsage(ctx, u); err != nil {
-		return 0, err
+// was first counted: the most past any one of them. Counting it again changes nothing and returns the same: a line
+// applied before (not first) reads what its first count kept, whatever the account's limits are now; a line applied
+// for the first time has nothing kept, so what this count finds is the answer, with no read.
+func (c *Credit) Count(ctx context.Context, u contract.Usage, first bool) (float64, error) {
+	beyond, err := c.onUsage(ctx, u)
+	if err != nil || first {
+		return beyond, err
 	}
 	return c.Store.Spent(ctx, beyondKey(contract.AccountRef{Tenant: u.Tenant, Account: u.Account}, u.LineID))
 }
 
 func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *account, u contract.Usage,
-	count float64) error {
+	count float64) (float64, error) {
 	if count <= 0 {
-		return nil
+		return 0, nil
 	}
 	now := time.Now()
 	beyond := 0.0
@@ -102,7 +112,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 		}
 		limit, exhausted, err := limitCaps(l)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		notice := contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account, Dimension: l.Metric,
 			Period: l.Period, Limit: l.Max, Burst: l.Burst, At: now}
@@ -121,7 +131,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 				}
 				notice.Kind = k.kind
 				if err := c.Out.Notify(ctx, notice); err != nil {
-					return err
+					return 0, err
 				}
 			}
 			continue
@@ -134,13 +144,13 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 			start, end, err := budgetWindow(l.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle,
 				u.OccurredAt)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			key, keep = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), max(end.Sub(now), 0)+2*24*time.Hour
 		}
 		total, added, err := c.Store.AddSpent(ctx, key, u.LineID, count, keep, spentSeenFor)
 		if err != nil {
-			return fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
+			return 0, fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
 		}
 		if !added {
 			continue
@@ -153,7 +163,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 			if crossed(limit * float64(pct) / 100) {
 				notice.Kind, notice.Percent = contract.NoticeLimitWarning, pct
 				if err := c.Out.Notify(ctx, notice); err != nil {
-					return err
+					return 0, err
 				}
 			}
 		}
@@ -164,19 +174,19 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 			if crossed(k.mark) {
 				notice.Kind, notice.Percent = k.kind, 100
 				if err := c.Out.Notify(ctx, notice); err != nil {
-					return err
+					return 0, err
 				}
 			}
 		}
 	}
 	if beyond <= 0 {
-		return nil
+		return 0, nil
 	}
 	if _, _, err := c.Store.AddSpent(ctx, beyondKey(ref, u.LineID), "line", beyond, callLimitKept,
 		callLimitKept); err != nil {
-		return fmt.Errorf("keep what %s took past its limits: %w", u.LineID, err)
+		return 0, fmt.Errorf("keep what %s took past its limits: %w", u.LineID, err)
 	}
-	return nil
+	return beyond, nil
 }
 
 // callSecondsLeft is what the account's call_seconds limits of a day, week or cycle have left of their Max plus Burst

@@ -47,6 +47,7 @@ func main() {
 	backlog := fs.Int("backlog", 0, "grants: messages queued before each grant")
 	same := fs.Bool("same", false, "grants: the backlog is on the grant's account")
 	samples := fs.Int("samples", 10, "grants: grants asked")
+	parent := fs.Bool("parent", false, "accounts and calls: every account is a child of acc-parent, charged at the wholesale card too")
 	fs.Parse(os.Args[2:])
 	tenant := *tenantFlag
 	nc, err := nats.Connect(*url)
@@ -85,10 +86,22 @@ func main() {
 		signal.Notify(sig, os.Interrupt)
 		<-sig
 	case "accounts":
+		var parentRef map[string]string
+		if *parent {
+			send(js, "billing.in.account", map[string]any{"v": 1, "tenant": tenant, "account": "acc-parent",
+				"status": "active", "budgets": []any{}, "billing_method": *method, "card_version": card})
+			send(js, "billing.in.credit", map[string]any{"v": 1, "credit_id": "tu-acc-parent", "tenant": tenant,
+				"account": "acc-parent", "amount": "100000000", "source": "topup"})
+			parentRef = map[string]string{"tenant": tenant, "account": "acc-parent"}
+		}
 		for i := range *accounts {
 			acc := fmt.Sprintf("acc-%05d", *accBase+i)
-			send(js, "billing.in.account", map[string]any{"v": 1, "tenant": tenant, "account": acc, "status": "active",
-				"budgets": []any{}, "billing_method": *method, "card_version": card})
+			m := map[string]any{"v": 1, "tenant": tenant, "account": acc, "status": "active",
+				"budgets": []any{}, "billing_method": *method, "card_version": card}
+			if parentRef != nil {
+				m["parent"] = parentRef
+			}
+			send(js, "billing.in.account", m)
 			send(js, "billing.in.credit", map[string]any{"v": 1, "credit_id": "tu-" + acc, "tenant": tenant, "account": acc,
 				"amount": "100000", "source": "topup"})
 		}
@@ -98,7 +111,7 @@ func main() {
 		for n := *start; n < *start+*calls; n++ {
 			cs = append(cs, call{fmt.Sprintf("call-%07d", n), fmt.Sprintf("acc-%05d", *accBase+n%*accounts)})
 		}
-		msgs := publishCalls(js, tenant, cs, *turns)
+		msgs := publishCalls(js, tenant, cs, *turns, *parent)
 		s, _ := js.Stream(ctx, "BILLING")
 		info, _ := s.Info(ctx)
 		fmt.Printf("published %d msgs (%d calls), last seq %d\n", msgs, len(cs), info.State.LastSeq)
@@ -121,7 +134,7 @@ func main() {
 				cs = append(cs, call{fmt.Sprintf("call-%07d", n), acc})
 				n++
 			}
-			publishCalls(js, tenant, cs, *turns)
+			publishCalls(js, tenant, cs, *turns, false)
 			s, _ := js.Stream(ctx, "BILLING")
 			info, _ := s.Info(ctx)
 			req, _ := json.Marshal(map[string]any{"v": 1, "call_id": fmt.Sprintf("grant-%07d-%d", *start, sample),
@@ -196,13 +209,18 @@ type call struct{ id, acc string }
 
 // publishCalls publishes each call's answer, its turns' lines and its closing lines and end, interleaved like
 // concurrent calls, and returns how many messages it sent once all are stored.
-func publishCalls(js jetstream.JetStream, tenant string, cs []call, turns int) int {
+// With parent, each call is charged at the wholesale card to the accounts' parent too.
+func publishCalls(js jetstream.JetStream, tenant string, cs []call, turns int, parent bool) int {
 	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	msgs := 0
 	for _, c := range cs {
-		send(js, "billing.in.call.answered", map[string]any{"v": 1, "call_id": c.id, "tenant": tenant, "account": c.acc,
+		m := map[string]any{"v": 1, "call_id": c.id, "tenant": tenant, "account": c.acc,
 			"card_version": card, "rate": "0.0015", "models": []string{"platform", "gpt-4o-mini", "nova-3", "eleven_flash_v2_5"},
-			"answered_at": t0})
+			"answered_at": t0}
+		if parent {
+			m["wholesale_card_version"] = card
+		}
+		send(js, "billing.in.call.answered", m)
 		msgs++
 	}
 	line := func(c call, id, role, prov, model, dim, count string) {

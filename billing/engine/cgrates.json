@@ -6,5 +6,6 @@
 "rals": {"enabled": true, "max_increments": 100000000},
 "cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": false},
 "apiers": {"enabled": true},
+"resources": {"enabled": true, "store_interval": "-1", "opts": {"*allMatched": true}},
 "schedulers": {"enabled": true}
 }

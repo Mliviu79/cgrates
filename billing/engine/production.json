@@ -1,6 +1,6 @@
 {
 // The engine as the billing holder runs it in production: listening only inside its pod, on Redis (append only,
-// fsync every second) for live state and money, Postgres (its StorDB) for rated records, money kept to 9 decimals,
+// fsync every second) for live state and money, Postgres (its StorDB) for rated records, amounts kept to 6 decimals,
 // logs to stdout. Redis and Postgres are named by the environment. Money records are kept 30 days: a request can
 // come again only from the input stream, which keeps less.
 "general": {"node_id": "billing", "logger": "*stdout", "log_level": 6, "rounding_decimals": 6},
@@ -12,5 +12,6 @@
 "rals": {"enabled": true, "max_increments": 100000000},
 "cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": true},
 "apiers": {"enabled": true},
+"resources": {"enabled": true, "store_interval": "-1", "opts": {"*allMatched": true}},
 "schedulers": {"enabled": true}
 }

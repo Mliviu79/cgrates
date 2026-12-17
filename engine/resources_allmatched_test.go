@@ -147,3 +147,37 @@ func TestTenClaimsForAParentsLastLineGetOne(t *testing.T) {
 		t.Fatalf("parent lines in use %v, want 10: the winner's line held once", got)
 	}
 }
+
+// An account given more lines keeps the lines it holds: a changed limit keeps the usages stored, where the native
+// profile update reset the resource and forgot them.
+func TestAChangedLimitKeepsTheLinesHeld(t *testing.T) {
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	data, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := NewDataManager(data, cfg.CacheCfg(), nil)
+	profile := &ResourceProfile{Tenant: "t", ID: "acc", FilterIDs: []string{"*string:~*req.Account:acc"},
+		ThresholdIDs: []string{utils.MetaNone}, Limit: 2, Weight: 10, UsageTTL: time.Hour, Stored: true}
+	if err := dm.SetResourceProfile(profile, true); err != nil {
+		t.Fatal(err)
+	}
+	held := &Resource{Tenant: "t", ID: "acc", Usages: map[string]*ResourceUsage{
+		"call-1": {Tenant: "t", ID: "call-1", Units: 1}, "call-2": {Tenant: "t", ID: "call-2", Units: 1}}}
+	if err := dm.SetResource(held); err != nil {
+		t.Fatal(err)
+	}
+	more := profile.Clone()
+	more.Limit = 5
+	if err := dm.SetResourceProfile(more, true); err != nil {
+		t.Fatal(err)
+	}
+	r, err := dm.GetResource("t", "acc", false, false, utils.NonTransactional)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Usages) != 2 {
+		t.Fatalf("%d lines held after the limit changed, want the 2 held before", len(r.Usages))
+	}
+}

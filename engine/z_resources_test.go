@@ -3068,10 +3068,11 @@ func TestResourcesUpdateResource(t *testing.T) {
 	if err := dm.SetResourceProfile(res, true); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := dm.GetResource(res.Tenant, res.ID, false, false, utils.NonTransactional); err != nil {
+	// a changed limit keeps the usages held
+	if got, err := dm.GetResource(res.Tenant, res.ID, false, false, utils.NonTransactional); err != nil {
 		t.Fatal(err)
-	} else if !reflect.DeepEqual(r, expR) {
-		t.Errorf("Expected: %s, received: %s", utils.ToJSON(expR), utils.ToJSON(r))
+	} else if !reflect.DeepEqual(got.Usages, r.Usages) {
+		t.Errorf("Expected: %s, received: %s", utils.ToJSON(r.Usages), utils.ToJSON(got.Usages))
 	}
 
 	if err := dm.SetResource(r); err != nil {

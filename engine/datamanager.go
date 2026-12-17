@@ -2038,9 +2038,10 @@ func (dm *DataManager) SetResourceProfile(rp *ResourceProfile, withIndex bool) (
 			APIOpts: utils.GenerateDBItemOpts(itm.APIKey, itm.RouteID,
 				config.CgrConfig().DataDbCfg().RplCache, utils.EmptyString),
 		}, itm)
+	// a changed limit keeps the usages held: lines bought or given up change what may be taken next, not what is
+	// held, or every allocation would be forgotten each time an account's lines change
 	if oldRes == nil || // create the resource if it didn't exist before
 		oldRes.UsageTTL != rp.UsageTTL ||
-		oldRes.Limit != rp.Limit ||
 		(oldRes.Stored != rp.Stored && oldRes.Stored) { // reset the resource if the profile changed these fields
 		err = dm.SetResource(&Resource{
 			Tenant: rp.Tenant,

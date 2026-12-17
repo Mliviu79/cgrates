@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"strconv"
+	"testing"
+
+	"github.com/cgrates/cgrates/billing/contract"
+)
+
+// BenchmarkGrantDecision is a running call's next grant decided in memory (no I/O but the fake store), for an
+// account with N running calls, or a parent paying for N children's calls.
+func BenchmarkGrantDecision(b *testing.B) {
+	for _, n := range []int{10, 1000} {
+		for _, shared := range []bool{false, true} {
+			b.Run("calls="+strconv.Itoa(n)+",parent="+strconv.FormatBool(shared), func(b *testing.B) {
+				f := newCreditFixture(&testing.T{})
+				parent := contract.AccountRef{Tenant: "platform", Account: "p"}
+				f.eng.balances["platform/p"] = 1e9
+				_ = f.credit.OnAccount(b.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "p",
+					Status: contract.AccountActive})
+				acc := func(i int) string {
+					if shared {
+						return "c" + strconv.Itoa(i)
+					}
+					return "a"
+				}
+				for i := range n {
+					name := acc(i)
+					if _, ok := f.eng.balances["platform/"+name]; !ok {
+						f.eng.balances["platform/"+name] = 1e9
+						var p *contract.AccountRef
+						if shared {
+							p = &parent
+							f.parents[contract.AccountRef{Tenant: "platform", Account: name}] = parent
+						}
+						_ = f.credit.OnAccount(b.Context(), &contract.Account{V: 1, Tenant: "platform",
+							Account: name, Status: contract.AccountActive, Parent: p})
+					}
+					r := &contract.GrantRequest{V: 1, CallID: "k" + strconv.Itoa(i), Tenant: "platform",
+						Account: name, CardVersion: "c", Rate: "0.01", WholesaleRate: "0.005", WantSeconds: 60}
+					if _, err := f.credit.Grant(b.Context(), r, f.start); err != nil {
+						b.Fatal(err)
+					}
+				}
+				for i := 0; b.Loop(); i++ { // each call asks its next grant in turn
+					req := &contract.GrantRequest{V: 1, CallID: "k" + strconv.Itoa(i%n), Seq: i/n + 1,
+						Tenant: "platform", Account: acc(i % n), CardVersion: "c", Rate: "0.01",
+						WholesaleRate: "0.005", WantSeconds: 60}
+					if _, err := f.credit.Grant(b.Context(), req, f.start); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

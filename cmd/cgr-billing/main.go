@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"os/signal"
 	"syscall"
@@ -34,8 +33,7 @@ type config struct {
 	redisDB                                       int
 	callTimeout, maxBackoff                       time.Duration
 	replayHorizon, retentionMargin                time.Duration
-	countLines, indexGrants                       bool
-	hold                                          float64
+	countLines                                    bool
 	accountLanes                                  bool
 	workers, window                               int
 	entitleBucket                                 string
@@ -77,8 +75,6 @@ func main() {
 		"how long after the stream's own retention a message can come back to be applied (restored backups, kept refusals applied by hand); added to it")
 	flag.DurationVar(&c.retentionMargin, "retention-margin", holder.DefaultRetentionMargin,
 		"room added to the stream retention and replay horizon before the engine may forget a money record or the holder a counted line")
-	flag.Float64Var(&c.hold, "hold", 0,
-		"least money a call holds ahead of its billed lines at once (0: each billed line is its own debit)")
 	flag.BoolVar(&c.accountLanes, "account-lanes", false,
 		"apply each account's messages on its own worker instead of its payer tree's (children of one parent side by side)")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
@@ -93,7 +89,6 @@ func main() {
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
 	flag.DurationVar(&c.credit.SessionLease, "session-lease", 10*time.Minute,
 		"how long a started session holds its lines without a sign of it (its answer, a grant, a usage line)")
-	flag.BoolVar(&c.indexGrants, "index-grants", false, "store active replay history separately (drain indexed calls before binary downgrade)")
 	flag.BoolVar(&c.countLines, "count-lines", false,
 		"count accounts' lines in the engine's ResourceS and answer billing.authorize (the engine must run ResourceS)")
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", holder.DefaultSettleGrace, "longest an ended call's estimated cost counts while its duration line is not charged")
@@ -293,29 +288,22 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them
 	fence := &holder.Fence{Client: rc, Key: c.prefix + "fence"}
 	cards := &holder.RedisCards{Client: rc, Prefix: c.prefix}
-	var holds holder.Holds
-	if c.hold > 0 {
-		holds = &holder.RedisHolds{Client: rc, Prefix: c.prefix,
-			Keep: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin)}
-	}
 	var lines holder.Lines
 	if c.countLines {
 		lines = &holder.EngineLines{Engine: eng}
 	}
 	h := &holder.Holder{
-		Fence:      fence,
-		Stream:     stream,
-		Engine:     eng,
-		Positions:  &holder.RedisPositions{Client: rc, Prefix: c.prefix, Fence: fence},
-		Parents:    parents,
-		Calls:      &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
-		Cards:      cards,
-		Sheets:     &holder.NATSSheets{Conn: nc},
-		Holds:      holds,
-		HoldAmount: int64(math.Round(c.hold*math.Pow10(holder.RoundingDecimals))) * holder.AmountUnit(), // whole units of the engine's decimals
+		Fence:     fence,
+		Stream:    stream,
+		Engine:    eng,
+		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix, Fence: fence},
+		Parents:   parents,
+		Calls:     &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
+		Cards:     cards,
+		Sheets:    &holder.NATSSheets{Conn: nc},
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
-			Store:    &holder.RedisCredit{IndexGrants: c.indexGrants, Client: rc, Prefix: c.prefix, Fence: fence},
+			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix, Fence: fence},
 			Out:      out, Lines: lines},
 		Conn:         nc,
 		TickEvery:    c.tickEvery,

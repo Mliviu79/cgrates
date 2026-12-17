@@ -19,7 +19,7 @@ import (
 	"github.com/redis/rueidis"
 )
 
-func projectionFixture(t *testing.T, index bool) (*creditFixture, *RedisCredit, *contract.GrantRequest) {
+func projectionFixture(t *testing.T) (*creditFixture, *RedisCredit, *contract.GrantRequest) {
 	t.Helper()
 	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")}, SelectDB: 11, DisableCache: true})
 	if err != nil {
@@ -27,7 +27,7 @@ func projectionFixture(t *testing.T, index bool) (*creditFixture, *RedisCredit, 
 	}
 	t.Cleanup(rc.Close)
 	prefix := "projection_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
-	st := &RedisCredit{Client: rc, Prefix: prefix, IndexGrants: index, Fence: &Fence{Client: rc, Key: prefix + "fence"}}
+	st := &RedisCredit{Client: rc, Prefix: prefix, Fence: &Fence{Client: rc, Key: prefix + "fence"}}
 	if err := st.Fence.Raise(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func projectionFixture(t *testing.T, index bool) (*creditFixture, *RedisCredit, 
 
 func TestIndexedGrantRecovery(t *testing.T) {
 	ctx := t.Context()
-	f, s, r := projectionFixture(t, true)
+	f, s, r := projectionFixture(t)
 	ref := contract.AccountRef{Tenant: r.Tenant, Account: r.Account}
 	issue := func(i int) contract.GrantReply {
 		r.Seq = i
@@ -74,7 +74,6 @@ func TestIndexedGrantRecovery(t *testing.T) {
 	for i := 7; i < 100; i++ {
 		issue(i)
 	}
-	s.IndexGrants = false
 	if e := f.credit.Load(ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -120,7 +119,7 @@ func TestIndexedGrantRecovery(t *testing.T) {
 
 func TestPricingViewInvalidated(t *testing.T) {
 	ctx := t.Context()
-	f, s, _ := projectionFixture(t, false)
+	f, s, _ := projectionFixture(t)
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
 	for _, card := range []string{"one", "two"} {
 		n := 10
@@ -145,8 +144,8 @@ func TestMeasureProjection(t *testing.T) {
 		t.Skip("dedicated Redis only")
 	}
 	ctx := t.Context()
-	for _, index := range []bool{false, true, true, false, false, true} {
-		f, s, r := projectionFixture(t, index)
+	for range 3 {
+		f, s, r := projectionFixture(t)
 		bytesIn := func() int64 {
 			info, err := s.Client.Do(ctx, s.Client.B().Info().Section("stats").Build()).ToString()
 			if err != nil {
@@ -186,7 +185,7 @@ func TestMeasureProjection(t *testing.T) {
 			t.Fatal(e)
 		}
 		slices.Sort(times[:])
-		t.Logf("index=%v grant/s=%.0f p50=%v p99=%v bytes/op=%d alloc/op=%d redis_in=%d last_json=%d", index, count/elapsed.Seconds(), times[count/2], times[count*99/100], (b.TotalAlloc-a.TotalAlloc)/count, (b.Mallocs-a.Mallocs)/count, wire, len(raw))
+		t.Logf("grant/s=%.0f p50=%v p99=%v bytes/op=%d alloc/op=%d redis_in=%d last_json=%d", count/elapsed.Seconds(), times[count/2], times[count*99/100], (b.TotalAlloc-a.TotalAlloc)/count, (b.Mallocs-a.Mallocs)/count, wire, len(raw))
 	}
 }
 
@@ -195,7 +194,7 @@ func TestMeasureSettings(t *testing.T) {
 		t.Skip("dedicated Redis only")
 	}
 	ctx := t.Context()
-	f, s, _ := projectionFixture(t, false)
+	f, s, _ := projectionFixture(t)
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
 	for _, n := range []int{0, 8192} {
 		if err := s.PutSettings(ctx, ref, Settings{CardVersion: "one", BillingMethod: "usage", Options: []byte(`"` + strings.Repeat("a", n) + `"`)}); err != nil {
@@ -238,7 +237,7 @@ func TestIndexProcess(t *testing.T) {
 		t.Skip("external process crash harness")
 	}
 	ctx := t.Context()
-	f, s, r := projectionFixture(t, true)
+	f, s, r := projectionFixture(t)
 	s.Prefix = os.Getenv("INDEX_CRASH_PREFIX")
 	if !strings.HasPrefix(s.Prefix, "index_crash_") {
 		t.Fatal("missing dedicated prefix")

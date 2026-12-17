@@ -275,9 +275,6 @@ type Credit struct {
 	spent    map[string]spentEntry
 	// took is the credits each held call took from its own account so far, by call id, from its billed charges.
 	took map[string]float64
-	// kept is what each running call's holds have left, by call, payer and category: credits its payer's balance
-	// gave up already that no line spent yet, so still the payer's to judge it by.
-	kept map[string]map[contract.AccountRef]map[string]float64
 	// writer writes the calls, grouped (callWriter)
 	writer *callWriter
 	// letGo counts the calls let go: a decision read before (Authorize) stands while it is the same
@@ -313,7 +310,6 @@ func (c *Credit) Load(ctx context.Context) error {
 	c.accounts = make(map[contract.AccountRef]*account)
 	c.calls = newCallIndex()
 	c.spent = make(map[string]spentEntry)
-	c.kept = make(map[string]map[contract.AccountRef]map[string]float64)
 	calls, err := c.Store.Calls(ctx)
 	if err != nil {
 		return fmt.Errorf("read running calls: %w", err)
@@ -586,7 +582,6 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	}
 	*call = ended
 	a.fresh[m.CallID] = true
-	delete(c.kept, m.CallID) // its holds were let go: what they kept is back in the balance
 	return c.refresh(ctx, ref, time.Now())
 }
 
@@ -621,62 +616,8 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 	c.letGo++
 	delete(a.told, callID)
 	c.calls.drop(callID)
-	delete(c.kept, callID)
 	c.takeMoney(a, money)
 	return c.refresh(ctx, ref, time.Now())
-}
-
-// OnHeld takes what the holds a message's lines took from have left (state.Held). Only running calls' holds count:
-// an ended call's holds were let go and refunded.
-func (c *Credit) OnHeld(left map[heldOf]int64) {
-	if len(left) == 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.kept == nil {
-		c.kept = make(map[string]map[contract.AccountRef]map[string]float64)
-	}
-	for h, n := range left {
-		_, _, call, ok := c.callOf(h.Call)
-		if !ok || !call.EndedAt.IsZero() {
-			continue
-		}
-		c.dirtyCall(call)
-		byAccount := c.kept[h.Call]
-		if byAccount == nil {
-			byAccount = map[contract.AccountRef]map[string]float64{}
-			c.kept[h.Call] = byAccount
-		}
-		if byAccount[h.Account] == nil {
-			byAccount[h.Account] = map[string]float64{}
-		}
-		byAccount[h.Account][h.Category] = float64(n) / amountScale
-	}
-}
-
-// keptFor is what the call's holds at the account have left.
-func (c *Credit) keptFor(callID string, ref contract.AccountRef) float64 {
-	var sum float64
-	for _, v := range c.kept[callID][ref] {
-		sum += v
-	}
-	return sum
-}
-
-// RunningCalls are the ids of the calls the credit holds that have not ended.
-func (c *Credit) RunningCalls() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var ids []string
-	for _, a := range c.accounts {
-		for id, call := range a.calls {
-			if call.EndedAt.IsZero() {
-				ids = append(ids, id)
-			}
-		}
-	}
-	return ids
 }
 
 // AccountOf is the account of a running call the credit holds.
@@ -737,7 +678,6 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 				delete(a.calls, id)
 				c.letGo++
 				c.calls.drop(id)
-				delete(c.kept, id)
 				delete(a.told, id)
 				delete(a.stopping, id)
 				continue
@@ -757,7 +697,6 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 				delete(a.calls, id)
 				c.letGo++
 				c.calls.drop(id)
-				delete(c.kept, id)
 				delete(a.told, id)
 			}
 		}
@@ -879,7 +818,6 @@ type prepared struct {
 	held        line // the calls' estimates, and the wholesale part of the calls the account pays for
 	running     float64
 	maxRate     float64
-	kept        float64
 	uses        []budgetUse
 	limitOut    bool
 	camps       map[string]*campPrep
@@ -895,7 +833,7 @@ type campPrep struct {
 // at is the account's scope, its budgeted resources' and what its credits alone have left, at t.
 func (p *prepared) at(a *account, t time.Time) (scope, map[string]scope, float64) {
 	held := p.held.at(p.from, t)
-	credit := a.balance + p.kept - held
+	credit := a.balance - held
 	left := within(p.uses, held)
 	acct := scope{avail: min(credit, left), lowAvail: min(credit-a.soon, left), running: p.running, maxRate: p.maxRate}
 	if p.limitOut {
@@ -995,7 +933,6 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 	for _, call := range a.calls {
 		l := c.estimateLine(a, call, now)
 		p.held = p.held.plus(l)
-		p.kept += c.keptFor(call.CallID, ref)
 		running := 0.0
 		if call.EndedAt.IsZero() {
 			running = 1
@@ -1016,7 +953,6 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 		}
 		h := call.heldLine(now)
 		p.held = p.held.plus(line{v: call.WholesaleRate * h.v, s: call.WholesaleRate * h.s, end: h.end})
-		p.kept += c.keptFor(call.CallID, ref)
 		p.maxRate = max(p.maxRate, call.WholesaleRate)
 	}
 	p.until = earliest(p.until, p.held.end)

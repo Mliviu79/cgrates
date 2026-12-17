@@ -262,7 +262,7 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 	}
 	next.Grants[req.Seq] = reply
 	next.GrantHashes[req.Seq] = hash
-	if r, ok := c.Store.(*RedisCredit); ok && (call.Indexed > 0 || (r.IndexGrants && len(next.Grants) > 1 && next.GrantHashes[1] != "")) {
+	if _, ok := c.Store.(*RedisCredit); ok && (call.Indexed > 0 || (len(next.Grants) > 1 && next.GrantHashes[1] != "")) {
 		for next.GrantHashes[next.Indexed] != "" {
 			next.Indexed++
 		}

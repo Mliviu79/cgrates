@@ -116,25 +116,11 @@ type state struct {
 	// its debits did not leave it known (answered from an earlier request's money record): the credit then reads the
 	// balance from the engine. nil keeps none.
 	Money Debited
-	// Holds keeps the money calls hold ahead of use; nil debits each billed line on its own. HoldAmount is the least
-	// a call holds at once, in billionths.
-	Holds      Holds
-	HoldAmount int64
-	// Held collects what each hold a line took from has left, in billionths: the credit counts a call's estimate
-	// only past what its holds already set aside. nil keeps none.
-	Held map[heldOf]int64
 	// Accumulations serializes the lines of one accumulation within the process; nil holds nothing (one worker per
 	// payer tree already applies them one at a time).
 	Accumulations *keyLocks
 	// Estimates keeps the per-second prices a grant of a call not yet answered is held at; nil asks each time.
 	Estimates *rateCache
-}
-
-// held records what a hold has left once a line took from it.
-func (s state) held(h heldOf, left int64) {
-	if s.Held != nil {
-		s.Held[h] = left
-	}
 }
 
 // debited records what a debit left an account with: known, or nil when the debit did not tell.
@@ -256,13 +242,9 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 // debited on its own.
 func endCall(ctx context.Context, eng Engine, st state, m *contract.CallEnded) ([]contract.Charge, error) {
 	if m.Answered {
-		return nil, releaseHolds(ctx, eng, st, m.CallID)
+		return nil, nil
 	}
-	charges, err := endUnanswered(ctx, eng, st, m)
-	if err != nil {
-		return nil, err
-	}
-	return charges, releaseHolds(ctx, eng, st, m.CallID)
+	return endUnanswered(ctx, eng, st, m)
 }
 
 // endUnanswered applies the lines of a call that ended unanswered (endCall).
@@ -770,11 +752,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	ref := contract.AccountRef{Tenant: p.tenant, Account: p.account}
 	debited := func(known Money) { pr.st.debited(ref, known) }
 	var c contract.Charge
-	if pr.st.Holds != nil && m.CallID != "" && bill && m.KeyOwner == contract.KeyOwnerSeller && billionths > 0 {
-		c, err = rateHeld(ctx, pr.eng, pr.st, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, debited)
-	} else {
-		c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
-	}
+	c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
 	c.CardVersion = p.card
 	c.Layer = p.layer
 	if err != nil && errors.Is(err, errRefused) {

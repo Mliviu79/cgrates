@@ -27,10 +27,9 @@ import (
 // lease writes no call over its successor's. A fence that went back (Redis lost the write) is never raised by a
 // write: only a holder that checked it still holds the lease raises it again (Holder.raiseOwnFence), then writes.
 type RedisCredit struct {
-	Client      rueidis.Client
-	Prefix      string
-	Fence       *Fence
-	IndexGrants bool
+	Client rueidis.Client
+	Prefix string
+	Fence  *Fence
 
 	settings   kept[contract.AccountRef, *Settings]
 	settingsMu sync.RWMutex // prevent a slow cache fill outliving invalidation

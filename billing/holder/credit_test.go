@@ -861,28 +861,6 @@ func TestAGrantHeldForASetupThatNeverAnsweredIsGivenBack(t *testing.T) {
 	}
 }
 
-// Credits a call's holds set aside and no line spent yet are still its payer's: the account is judged as if each line
-// were debited on its own, neither poorer by the hold nor richer.
-func TestCreditsAHoldSetAsideAreStillTheAccounts(t *testing.T) {
-	f := newCreditFixture(t)
-	f.credit.Config.GrantWindow = 3 * time.Minute // a grant may cover all the call time the credits leave
-	f.account("platform", "a", 1, nil)            // 100 s at 0.01/s
-	f.answer("g0", "platform", "a", "0.01")
-	// the call's first line held 0.10 credits and spent 0.02 of them
-	f.eng.balances["platform/a"] = 0.90
-	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
-	f.credit.OnHeld(map[heldOf]int64{{Call: "g0", Account: ref, Category: "input_tokens"}: 80_000_000})
-	if err := f.credit.OnMoney(t.Context(), ref, nil); err != nil {
-		t.Fatal(err)
-	}
-	other := grantRequest(0, 100)
-	other.CallID = "g2"
-	r, err := f.credit.Grant(t.Context(), other, f.start.Add(10*time.Second))
-	if err != nil || r.GrantedSeconds != 88 {
-		t.Fatalf("grant %+v (%v), want 88 s: 0.98 left less the 0.10 the running call spent in 10 s", r, err)
-	}
-}
-
 // One grant covers the account's typical call: its average call length once answered calls of it ended, else the
 // configured window. A grant cut to it is not final: the call asks again. The low threshold counts the same window.
 // A call is counted with the credits its charges took when the credit lets it go.

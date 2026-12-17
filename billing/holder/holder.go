@@ -41,11 +41,7 @@ type Holder struct {
 	Cards Cards
 	// Sheets asks the system of record what a card charges for a model.
 	Sheets Sheets
-	// Holds keeps the money calls hold ahead of use, in parts of at least HoldAmount billionths (holds.go); nil
-	// debits each billed line on its own.
-	Holds      Holds
-	HoldAmount int64
-	Credit     *Credit
+	Credit *Credit
 	// Conn answers grant requests while this holder holds the lease.
 	Conn *nats.Conn
 	// TickEvery is how often running calls are checked against their accounts' credit.
@@ -350,7 +346,7 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 		var made []contract.Charge
 		var waits bool
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
-		st.Money, st.Held = Debited{}, map[heldOf]int64{}
+		st.Money = Debited{}
 		refused, taken, sent = nil, nil, nil // what an earlier attempt found is found again
 		// the rated records are the holder's, published in each message's outcome: the engine keeps none of an
 		// amount debit
@@ -388,7 +384,6 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
 			}
 		}
-		h.Credit.OnHeld(st.Held)
 		// told without waiting, like the outcome: stored waits for them before the position passes the message
 		noticed, sentNotices = noticed[:0], sentNotices[:0]
 		for _, n := range unpriced {
@@ -466,7 +461,7 @@ func (h *Holder) engine() Engine {
 
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
-		Limits: h.Credit, Log: h.Log, Now: time.Now, Holds: h.Holds, HoldAmount: h.HoldAmount,
+		Limits: h.Credit, Log: h.Log, Now: time.Now,
 		Accumulations: &h.accumulations, Estimates: &h.estimates}
 }
 
@@ -539,22 +534,9 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 	return nil
 }
 
-// loadCredit reads the credit states back, with what the running calls' holds have left.
+// loadCredit reads the credit states back.
 func (h *Holder) loadCredit(ctx context.Context) error {
-	if err := h.Credit.Load(ctx); err != nil {
-		return err
-	}
-	if h.Holds == nil {
-		return nil
-	}
-	for _, id := range h.Credit.RunningCalls() {
-		left, err := h.Holds.Left(ctx, id)
-		if err != nil {
-			return fmt.Errorf("read the holds of call %s: %w", id, err)
-		}
-		h.Credit.OnHeld(left)
-	}
-	return nil
+	return h.Credit.Load(ctx)
 }
 
 // forget drops what the holder kept in memory from Redis, once Redis came back without its last writes.

@@ -24,7 +24,8 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 ## Engine requirements
 
 - DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.
-- `general.rounding_decimals` exactly 6: amounts keep six decimals, and float balances keep them exactly up to 2^31 credits. The holder checks it at start.
+- `general.rounding_decimals` from 0 to 9: the holder reads it at start and keeps amounts to it; the engine refuses an
+  amount finer (`INVALID_AMOUNT`). billing-api's `BILLING_API_CREDIT_DECIMALS` must be the same.
 - `APIerSv1.DebitAmount` (this fork): takes an amount the holder priced, once per charge key, from the account's
   monetary balances in spending order, below zero on the default balance, counting units and running the account's
   action triggers after the debit is stored (and again when the same charge is asked again, for a trigger a crash
@@ -52,7 +53,9 @@ Redis recovers its append-only file as a prefix of its writes, so with `appendfs
 last money writes and the position together, and the holder applies those messages again. Redis can lose them
 while the holder keeps running (Redis restarts, the holder does not), so the holder moves the position only from the
 value it last wrote; when the stored position is older, it reloads the credit states and reads the stream again from
-the stored position. Messages that break the
+the stored position. When the message after the stored position is gone from the stream (Redis came back without
+the position of messages applied long ago, or the stream dropped messages never applied), the holder stops
+(`ErrStreamGap`) rather than skip them; `-accept-gap` lets an operator who has looked go on. Messages that break the
 contract are kept in `<prefix>refused` and skipped; a message of a newer contract version waits for an upgraded
 holder.
 

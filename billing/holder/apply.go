@@ -685,6 +685,9 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 				r.keep(keptRecords(earlier.done.Rated))
 			}
 			pr.st.took(*t)
+			if t.Billed { // money taken by an earlier attempt, told by no answer now: the balance is read again
+				pr.st.debited(contract.AccountRef{Tenant: t.Tenant, Account: t.Account}, nil)
+			}
 			return *t, err
 		}
 		return contract.Charge{}, err

@@ -183,6 +183,7 @@ func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 	for run := range 2 {
 		var taken []contract.Charge
 		s.Taken = &taken
+		s.Money = Debited{}
 		eng.calls = nil
 		_, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500"))
 		if !errors.Is(err, errRefused) {
@@ -195,6 +196,11 @@ func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 		if run == 1 { // the outcome was kept: the replay asks the engine nothing and reports the same
 			if len(places) != 0 {
 				t.Fatalf("replay asked the engine %d times, want none", len(places))
+			}
+			// and the money it took is not told by any answer: the account's balance is read again
+			ref := contract.AccountRef{Tenant: taken[0].Tenant, Account: taken[0].Account}
+			if m, ok := s.Money[ref]; !ok || m != nil {
+				t.Fatalf("replay left the account's money %v (known %v), want it unknown", m, ok)
 			}
 			continue
 		}

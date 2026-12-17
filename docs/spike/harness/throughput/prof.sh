@@ -9,7 +9,8 @@
 # goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
 # GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
 # ACCOUNTS: how many of the 1000 accounts the calls are spread over (1: one hot account). PARENT=1: every account
-# is a child of one parent, charged at the wholesale card too.
+# is a child of one parent, charged at the wholesale card too. UNPRICED=1: no price for recording_seconds, so every
+# call has one unpriced line (the exception path: a notice each).
 set -u; cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../../.. && pwd); label=$1; calls=${2:-1000}
 out=run/prof-$label; mkdir -p bin run/sql run/conf "$out"
 CGO_ENABLED=0 go -C "$root" build -o "$here/bin/cgr-engine" ./cmd/cgr-engine
@@ -36,7 +37,8 @@ for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/
 cp engine.json run/conf/cgrates.json
 [ "$rated" = 1 ] && sed -i 's/"store_cdrs": true/"store_cdrs": false/' run/conf/cgrates.json
 (./bin/cgr-engine -config_path=run/conf -logger='*stdout' > "$out/engine.log" 2>&1 &); sleep 4
-./bin/load setup >/dev/null && (./bin/load prices > "$out/prices.log" 2>&1 &)
+pricesflag=""; [ "${UNPRICED:-0}" = 1 ] && pricesflag=-unpriced-recording
+./bin/load setup >/dev/null && (./bin/load prices $pricesflag > "$out/prices.log" 2>&1 &)
 (./bin/cgr-billing -nats nats://127.0.0.1:24222 -engine 127.0.0.1:32013 -redis 127.0.0.1:26379 -redis-db 10 \
   -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
 [ "$rated" = 1 ] && (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)

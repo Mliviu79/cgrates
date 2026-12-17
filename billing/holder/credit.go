@@ -113,6 +113,9 @@ type Publisher interface {
 	Entitle(ctx context.Context, e contract.Entitlement) error
 	// Notify publishes a state change or a warning for the account's owner.
 	Notify(ctx context.Context, n contract.Notice) error
+	// NotifyAsync publishes a notice as Notify does and returns once it is sent; the Stored it returns waits until it
+	// is stored.
+	NotifyAsync(ctx context.Context, n contract.Notice) (Stored, error)
 	// Command sends a command to a running call of account.
 	Command(ctx context.Context, account contract.AccountRef, callID, cmd, reason string) error
 	// Charged publishes what the holder decided for the stream message seq: the charges it applied, in order, and

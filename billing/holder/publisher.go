@@ -60,6 +60,28 @@ func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 	return err
 }
 
+// NotifyAsync implements Publisher.
+func (p *NATSPublisher) NotifyAsync(ctx context.Context, n contract.Notice) (Stored, error) {
+	b, err := json.Marshal(n)
+	if err != nil {
+		return nil, err
+	}
+	ack, err := p.JS.PublishMsgAsync(traced(ctx, NoticeSubject, b))
+	if err != nil {
+		return nil, fmt.Errorf("publish notice: %w", err)
+	}
+	return func(ctx context.Context) error {
+		select {
+		case <-ack.Ok():
+			return nil
+		case err := <-ack.Err():
+			return fmt.Errorf("publish notice: %w", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, nil
+}
+
 // Charged implements Publisher: a message's charges and rated records go out as one outcome (contract.Outcome), one
 // stored message whatever it made, its message id the outcome's sequence, so the stream drops a resend within its
 // duplicate window; a reader keeps one charge per key for any resend after it. Its acknowledgement is awaited by the

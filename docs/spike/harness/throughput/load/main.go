@@ -27,7 +27,7 @@ var sheets = map[string][]row{
 	"gpt-4o-mini":       {{"call_seconds", "60", "0.02"}, {"text_in", "1000000", "0.3"}, {"text_out", "1000000", "1.2"}},
 	"nova-3":            {{"call_seconds", "60", "0.01"}, {"seconds", "60", "0.0043"}},
 	"eleven_flash_v2_5": {{"call_seconds", "60", "0.01"}, {"characters", "1000", "0.15"}},
-	"platform":          {{"call_seconds", "60", "0.05"}},
+	"platform":          {{"call_seconds", "60", "0.05"}, {"recording_seconds", "60", "0.002"}},
 	"outbound":          {{"seconds", "60", "0.01"}},
 }
 
@@ -47,6 +47,7 @@ func main() {
 	backlog := fs.Int("backlog", 0, "grants: messages queued before each grant")
 	same := fs.Bool("same", false, "grants: the backlog is on the grant's account")
 	samples := fs.Int("samples", 10, "grants: grants asked")
+	unpricedRecording := fs.Bool("unpriced-recording", false, "prices: answer no price for recording_seconds, so each call has an unpriced line")
 	parent := fs.Bool("parent", false, "accounts and calls: every account is a child of acc-parent, charged at the wholesale card too")
 	fs.Parse(os.Args[2:])
 	tenant := *tenantFlag
@@ -75,6 +76,9 @@ func main() {
 			json.Unmarshal(m.Data, &req)
 			rows := []map[string]string{}
 			for _, r := range sheets[fmt.Sprint(req["model"])] {
+				if *unpricedRecording && r.Dimension == "recording_seconds" {
+					continue
+				}
 				rows = append(rows, map[string]string{"dimension": r.Dimension, "unit": r.Unit, "unit_price": r.UnitPrice})
 			}
 			req["prices"], req["costs"] = rows, []any{}

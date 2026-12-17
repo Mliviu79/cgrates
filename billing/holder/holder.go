@@ -193,6 +193,30 @@ func (h *Holder) Run(ctx context.Context) error {
 	return err
 }
 
+// noticesStored waits for the notices a message published (waits, of notices) to be stored, each bounded like an
+// outcome's wait; one that is not stored is published again until it is. A notice published twice is told twice.
+func (h *Holder) noticesStored(ctx context.Context, log *slog.Logger, waits []Stored, notices []contract.Notice) error {
+	for i, w := range waits {
+		waitCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		err := w(waitCtx)
+		cancel()
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n := notices[i]
+		log.WarnContext(ctx, "notice not stored, sending it again", "line", n.Line, "error", err)
+		if err := h.retry(ctx, log, "store notice", func(ctx context.Context) error {
+			return h.Credit.Out.Notify(ctx, n)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // handle applies one message (process) and records seq as applied if the stored position is still prev, with the
 // message kept as refused when it was. Only ctx ending, the stored position moving (ErrPositionMoved) or the lease
 // going to a newer generation (ErrStaleGeneration) stops it.
@@ -223,7 +247,12 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 	var sent Stored // the wait for what the last attempt sent
 	var sentCharges []contract.Charge
 	var sentRated []contract.RatedRecord
+	var noticed []Stored // the waits for the notices the last attempt published
+	var sentNotices []contract.Notice
 	stored := func(ctx context.Context) error {
+		if err := h.noticesStored(ctx, log, noticed, sentNotices); err != nil {
+			return err
+		}
 		if sent == nil {
 			return nil
 		}
@@ -345,10 +374,14 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
 			}
 		}
+		// told without waiting, like the outcome: stored waits for them before the position passes the message
+		noticed, sentNotices = noticed[:0], sentNotices[:0]
 		for _, n := range unpriced {
-			if err := h.Credit.Out.Notify(ctx, n); err != nil {
+			w, err := h.Credit.Out.NotifyAsync(ctx, n)
+			if err != nil {
 				return fmt.Errorf("publish unpriced line %s: %w", n.Line, err)
 			}
+			noticed, sentNotices = append(noticed, w), append(sentNotices, n)
 		}
 		if waits { // the credit states hear of the line once its call's answer or end applies it
 			return nil

@@ -138,3 +138,50 @@ func TestAnOutcomeWhoseAckIsLostIsSentAgain(t *testing.T) {
 		t.Fatalf("sends %d, applied %d; want the outcome sent again and 1 applied", out.sends, pos.applied)
 	}
 }
+
+// lostNoticeAckPublisher never hears the acknowledgement of the first notice it publishes without waiting.
+type lostNoticeAckPublisher struct {
+	*fakePublisher
+	async int
+}
+
+func (p *lostNoticeAckPublisher) NotifyAsync(ctx context.Context, n contract.Notice) (Stored, error) {
+	p.async++
+	if _, err := p.fakePublisher.NotifyAsync(ctx, n); err != nil || p.async > 1 {
+		return func(context.Context) error { return nil }, err
+	}
+	return func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil
+}
+
+// An unpriced line's notice is published without waiting, and the message is applied only once it is stored: one
+// whose acknowledgement never comes is published again after the call timeout.
+func TestANoticeWhoseAckIsLostIsSentAgainBeforeTheMessageIsApplied(t *testing.T) {
+	pos := &fakePositions{}
+	h := newTestHolder(&fakeEngine{cost: 0.1}, pos)
+	h.Sheets.(*fakeSheets).unpriced["card-7/gpt-4o-mini|text_in"] = true
+	out := &lostNoticeAckPublisher{fakePublisher: h.Credit.Out.(*fakePublisher)}
+	h.Credit.Out = out
+	done := make(chan error, 1)
+	go func() { done <- h.handle(t.Context(), 0, 1, contract.SubjectUsage, readFixture(t, "usage.json")) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the holder still waits for a notice acknowledgement that never comes")
+	}
+	var unpriced int
+	for _, n := range out.notices {
+		if n.Kind == contract.NoticeUsageUnpriced {
+			unpriced++
+		}
+	}
+	if out.async != 1 || unpriced != 2 || pos.applied != 1 {
+		t.Fatalf("published %d async, %d unpriced notices, applied %d; want the notice sent again and 1 applied",
+			out.async, unpriced, pos.applied)
+	}
+}

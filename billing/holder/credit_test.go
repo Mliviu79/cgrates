@@ -129,6 +129,10 @@ func (p *fakePublisher) Notify(_ context.Context, n contract.Notice) error {
 	return nil
 }
 
+func (p *fakePublisher) NotifyAsync(ctx context.Context, n contract.Notice) (Stored, error) {
+	return func(context.Context) error { return nil }, p.Notify(ctx, n)
+}
+
 func (p *fakePublisher) Command(_ context.Context, account contract.AccountRef, callID, cmd, reason string) error {
 	p.commands = append(p.commands, command{callID, cmd})
 	p.commandAccounts = append(p.commandAccounts, account)

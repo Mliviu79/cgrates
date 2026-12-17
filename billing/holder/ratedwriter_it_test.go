@@ -29,7 +29,7 @@ import (
 // at BILLING_RATED_PG (default postgres://postgres:pg@127.0.0.1:5433/postgres) where it may make a database.
 //
 // A record is written once whatever how often it comes; one whose CGRID and run come again with other billing fields
-// is kept in rated_conflicts, the first left as it was; one that is no rated event, and one Postgres refuses (here a
+// is kept in rated_conflicts once, the first left as it was; one that is no rated event, and one Postgres refuses (here a
 // tenant longer than its column), are kept in rated_rejected while the records beside them are written.
 func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	ctx := t.Context()
@@ -115,6 +115,7 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	publish(rated("a-1", record("a", "r-acme", 0.5)), rated("a-2", record("a", "r-acme", 0.5))) // the same record twice
 	publish(rated("b-1", record("b", "r-acme", 0.25)))
 	publish(rated("a-3", record("a", "r-acme", 0.7)))                                      // the same CGRID and run, another cost
+	publish(rated("a-4", record("a", "r-acme", 0.7)))                                      // that conflict come again
 	publish(rated("bad", map[string]any{utils.CGRID: "x", utils.Usage: "not a duration"}), // one bad record of an outcome
 		rated("long", record("c", strings.Repeat("t", 100), 0.1)), // longer than cdrs.tenant
 		rated("d-1", record("d", "r-acme", 0.1)))
@@ -162,7 +163,7 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 		t.Errorf("record a: %d as first sent, want 1", n)
 	}
 	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 1 {
-		t.Errorf("%d conflicts, want 1 (a with another cost)", n)
+		t.Errorf("%d conflicts, want 1 (a with another cost, kept once however often it comes)", n)
 	}
 	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long', 'outcomes/broken')`); n != 3 {
 		t.Errorf("%d rejected, want 3 (not an event, too long a tenant, not an outcome)", n)

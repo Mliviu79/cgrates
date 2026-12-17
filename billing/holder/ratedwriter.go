@@ -29,7 +29,8 @@ import (
 // waits in the stream, kept for the stream's retention).
 //
 // A record is kept once per CGRID and run. The same record again changes nothing; a record whose billing fields
-// (account, cost, usage, times, the balances it debited) differ from the stored one is kept in rated_conflicts and
+// (account, cost, usage, times, the balances it debited) differ from the stored one is kept in rated_conflicts (once
+// per content, whatever how often it comes) and
 // logged, never stored over the first. A record Postgres refuses for its content (a data or constraint error, found by
 // splitting the batch) is kept in rated_rejected with the error; the rest are written. Any other error is retried.
 type RatedWriter struct {
@@ -60,7 +61,7 @@ CREATE TABLE IF NOT EXISTS rated_conflicts (
     body        jsonb NOT NULL,
     received_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS rated_conflicts_cgrid ON rated_conflicts (cgrid, run_id);
+CREATE UNIQUE INDEX IF NOT EXISTS rated_conflicts_once ON rated_conflicts (cgrid, run_id, md5((body - 'created_at')::text));
 CREATE TABLE IF NOT EXISTS rated_rejected (
     id          text PRIMARY KEY,
     error       text NOT NULL,
@@ -234,7 +235,8 @@ func (w *RatedWriter) write(ctx context.Context, rows []ratedRow) error {
 }
 
 // writeOnce writes rows through a temporary table shaped like cdrs (so values compare as stored), keeps a record
-// whose CGRID and run were stored with other billing fields in rated_conflicts and returns their ids.
+// whose CGRID and run were stored with other billing fields in rated_conflicts (each such content once) and returns
+// the ids of those kept now.
 func (w *RatedWriter) writeOnce(ctx context.Context, rows []ratedRow) ([]string, error) {
 	var conflicts []string
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
@@ -256,7 +258,8 @@ func (w *RatedWriter) writeOnce(ctx context.Context, rows []ratedRow) ([]string,
 		}
 		res, err := tx.Query(ctx, `INSERT INTO rated_conflicts (cgrid, run_id, body)
 			SELECT t.cgrid, t.run_id, to_jsonb(t) FROM rated_in t JOIN cdrs c USING (cgrid, run_id)
-			WHERE `+ratedBillingFields+` RETURNING cgrid || '/' || run_id`)
+			WHERE `+ratedBillingFields+` ON CONFLICT (cgrid, run_id, md5((body - 'created_at')::text)) DO NOTHING
+			RETURNING cgrid || '/' || run_id`)
 		if err != nil {
 			return err
 		}

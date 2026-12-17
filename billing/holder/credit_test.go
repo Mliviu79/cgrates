@@ -860,3 +860,43 @@ func TestACallAnsweredOnALowOrExhaustedAccountIsToldAtOnce(t *testing.T) {
 		t.Fatalf("commands %v, want %v", f.out.commands, want)
 	}
 }
+
+// An account with no call running is judged at what its ended calls took per second, which the store keeps: a
+// restarted holder, which has seen no call of it yet, does not take it for healthy on any credit.
+func TestAnIdleAccountIsJudgedAtWhatItsCallsTook(t *testing.T) {
+	f := newCreditFixture(t)
+	for _, acc := range []string{"poor", "rich"} {
+		// one ended call: 600 s for 6 credits, so 0.01 a second over a 600 s window = 6 needed
+		if err := f.credit.Store.AddCallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: acc}, 600,
+			6); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.account("platform", "poor", 5, nil)
+	f.account("platform", "rich", 10, nil)
+	if got := f.state("platform.poor"); got != StateLow {
+		t.Fatalf("poor: %s, want low", got)
+	}
+	if got := f.state("platform.rich"); got != StateHealthy {
+		t.Fatalf("rich: %s, want healthy", got)
+	}
+}
+
+// Credit that expires leaves the account's balance when it expires: an idle account whose only credit expired is
+// exhausted at the next tick, without waiting for a debit or a top-up.
+func TestExpiredCreditLeavesTheBalanceAtTheNextTick(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 0, nil)
+	expires := f.start.Add(10 * time.Minute)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if err := f.credit.OnMoney(t.Context(), ref, Debited{ref: Money{{Value: 50, Expires: &expires}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state("platform.a"); got != StateHealthy {
+		t.Fatalf("with 50 to spend: %s, want healthy", got)
+	}
+	f.at(11 * 60)
+	if got := f.state("platform.a"); got != StateExhausted {
+		t.Fatalf("after the credit expired: %s, want exhausted", got)
+	}
+}

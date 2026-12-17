@@ -332,6 +332,16 @@ func (c *Credit) takeMoney(a *account, money Money) {
 	a.balance, a.soon = c.sumOf(money, time.Now())
 }
 
+// expiring reports whether any of the balances expires.
+func expiring(money Money) bool {
+	for _, b := range money {
+		if b.Expires != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // sumOf adds up the balances not expired at now, and the part of them expiring within one grant window.
 func (c *Credit) sumOf(money Money, now time.Time) (sum, soon float64) {
 	for _, b := range money {
@@ -568,6 +578,13 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	c.pruneSpent(now)
 	due := make(map[contract.AccountRef]bool)
 	for ref, a := range c.accounts {
+		// credit that expires leaves the balance when it expires, not at the account's next debit or top-up
+		if expiring(a.money) {
+			if balance, soon := c.sumOf(a.money, now); balance != a.balance || soon != a.soon {
+				a.balance, a.soon = balance, soon
+				due[ref] = true
+			}
+		}
 		if len(a.calls) == 0 {
 			if len(a.settings.Budgets) > 0 { // a new budget period may free it
 				due[ref] = true
@@ -802,6 +819,15 @@ func (call *Call) aheadSeconds(from, now time.Time) float64 {
 	return max(call.GrantedUntil.Sub(start).Seconds(), 0)
 }
 
+// seenRate is the rate an account's next call is assumed to run at while none runs: the highest this process saw,
+// else what its ended calls took per second (kept in the store, so a restart keeps it).
+func seenRate(a *account) float64 {
+	if a.lastRate == 0 && a.done.Seconds > 0 {
+		return a.done.Credits / a.done.Seconds
+	}
+	return a.lastRate
+}
+
 // judge derives a scope's state from what it has left. It is exhausted at 0. The low threshold covers one more grant
 // window (window seconds) for each running call and one new call, at the highest running rate (with none running, the highest rate the
 // account has seen, else IdleRate); credit expiring within one window does not count towards staying healthy, and
@@ -846,10 +872,11 @@ func (c *Credit) ownState(ctx context.Context, ref contract.AccountRef, a *accou
 		return 0, err
 	}
 	window := c.window(a)
-	a.own, a.credit = c.judge(a.own, acct, a.lastRate, window), credit
+	seen := seenRate(a)
+	a.own, a.credit = c.judge(a.own, acct, seen, window), credit
 	next := make(map[string]string, len(campScopes))
 	for id, s := range campScopes {
-		next[id] = worse(c.judge(a.resOwn[id], s, a.lastRate, window), a.own)
+		next[id] = worse(c.judge(a.resOwn[id], s, seen, window), a.own)
 	}
 	a.resOwn = next
 	return acct.avail, nil

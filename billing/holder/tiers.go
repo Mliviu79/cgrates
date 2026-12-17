@@ -387,9 +387,19 @@ func volumePrice(tiers []contract.Tier, q *big.Rat) (*big.Rat, error) {
 
 // rounded is r to nine decimals, half away from zero.
 func rounded(r *big.Rat) *big.Rat {
-	out, _ := new(big.Rat).SetString(r.FloatString(MinRoundingDecimals))
-	return out
+	if r.IsInt() {
+		return new(big.Rat).Set(r)
+	}
+	n := new(big.Int).Mul(r.Num(), roundingScale)
+	q, m := n.QuoRem(n, r.Denom(), new(big.Int))
+	if m.Abs(m).Lsh(m, 1).Cmp(r.Denom()) >= 0 {
+		q.Add(q, big.NewInt(int64(r.Sign())))
+	}
+	return new(big.Rat).SetFrac(q, roundingScale)
 }
+
+// roundingScale is 10^MinRoundingDecimals: rounded keeps amounts as whole counts of it. Read only.
+var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(MinRoundingDecimals), nil)
 
 // amountPart is one part of an amount the engine debits: count steps of one place of the amount (amountPlaces).
 type amountPart struct {

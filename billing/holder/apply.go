@@ -119,6 +119,8 @@ type state struct {
 	// Accumulations serializes the lines of one accumulation within the process; nil holds nothing (one worker per
 	// payer tree already applies them one at a time).
 	Accumulations *keyLocks
+	// Estimates keeps the per-second prices a grant of a call not yet answered is held at; nil asks each time.
+	Estimates *rateCache
 }
 
 // held records what a hold has left once a line took from it.

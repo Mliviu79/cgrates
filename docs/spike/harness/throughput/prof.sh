@@ -55,17 +55,7 @@ if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/grants.txt"
   stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi
-if [ -n "${FIRSTGRANTS:-}" ]; then # a call's first grant prices it: latency by number of models, then its second grant
-  for m in $FIRSTGRANTS; do ./bin/load firstgrants -models "$m" -samples "${SAMPLES:-200}" -start "$m" | tee -a "$out/firstgrants.txt"; done
-  echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/firstgrants.txt"
-  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
-fi
-if [ -n "${AUTHORIZE:-}" ]; then # Authorize latency (needs -count-lines in HOLDER_FLAGS): one line per client count
-  for w in $AUTHORIZE; do
-    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-before-$w.json"
-    ./bin/load authorize -workers "$w" -samples "${SAMPLES:-2000}" -start "$w" $parentflag | tee -a "$out/authorize.txt"
-    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$w.json"
-    python3 - "$out/vars-before-$w.json" "$out/vars-$w.json" <<'PY' | tee -a "$out/authorize.txt"
+steps(){ python3 - "$1" "$2" <<'PY'
 import json, sys
 before = json.load(open(sys.argv[1])).get("latency_us_buckets", {}); after = json.load(open(sys.argv[2])).get("latency_us_buckets", {})
 b = {}
@@ -81,6 +71,23 @@ for name, xs in sorted(b.items()):
             if p not in ps and acc >= tot * p / 100: ps[p] = top
     print(f"  {name}: n {tot}, p50 <={ps[50]} us, p99 <={ps[99]} us")
 PY
+}
+if [ -n "${FIRSTGRANTS:-}" ]; then # a call's first grant prices it: latency by number of models, then its second grant
+  for m in $FIRSTGRANTS; do
+    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-before-$m.json"
+    ./bin/load firstgrants -models "$m" -samples "${SAMPLES:-200}" -start "$m" | tee -a "$out/firstgrants.txt"
+    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$m.json"
+    steps "$out/vars-before-$m.json" "$out/vars-$m.json" | tee -a "$out/firstgrants.txt"
+  done
+  echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/firstgrants.txt"
+  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
+fi
+if [ -n "${AUTHORIZE:-}" ]; then # Authorize latency (needs -count-lines in HOLDER_FLAGS): one line per client count
+  for w in $AUTHORIZE; do
+    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-before-$w.json"
+    ./bin/load authorize -workers "$w" -samples "${SAMPLES:-2000}" -start "$w" $parentflag | tee -a "$out/authorize.txt"
+    curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$w.json"
+    steps "$out/vars-before-$w.json" "$out/vars-$w.json" | tee -a "$out/authorize.txt"
   done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/authorize.txt"
   stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0

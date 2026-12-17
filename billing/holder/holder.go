@@ -71,6 +71,9 @@ type Holder struct {
 
 	// accumulations serializes the lines of one accumulation (state.Accumulations).
 	accumulations keyLocks
+	// estimates keeps what a card charges a second for each model, for grants of calls not yet answered
+	// (state.Estimates).
+	estimates rateCache
 	// applying keeps messages' applies and an archive sweep apart.
 	applying sync.RWMutex
 	// answering are the credit requests being answered, each on its own goroutine: one waiting for its trees never
@@ -458,7 +461,7 @@ func (h *Holder) engine() Engine {
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
 		Limits: h.Credit, Log: h.Log, Now: time.Now, Holds: h.Holds, HoldAmount: h.HoldAmount,
-		Accumulations: &h.accumulations}
+		Accumulations: &h.accumulations, Estimates: &h.estimates}
 }
 
 // lines logs what renewing or letting go of a session's lines failed with: a renewal failed leaves the lines to

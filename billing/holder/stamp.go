@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -158,24 +159,44 @@ func estimate(ctx context.Context, eng Engine, st state, callID string, at time.
 	models []string, burst bool) (contract.Decimal, error) {
 	sum := new(big.Rat)
 	for _, m := range slices.Compact(slices.Sorted(slices.Values(models))) {
-		p, err := sheetFor(ctx, eng, st, callID, at, tenant, card, "", m)
+		price := func(ctx context.Context) (*big.Rat, error) {
+			return modelPerSecond(ctx, eng, st, callID, at, tenant, card, m, burst)
+		}
+		var rate *big.Rat
+		var err error
+		if callID == "" && st.Estimates != nil { // an estimate that fixes nothing: the price kept for the card
+			rate, err = st.Estimates.rate(ctx, tenant+"/"+card+"/"+m+"/"+strconv.FormatBool(burst), time.Now(), price)
+		} else {
+			rate, err = price(ctx)
+		}
 		if err != nil {
 			return "", err
 		}
-		rate, err := perSecond(p.sheet)
-		if err != nil {
-			return "", fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, m, err)
-		}
 		sum.Add(sum, rate)
-		if burst { // each second of a burst call is charged again at the burst price (burstOf)
-			b, err := perSecondOf(p.sheet, contract.DimensionBurstSeconds)
-			if err != nil {
-				return "", fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, m, err)
-			}
-			sum.Add(sum, b)
-		}
 	}
 	return contract.Decimal(trimZeros(sum.FloatString(12))), nil
+}
+
+// modelPerSecond is what a second of a call costs at the card for one model: its call_seconds price, and for a
+// burst call its burst price too.
+func modelPerSecond(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card, model string,
+	burst bool) (*big.Rat, error) {
+	p, err := sheetFor(ctx, eng, st, callID, at, tenant, card, "", model)
+	if err != nil {
+		return nil, err
+	}
+	rate, err := perSecond(p.sheet)
+	if err != nil {
+		return nil, fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, model, err)
+	}
+	if burst { // each second of a burst call is charged again at the burst price (burstOf)
+		b, err := perSecondOf(p.sheet, contract.DimensionBurstSeconds)
+		if err != nil {
+			return nil, fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, model, err)
+		}
+		rate = new(big.Rat).Add(rate, b)
+	}
+	return rate, nil
 }
 
 // trimZeros drops a decimal's trailing zeros after the point.

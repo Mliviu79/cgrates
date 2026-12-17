@@ -8,6 +8,7 @@
 # PROF_AT and PROF_SECS: the profiles start PROF_AT seconds into the run (default 0) and last PROF_SECS (default 15); a
 # goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
 # GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
+# FIRSTGRANTS="1 3 5 10" measures a call's first grant (priced: one sheet per model) and its second, by model count.
 # ACCOUNTS: how many of the 1000 accounts the calls are spread over (1: one hot account). PARENT=1: every account
 # is a child of one parent, charged at the wholesale card too. UNPRICED=1: no price for recording_seconds, so every
 # call has one unpriced line (the exception path: a notice each).
@@ -50,6 +51,11 @@ if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead
       | tee -a "$out/grants.txt"
   done; done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/grants.txt"
+  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
+fi
+if [ -n "${FIRSTGRANTS:-}" ]; then # a call's first grant prices it: latency by number of models, then its second grant
+  for m in $FIRSTGRANTS; do ./bin/load firstgrants -models "$m" -samples "${SAMPLES:-200}" -start "$m" | tee -a "$out/firstgrants.txt"; done
+  echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/firstgrants.txt"
   stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi
 vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }

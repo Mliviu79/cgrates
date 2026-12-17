@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -47,6 +48,7 @@ func main() {
 	backlog := fs.Int("backlog", 0, "grants: messages queued before each grant")
 	same := fs.Bool("same", false, "grants: the backlog is on the grant's account")
 	samples := fs.Int("samples", 10, "grants: grants asked")
+	models := fs.Int("models", 1, "firstgrants: models of each call")
 	unpricedRecording := fs.Bool("unpriced-recording", false, "prices: answer no price for recording_seconds, so each call has an unpriced line")
 	parent := fs.Bool("parent", false, "accounts and calls: every account is a child of acc-parent, charged at the wholesale card too")
 	engineJSON := fs.String("engine-json", "127.0.0.1:32012", "debits: the engine's JSON-RPC address")
@@ -78,7 +80,11 @@ func main() {
 			var req map[string]any
 			json.Unmarshal(m.Data, &req)
 			rows := []map[string]string{}
-			for _, r := range sheets[fmt.Sprint(req["model"])] {
+			model := fmt.Sprint(req["model"])
+			if _, ok := sheets[model]; !ok && strings.HasPrefix(model, "model-") { // firstgrants' models
+				rows = append(rows, map[string]string{"dimension": "call_seconds", "unit": "60", "unit_price": "0.01"})
+			}
+			for _, r := range sheets[model] {
 				if *unpricedRecording && r.Dimension == "recording_seconds" {
 					continue
 				}
@@ -180,6 +186,47 @@ func main() {
 		fmt.Printf("backlog %d same=%v samples %d: queued at the grant p50 %d; latency p50 %s p99 %s max %s; %v\n",
 			*backlog, *same, len(lat), queued[len(queued)/2], q(0.5).Round(time.Millisecond), q(0.99).Round(time.Millisecond),
 			lat[len(lat)-1].Round(time.Millisecond), answers)
+	case "firstgrants":
+		// latency of a call's first grant, which prices the call (one sheet per model asked of the prices answerer),
+		// and of its second grant, answered at the rate the first one held: -samples calls on acc-00000 with -models
+		// models each, the same models for every call as a platform's calls share theirs
+		var ms []string
+		for i := range *models {
+			ms = append(ms, fmt.Sprintf("model-%02d", i))
+		}
+		var first, second []time.Duration
+		answers := map[string]int{}
+		ask := func(callID string, seq int) time.Duration {
+			req, _ := json.Marshal(map[string]any{"v": 1, "call_id": callID, "seq": seq, "tenant": tenant,
+				"account": "acc-00000", "models": ms, "want_seconds": 60})
+			t := time.Now()
+			m, err := nc.Request("billing.grant", req, 10*time.Second)
+			d := time.Since(t)
+			answer := "no answer"
+			if err == nil {
+				var r struct {
+					Refused string `json:"refused"`
+				}
+				json.Unmarshal(m.Data, &r)
+				answer = "granted"
+				if r.Refused != "" {
+					answer = "refused " + r.Refused
+				}
+			}
+			answers[answer]++
+			return d
+		}
+		for sample := range *samples {
+			callID := fmt.Sprintf("first-%07d-%d", *start, sample)
+			first = append(first, ask(callID, 0))
+			second = append(second, ask(callID, 1))
+		}
+		q := func(lat []time.Duration, f float64) time.Duration {
+			slices.Sort(lat)
+			return lat[min(len(lat)-1, int(f*float64(len(lat))))].Round(10 * time.Microsecond)
+		}
+		fmt.Printf("models %d samples %d: first grant p50 %s p99 %s; second grant p50 %s p99 %s; %v\n", *models,
+			len(first), q(first, 0.5), q(first, 0.99), q(second, 0.5), q(second, 0.99), answers)
 	case "debits":
 		// the strict accounting ceiling: amount debits straight to the engine (APIerSv1.DebitAmount over JSON-RPC),
 		// no holder, from -workers clients over -accounts accounts made here with a balance each

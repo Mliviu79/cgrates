@@ -251,6 +251,16 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
+	// parent and balance are read before the credit is locked, as in OnMoney: an account message is applied by its
+	// tree's worker alone, so nothing else changes them in between.
+	parent, err := c.Parents.Parent(ctx, ref.Tenant, ref.Account)
+	if err != nil {
+		return err
+	}
+	balance, soon, err := c.balance(ctx, ref)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
@@ -261,28 +271,27 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	// reaches the calls under way. The entitlement is written again: its lines or options may have changed though
 	// its state did not.
 	a.settings, a.published = s, false
-	if a.parent, err = c.Parents.Parent(ctx, ref.Tenant, ref.Account); err != nil {
-		return err
-	}
-	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
-		return err
-	}
+	a.parent, a.balance, a.soon = parent, balance, soon
 	now := time.Now()
 	// a parent's lines go out with each child's entitlement, so its children are pushed again too
 	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
 }
 
-// OnMoney reads an account's balance again after the engine charged or credited it.
+// OnMoney reads an account's balance again after the engine charged or credited it. The balance is read before the
+// credit is locked: an account's money moves only from the worker applying its tree, one message after another, so
+// no other read of it can land in between, and the lock is not held across the engine's answer.
 func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef) error {
+	balance, soon, err := c.balance(ctx, ref)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
 		return err
 	}
-	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
-		return err
-	}
+	a.balance, a.soon = balance, soon
 	now := time.Now()
 	// a parent's lines go out with each child's entitlement, so its children are pushed again too
 	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
@@ -344,6 +353,15 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 // no longer counts. The balance is read again with it: judged on the balance before the charge, the account would
 // look healthy for a moment and go low again once the charge was read, telling its owner twice.
 func (c *Credit) OnSettled(ctx context.Context, callID string) error {
+	ref, known := c.AccountOf(callID)
+	if !known {
+		return nil
+	}
+	// read before the credit is locked, as in OnMoney: the call's tree applies one message at a time
+	balance, soon, err := c.balance(ctx, ref)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ref, a, _, ok := c.callOf(callID)
@@ -355,10 +373,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string) error {
 	}
 	delete(a.calls, callID)
 	c.calls.drop(callID)
-	var err error
-	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
-		return err
-	}
+	a.balance, a.soon = balance, soon
 	return c.refresh(ctx, ref, time.Now())
 }
 

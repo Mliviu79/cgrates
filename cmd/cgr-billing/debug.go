@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	_ "net/http/pprof" // profiles on the debug listener only
+	"runtime"
 	"strings"
 	"time"
 
@@ -41,6 +42,9 @@ func serveDebug(ctx context.Context, addr string, log *slog.Logger) error {
 			log.Error("debug listener stopped", "error", err)
 		}
 	}()
+	// contention is sampled too: which locks the holder's goroutines wait on (/debug/pprof/mutex, /block)
+	runtime.SetMutexProfileFraction(5)
+	runtime.SetBlockProfileRate(int(time.Millisecond))
 	log.Info("debug listener", "addr", ln.Addr().String())
 	return nil
 }

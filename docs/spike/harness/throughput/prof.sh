@@ -55,6 +55,7 @@ profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
 (sleep "$profat"; curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=$profsecs" > "$out/holder.cpu") &
 (sleep "$profat"; curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=$profsecs" > "$out/engine.cpu") &
 (sleep $((profat + profsecs / 2)); curl -s "127.0.0.1:36060/debug/pprof/goroutine?debug=1" > "$out/holder.goroutines") &
+(sleep $((profat + profsecs)); curl -s "127.0.0.1:36060/debug/pprof/mutex" > "$out/holder.mutex"; curl -s "127.0.0.1:36060/debug/pprof/block" > "$out/holder.block") &
 ./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
 wait
 after=$(vars)

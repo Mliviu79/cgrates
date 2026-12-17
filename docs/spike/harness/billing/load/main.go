@@ -138,6 +138,16 @@ func prices(url string) error {
 
 func rat(s string) *big.Rat { r, _ := new(big.Rat).SetString(s); return r }
 
+// micros rounds a positive amount to six decimals, half up, as the holder rounds a line's running total.
+func micros(r *big.Rat) *big.Rat {
+	n := new(big.Int).Mul(r.Num(), big.NewInt(1_000_000))
+	q, m := n.QuoRem(n, r.Denom(), new(big.Int))
+	if m.Lsh(m, 1).Cmp(r.Denom()) >= 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	return new(big.Rat).SetFrac(q, big.NewInt(1_000_000))
+}
+
 func publish(url string, accounts, lines int, repeat float64, seed uint64, out string) error {
 	nc, err := nats.Connect(url)
 	if err != nil {
@@ -192,7 +202,8 @@ func publish(url string, accounts, lines int, repeat float64, seed uint64, out s
 		if _, err := js.PublishAsync("billing.in.usage", b); err != nil {
 			return err
 		}
-		cost := new(big.Rat).Mul(new(big.Rat).SetInt64(int64(count)), new(big.Rat).Quo(rat(r.price), rat(r.unit)))
+		// each line is a call of its own: it takes its price rounded once to the holder's six decimals
+		cost := micros(new(big.Rat).Mul(new(big.Rat).SetInt64(int64(count)), new(big.Rat).Quo(rat(r.price), rat(r.unit))))
 		bal[acc].Sub(bal[acc], cost)
 		if rng.Float64() < repeat {
 			held = append(held, b)

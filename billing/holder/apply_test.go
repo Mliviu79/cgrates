@@ -5,7 +5,6 @@ package holder
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"math/big"
 	"os"
@@ -27,8 +26,7 @@ type call struct {
 	args   any
 }
 
-// fakeEngine records calls, answers CDRsV2.ProcessEvent (a charge made place by place) with cost and
-// APIerSv1.DebitAmount with its amount, once per key, refusing an amount whose places it charged.
+// fakeEngine records calls and answers APIerSv1.DebitAmount with its amount, once per key.
 type fakeEngine struct {
 	calls    []call
 	cost     any
@@ -36,22 +34,16 @@ type fakeEngine struct {
 	balances map[string]float64 // by tenant/account
 	// soon adds, by tenant/account, a credit expiring 30 seconds from the read
 	soon map[string]float64
-	// loaded are the subjects whose rating profiles were set; lost ones answer ProcessEvent as rating plans the engine
-	// no longer has, until loaded again
-	loaded, lost map[string]bool
-	// planned has every sheet's rating plans loaded, as an engine that charged places before amount debits
-	planned bool
 	// filled is what each top-up answers it filled of a balance below zero
 	filled float64
 	// fresh answers each debit of these accounts (by tenant/account) as made now, with the account it left: its
 	// balance less 1, so a test sees which was used
 	fresh map[string]bool
-	// amounts are the amount debits made, by charge key; placed are the places debited, by CGRID
+	// amounts are the amount debits made, by charge key
 	amounts map[string]engine.AmountDebited
-	placed  map[string]bool
 }
 
-// charges are the ProcessEvent and DebitAmount calls: what the holder asked the engine to debit or rate.
+// charges are the DebitAmount calls: what the holder asked the engine to debit.
 func (f *fakeEngine) charges() []call {
 	var out []call
 	for _, c := range f.calls {
@@ -62,31 +54,15 @@ func (f *fakeEngine) charges() []call {
 	return out
 }
 
-// isCharge tells whether a call asks the engine to debit or rate: an amount debit or a place's event.
-func isCharge(method string) bool {
-	return method == utils.APIerSv1DebitAmount || method == utils.CDRsV2ProcessEvent
-}
+// isCharge tells whether a call asks the engine to debit: an amount debit.
+func isCharge(method string) bool { return method == utils.APIerSv1DebitAmount }
 
 // chargeTo is the tenant and account a charge request is for; ok is false for any other call.
 func chargeTo(method string, args any) (tenant, account string, ok bool) {
-	switch a := args.(type) {
-	case *v1.AttrDebitAmount:
+	if a, ok := args.(*v1.AttrDebitAmount); ok {
 		return a.Tenant, a.Account, method == utils.APIerSv1DebitAmount
-	case *engine.ArgV1ProcessEvent:
-		return a.Tenant, fmt.Sprint(a.Event[utils.AccountField]), method == utils.CDRsV2ProcessEvent
 	}
 	return "", "", false
-}
-
-// places are the ProcessEvent calls: the places of charges made place by place.
-func (f *fakeEngine) places() []call {
-	var out []call
-	for _, c := range f.calls {
-		if c.method == utils.CDRsV2ProcessEvent {
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 // debits are the DebitAmount calls' arguments.
@@ -100,18 +76,13 @@ func (f *fakeEngine) debits() []*v1.AttrDebitAmount {
 	return out
 }
 
-// debitAmount answers an amount debit: from its record when the key was debited, refused when one of its places
-// was, otherwise taken from the account's main balance (fresh: its balance less 1).
+// debitAmount answers an amount debit: from its record when the key was debited, otherwise taken from the account's
+// main balance (fresh: its balance less 1).
 func (f *fakeEngine) debitAmount(d *v1.AttrDebitAmount, r *engine.AmountDebited) error {
 	if kept, ok := f.amounts[d.Key]; ok {
 		*r = kept
 		r.Fresh = false
 		return nil
-	}
-	for _, p := range d.Places {
-		if f.placed[p] {
-			return utils.ErrChargedByPlaces
-		}
 	}
 	acc := d.Tenant + "/" + d.Account
 	after := f.balances[acc] - d.Amount
@@ -153,64 +124,19 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 			r.BalanceMap[utils.MetaMonetary] = append(r.BalanceMap[utils.MetaMonetary], &engine.Balance{
 				ID: "credit_soon", Value: soon, ExpirationDate: time.Now().Add(30 * time.Second)})
 		}
-	case *[]*utils.EventWithFlags:
-		ev := args.(*engine.ArgV1ProcessEvent).Event
-		if subject := fmt.Sprint(ev[utils.Subject]); !f.planned && !f.loaded[subject] || f.lost[subject] {
-			return utils.ErrRatingPlanNotFound
-		}
-		cost := f.cost
-		if cost == nil { // what the place's amount plan takes: one step of the place per usage unit
-			place := placeStep(fmt.Sprint(ev[utils.Category]))
-			cost = float64(ev[utils.Usage].(time.Duration)) * float64(place) / amountScale
-		}
-		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.RunID: ev[utils.RunID], utils.Cost: cost}}}
-		tenant, account := fmt.Sprint(ev[utils.Tenant]), fmt.Sprint(ev[utils.AccountField])
-		if ev[utils.RequestType] == utils.MetaPostpaid {
-			if f.placed == nil {
-				f.placed = map[string]bool{}
-			}
-			f.placed[fmt.Sprint(ev[utils.CGRID])] = true
-		}
-		if f.fresh[tenant+"/"+account] && ev[utils.RequestType] == utils.MetaPostpaid {
-			(*r)[0].Event[engine.FreshBalance] = true
-			(*r)[0].Event[utils.CostDetails] = &engine.EventCost{AccountSummary: &engine.AccountSummary{Tenant: tenant,
-				AccountID: account, BalanceSummaries: engine.BalanceSummaries{{ID: mainBalance, Type: utils.MetaMonetary,
-					Value: f.balances[tenant+"/"+account] - 1}}}}
-		}
-	}
-	if p, ok := args.(*utils.AttrSetRatingProfile); ok {
-		delete(f.lost, p.Subject)
-		if f.loaded == nil {
-			f.loaded = map[string]bool{}
-		}
-		f.loaded[p.Subject] = true
 	}
 	return nil
 }
 
-// ratedAmount is what the holder asked the engine to take: each amount, and each place's steps.
+// ratedAmount is what the holder asked the engine to take: each amount.
 func ratedAmount(calls []call) *big.Rat {
 	out := new(big.Rat)
 	for _, c := range calls {
 		if d, ok := c.args.(*v1.AttrDebitAmount); ok {
 			out.Add(out, big.NewRat(int64(math.Round(d.Amount*amountScale)), amountScale))
-			continue
 		}
-		ev := c.args.(*engine.ArgV1ProcessEvent).Event
-		out.Add(out, new(big.Rat).SetFrac64(int64(ev[utils.Usage].(time.Duration))*placeStep(fmt.Sprint(ev[utils.Category])),
-			amountScale))
 	}
 	return out
-}
-
-// placeStep is the billionths of a money unit one usage unit takes at a place's category (placeCategory).
-func placeStep(category string) int64 {
-	for _, p := range amountPlaces {
-		if strings.HasSuffix(category, "#"+p.name) {
-			return p.step
-		}
-	}
-	return 0
 }
 
 func decodeFixture(t *testing.T, subject, name string) any {
@@ -242,12 +168,8 @@ func TestABilledLineIsOneDebitOfItsAmount(t *testing.T) {
 	}
 	d := eng.debits()[0]
 	key := charges[0].Key
-	var places []string
-	for _, p := range []string{"6"} { // 1250 at 0.30 per million: 375 millionths, all at the sixth place
-		places = append(places, lineCGRID(key+"#"+p))
-	}
 	want := &v1.AttrDebitAmount{Tenant: "r-acme", Account: "acc-1", Key: key, Category: "text_in", Amount: 0.000375,
-		At: applied, Places: places}
+		At: applied}
 	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("debit %+v, want %+v", d, want)
 	}
@@ -271,16 +193,6 @@ func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
 	}
 	if len(charges) != 1 || charges[0].Billed {
 		t.Fatalf("charges %+v, want one not billed", charges)
-	}
-}
-
-// A charge started place by place, before amount debits, is finished that way; a place the engine cannot rate fails
-// the line.
-func TestUnratedUsageFails(t *testing.T) {
-	eng := &fakeEngine{cost: -1.0, placed: map[string]bool{utils.Sha1("01JF8Z5Q3T/llm/text_in#6"): true}}
-	_, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json"))
-	if !errors.Is(err, errRating) {
-		t.Fatalf("apply error = %v, want errRating", err)
 	}
 }
 
@@ -383,64 +295,6 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 	}
 }
 
-// A charge started place by place loads its sheet into the engine, one rating plan per price in each of its four
-// places, and finishes there.
-func TestAChargeStartedByPlacesLoadsItsSheet(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375, placed: map[string]bool{utils.Sha1("01JF8Z5Q3T/llm/text_in#6"): true}}
-	s := stMethod(contract.MethodUsage)
-	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
-	if err != nil || len(charges) != 1 || !charges[0].Billed {
-		t.Fatalf("charges %+v (%v), want the line billed by places", charges, err)
-	}
-	var profiles []*utils.AttrSetRatingProfile
-	for _, c := range eng.calls {
-		if p, ok := c.args.(*utils.AttrSetRatingProfile); ok {
-			profiles = append(profiles, p)
-		}
-	}
-	// the model's three prices, each in its four places
-	if len(profiles) != 12 {
-		t.Fatalf("%d rating profiles, want 12", len(profiles))
-	}
-	id := sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))
-	if p := profiles[0]; p.Subject != sheetSubject(id) || p.Category != "text_in#0" || p.Tenant != "r-acme" {
-		t.Fatalf("rating profile %+v", p)
-	}
-	var rates []float64
-	for _, c := range eng.calls {
-		if r, ok := c.args.(*utils.TPRateRALs); ok {
-			slot := r.RateSlots[0]
-			if slot.RateUnit != "1" || slot.RateIncrement != "1" {
-				t.Fatalf("rate slot = %+v, want one step of a place per usage unit", slot)
-			}
-			rates = append(rates, slot.Rate)
-		}
-	}
-	if want := []float64{1, 1e-3, 1e-6, 1e-9}; !reflect.DeepEqual(rates[:4], want) {
-		t.Fatalf("a row's rates %v, want its places %v", rates[:4], want)
-	}
-	if got := eng.charges(); got[0].method != utils.APIerSv1DebitAmount || got[len(got)-1].method != utils.CDRsV2ProcessEvent {
-		t.Fatalf("charges %+v, want the amount refused, then the place", got)
-	}
-}
-
-// A sheet the engine lost is loaded again and a charge started by places charged.
-func TestALostSheetIsLoadedAgain(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375, placed: map[string]bool{utils.Sha1("01JF8Z5Q3T/llm/text_in#6"): true,
-		utils.Sha1("01JF8Z5Q3T/llm/text_out#6"): true}}
-	s := stMethod(contract.MethodUsage)
-	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
-		t.Fatal(err)
-	}
-	id := sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))
-	eng.lost = map[string]bool{sheetSubject(id): true}
-	line := decodeFixture(t, contract.SubjectUsage, "usage_rated.json")
-	charges, err := apply(t.Context(), eng, s, line)
-	if err != nil || len(charges) != 1 || !charges[0].Billed {
-		t.Fatalf("charges %+v (%v), want the line charged after loading the sheet again", charges, err)
-	}
-}
-
 // A card the system of record does not know refuses the line rather than guessing its price.
 func TestAnUnknownCardRefusesTheLine(t *testing.T) {
 	s := stMethod(contract.MethodUsage)
@@ -469,12 +323,6 @@ func TestScaled(t *testing.T) {
 		if _, err := scaled(in); err == nil {
 			t.Errorf("scaled(%s) gave no error", in)
 		}
-	}
-}
-
-func TestEscapeKeepsKeySeparatorsOut(t *testing.T) {
-	if got := escape("a/b:c%"); got != "a%2Fb%3Ac%25" {
-		t.Fatalf("escape = %s", got)
 	}
 }
 
@@ -826,10 +674,7 @@ func TestDebitsPastEveryCreditAreTheBalanceGoingBelowZero(t *testing.T) {
 		{ID: mainBalance, Type: utils.MetaMonetary, Initial: 0.01, Value: 0, Weight: 10},
 		{ID: utils.MetaDefault, Type: utils.MetaMonetary, Initial: 0, Value: -0.05},
 	}}}
-	got, err := debitsOf(ec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := debitsOfSummary(ec.AccountSummary)
 	want := []contract.Debit{{Credit: "plan-1", Amount: "0.020000000"}, {TopUps: true, Amount: "0.010000000"},
 		{TopUps: true, Amount: "0.050000000"}}
 	if !reflect.DeepEqual(got, want) {

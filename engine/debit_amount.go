@@ -18,9 +18,7 @@ const amountKeyPrefix = "amount:"
 
 // AmountDebit is one exact amount to take from an account's monetary balances, priced by the caller: the engine
 // rates nothing. Key is the charge's own id; At is when the charge was first applied, which decides the balances
-// past their expiry. Places are the CGRIDs the same charge had when it was debited one decimal place at a time (the
-// format before amount debits): a money record under any of them means the charge was started that way and is
-// finished that way (utils.ErrChargedByPlaces), so a charge is never taken twice across the change.
+// past their expiry.
 type AmountDebit struct {
 	Tenant   string
 	Account  string
@@ -28,7 +26,6 @@ type AmountDebit struct {
 	Category string // what the amount is for, kept with the debit as its evidence
 	Amount   float64
 	At       time.Time
-	Places   []string
 	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
@@ -83,13 +80,6 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	}
 }
 
-// placeRecordKey is the key of the money record a rated debit of one decimal place of a charge was kept under: the
-// account, the method, the place's CGRID, its run and its offset into the run (a place is a run of its own).
-func placeRecordKey(tenant, account, cgrID string) string {
-	return utils.ConcatenatedKey(tenant, account, utils.ResponderDebit, cgrID, utils.MetaDefault,
-		time.Duration(0).String())
-}
-
 func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS) (*AmountDebited, error) {
 	if rec, err := dm.GetMoneyRecord(req.Key); err == nil {
 		if err := rec.sameRequest(req); err != nil {
@@ -107,17 +97,6 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		return &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary}, nil
 	} else if err != utils.ErrNotFound {
 		return nil, err
-	}
-	if len(d.Places) != 0 {
-		keys := make([]string, len(d.Places))
-		for i, cgrID := range d.Places {
-			keys[i] = placeRecordKey(d.Tenant, d.Account, cgrID)
-		}
-		if found, err := dm.anyMoneyRecord(keys); err != nil {
-			return nil, err
-		} else if found {
-			return nil, utils.ErrChargedByPlaces
-		}
 	}
 	acc, err := dm.GetAccount(accID)
 	if err == utils.ErrNotFound {
@@ -185,27 +164,6 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 	}
 	acc.Publish(initBal)
 	return &AmountDebited{Cost: amount, AccountSummary: summary, Fresh: true}, nil
-}
-
-// moneyRecordsReader is implemented by a DataDB that tells in one request whether any of several money records is
-// stored.
-type moneyRecordsReader interface {
-	AnyMoneyRecordDrv(keys []string) (bool, error)
-}
-
-// anyMoneyRecord tells whether a money record is stored under any of keys.
-func (dm *DataManager) anyMoneyRecord(keys []string) (bool, error) {
-	if r, ok := dm.dataDB.(moneyRecordsReader); ok {
-		return r.AnyMoneyRecordDrv(keys)
-	}
-	for _, k := range keys {
-		if _, err := dm.GetMoneyRecord(k); err == nil {
-			return true, nil
-		} else if err != utils.ErrNotFound {
-			return false, err
-		}
-	}
-	return false, nil
 }
 
 // balanceCount is the number of balances the account holds, of every type.

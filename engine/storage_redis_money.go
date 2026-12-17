@@ -99,19 +99,6 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 	return nil
 }
 
-// AnyMoneyRecordDrv tells with one EXISTS whether a money record is stored under any of keys.
-func (rs *RedisStorage) AnyMoneyRecordDrv(keys []string) (bool, error) {
-	full := make([]string, len(keys))
-	for i, k := range keys {
-		full[i] = redisMoneyRecordPrefix + k
-	}
-	n, err := rs.client.Do(context.Background(), rs.client.B().Exists().Key(full...).Build()).AsInt64()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
-
 // GetMoneyRecordDrv implements MoneyWriter.
 func (rs *RedisStorage) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
 	var values []byte

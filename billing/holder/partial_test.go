@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
-	"github.com/cgrates/cgrates/engine"
 	"github.com/cgrates/cgrates/utils"
 )
 
@@ -158,68 +157,6 @@ func TestAReleasedLineRefusedForItsParentKeepsItsChildsCharge(t *testing.T) {
 	}
 }
 
-// placeRefusingEngine refuses one amount place of every charge (key#place) for want of an account, as a place the
-// engine cannot take after it took the earlier ones.
-type placeRefusingEngine struct {
-	fakeEngine
-	place string
-}
-
-func (e *placeRefusingEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent &&
-		strings.HasSuffix(ev.Event[utils.OriginID].(string), "#"+e.place) {
-		e.calls = append(e.calls, call{method, args})
-		return utils.ErrAccountNotFound
-	}
-	return e.fakeEngine.Call(ctx, method, args, reply)
-}
-
-// A charge started place by place (before amount debits) finishes so; one refused after an earlier place was taken
-// leaves that place's money taken: the charge of what was taken is kept (published as partially applied), its tier
-// is not counted, and the outcome is kept: a replay reports the same without asking the engine.
-func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
-	s := tieredState(t, contract.AccumulateCycle)
-	// 4.5 is 4 whole units (place 0), then 500 thousandths (place 3); place 0 was charged before amount debits
-	eng := &placeRefusingEngine{place: "3"}
-	eng.placed, eng.planned = map[string]bool{lineCGRID("c1/llm/text_in/1#0"): true}, true
-	for run := range 2 {
-		var taken []contract.Charge
-		s.Taken = &taken
-		s.Money = Debited{}
-		eng.calls = nil
-		_, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/1", "1500"))
-		if !errors.Is(err, errRefused) {
-			t.Fatalf("run %d: apply = %v, want refused", run, err)
-		}
-		if len(taken) != 1 || taken[0].Key != "c1/llm/text_in/1" || !taken[0].Billed || !taken[0].Partial {
-			t.Fatalf("run %d: taken %+v: want the line's charge of its first place", run, taken)
-		}
-		places := eng.places()
-		if run == 1 { // the outcome was kept: the replay asks the engine nothing and reports the same
-			if len(places) != 0 {
-				t.Fatalf("replay asked the engine %d times, want none", len(places))
-			}
-			// and the money it took is not told by any answer: the account's balance is read again
-			ref := contract.AccountRef{Tenant: taken[0].Tenant, Account: taken[0].Account}
-			if m, ok := s.Money[ref]; !ok || m != nil {
-				t.Fatalf("replay left the account's money %v (known %v), want it unknown", m, ok)
-			}
-			continue
-		}
-		if len(places) != 2 {
-			t.Fatalf("run %d: %d engine requests, want place 0 then place 3", run, len(places))
-		}
-		first := places[0].args.(*engine.ArgV1ProcessEvent)
-		if first.Event[utils.OriginID] != "c1/llm/text_in/1#0" || first.Event[utils.Usage] != time.Duration(4) {
-			t.Fatalf("run %d: first place %v / %v, want c1/llm/text_in/1#0 for 4 units", run,
-				first.Event[utils.OriginID], first.Event[utils.Usage])
-		}
-	}
-	if n := len(s.Cards.(*fakeCards).accrued); n != 0 {
-		t.Fatalf("a partially taken line counted in its tier: %+v", s.Cards.(*fakeCards).accrued)
-	}
-}
-
 // accrueFailsOnce loses the first tier count: the holder stops after the line's money was taken and before its tier
 // is counted.
 type accrueFailsOnce struct {
@@ -357,25 +294,5 @@ func TestARefusalAfterOnlyRatingIsAPlainRefusal(t *testing.T) {
 	if len(pos.refused) != 1 || pos.refused[0].Outcome != OutcomeRefused || len(pos.refused[0].Charges) != 0 ||
 		len(h.Credit.Out.(*fakePublisher).charges) != 0 {
 		t.Fatalf("refused %+v, charges %+v: want a plain refusal", pos.refused, h.Credit.Out.(*fakePublisher).charges)
-	}
-}
-
-// A charge partly taken before a later place was refused is applied again from its kept outcome without asking the
-// engine: the rated record of the place taken is sent again with it, so a message applied again (its first publish
-// failed, or a replay) never loses it.
-func TestAPartlyTakenChargeAppliedAgainKeepsItsRatedRecord(t *testing.T) {
-	s := tieredState(t, contract.AccumulateCycle)
-	refusing := &placeRefusingEngine{place: "3"}
-	refusing.placed, refusing.planned = map[string]bool{lineCGRID("c1/llm/text_in/1#0"): true}, true
-	for run := range 2 {
-		var taken []contract.Charge
-		s.Taken = &taken
-		rated := &ratedEngine{Engine: refusing}
-		if _, err := apply(t.Context(), rated, s, usageLine(t, "c1/llm/text_in/1", "1500")); !errors.Is(err, errRefused) {
-			t.Fatalf("run %d: apply = %v, want refused", run, err)
-		}
-		if got := rated.taken(); len(got) != 1 {
-			t.Fatalf("run %d: rated records %+v, want the taken place's", run, got)
-		}
 	}
 }

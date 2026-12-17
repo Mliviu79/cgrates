@@ -11,10 +11,8 @@ import (
 	"strings"
 	"time"
 
-	v1 "github.com/cgrates/cgrates/apier/v1"
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/telemetry"
-	"github.com/cgrates/cgrates/utils"
 	"github.com/nats-io/nats.go"
 	"github.com/redis/rueidis"
 )
@@ -57,7 +55,7 @@ func sheetSubject(id string) string { return sheetSubjectPrefix + id }
 // sheetID names a tenant's sheet by everything it holds: two calls share an id only when they share their prices and
 // their costs.
 func sheetID(tenant string, s *contract.Sheet) string {
-	parts := []string{sheetLayout, tenant}
+	parts := []string{tenant}
 	for _, rows := range [][]contract.SheetRow{s.Prices, s.Costs} {
 		sorted := slices.Clone(rows)
 		slices.SortFunc(sorted, func(a, b contract.SheetRow) int { return strings.Compare(a.Dimension, b.Dimension) })
@@ -133,75 +131,14 @@ func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.
 	return priced{id, s}, nil
 }
 
-// keepSheet keeps a sheet unless it is kept. The engine prices nothing (amounts are debited exactly), so a sheet is
-// loaded into it as rating plans only when a charge started place by place, before amount debits, needs them
-// (rateByPlaces, loaded again on errNoPrice).
+// keepSheet keeps a sheet unless it is kept. The engine prices nothing: the holder prices each line and the engine
+// takes the amount (APIerSv1.DebitAmount).
 func keepSheet(ctx context.Context, st state, id string, s *contract.Sheet) error {
 	if kept, err := st.Cards.Sheet(ctx, id); err != nil || kept != nil {
 		return err
 	}
 	return st.Cards.PutSheet(ctx, id, s)
 }
-
-// loadSheet loads each price of a sheet as its own rating plan, bound to the sheet's subject under its dimension.
-func loadSheet(ctx context.Context, eng Engine, tenant, id string, s *contract.Sheet) error {
-	tpID := "sheet_" + id
-	for _, row := range s.Prices {
-		if err := loadRow(ctx, eng, tpID, tenant, id, row); err != nil {
-			return fmt.Errorf("sheet %s %s: %w", id, row.Dimension, err)
-		}
-	}
-	return nil
-}
-
-// sheetLayout names how a sheet's rows are loaded into the engine, so a sheet loaded another way gets another id and
-// is loaded again: every row is its amount plans (loadRow).
-const sheetLayout = "amounts"
-
-// loadRow loads a row as its amount plans, one per place of an amount (amountPlaces): one engine usage unit is one
-// step of the place, so the engine takes the amount the holder rates (tiers.go), never a price of its own per line.
-func loadRow(ctx context.Context, eng Engine, tpID, tenant, id string, row contract.SheetRow) error {
-	for _, place := range amountPlaces {
-		rowID := idOf(tenant, id, row.Dimension, place.name)
-		planID := "RP_" + rowID
-		var reply string
-		calls := []struct {
-			method string
-			args   any
-		}{
-			{utils.APIerSv1SetTPRate, &utils.TPRateRALs{TPid: tpID, ID: "RT_" + rowID, RateSlots: []*utils.RateSlot{{
-				Rate:               float64(place.step) / amountScale,
-				RateUnit:           "1",
-				RateIncrement:      "1",
-				GroupIntervalStart: "0",
-			}}}},
-			{utils.APIerSv1SetTPDestinationRate, &utils.TPDestinationRate{TPid: tpID, ID: "DR_" + rowID,
-				DestinationRates: []*utils.DestinationRate{{
-					DestinationId: utils.MetaAny, RateId: "RT_" + rowID,
-					RoundingMethod: utils.MetaRoundingMiddle, RoundingDecimals: 12,
-				}}}},
-			{utils.APIerSv1SetTPRatingPlan, &utils.TPRatingPlan{TPid: tpID, ID: planID,
-				RatingPlanBindings: []*utils.TPRatingPlanBinding{{
-					DestinationRatesId: "DR_" + rowID, TimingId: utils.MetaAny, Weight: 10,
-				}}}},
-			{utils.APIerSv1LoadRatingPlan, &v1.AttrLoadRatingPlan{TPid: tpID, RatingPlanId: planID}},
-			{utils.APIerSv1SetRatingProfile, &utils.AttrSetRatingProfile{
-				Tenant: tenant, Category: placeCategory(row.Dimension, place.name), Subject: sheetSubject(id),
-				Overwrite: true, RatingPlanActivations: []*utils.TPRatingActivation{{ActivationTime: ratingActivation,
-					RatingPlanId: planID}},
-			}},
-		}
-		for _, c := range calls {
-			if err := eng.Call(ctx, c.method, c.args, &reply); err != nil {
-				return fmt.Errorf("%s: %w", c.method, err)
-			}
-		}
-	}
-	return nil
-}
-
-// placeCategory is the engine category a dimension's amounts are debited at in one place.
-func placeCategory(dimension, place string) string { return escape(dimension) + "#" + place }
 
 // perSecond is what one second of a call costs at a sheet: its call_seconds price; 0 when it has none.
 func perSecond(s *contract.Sheet) (*big.Rat, error) {

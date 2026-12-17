@@ -464,7 +464,6 @@ type AttrDebitAmount struct {
 	Category string
 	Amount   float64
 	At       time.Time
-	Places   []string       // the CGRIDs the charge had when debited one decimal place at a time
 	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
@@ -479,7 +478,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Tenant: tnt, Account: attr.Account, Key: attr.Key,
-		Category: attr.Category, Amount: attr.Amount, At: attr.At, Places: attr.Places, APIOpts: attr.APIOpts},
+		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)

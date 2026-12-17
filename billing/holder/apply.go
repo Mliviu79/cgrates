@@ -707,7 +707,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if err != nil {
 		return contract.Charge{}, err
 	}
-	parts, err := amountParts(amount)
+	billionths, err := amountBillionths(amount)
 	if err != nil {
 		return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	}
@@ -717,13 +717,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	}
 	ref := contract.AccountRef{Tenant: p.tenant, Account: p.account}
 	debited := func(known Money) { pr.st.debited(ref, known) }
-	c, err := rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
-	if errors.Is(err, errNoPrice) {
-		if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
-			return contract.Charge{}, err
-		}
-		c, err = rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
-	}
+	c, err := rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
 	c.CardVersion = p.card
 	c.Layer = p.layer
 	if err != nil && errors.Is(err, errRefused) {
@@ -751,13 +745,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		return contract.Charge{}, err
 	}
 	if err != nil {
-		if c.Key == "" || !errors.Is(err, errNoPrice) {
-			return contract.Charge{}, err
-		}
-		// places taken before one was refused or lost its price: returned with the error, never counted in a tier
-		c.Partial = true
-		pr.st.took(c)
-		return c, err
+		return contract.Charge{}, err
 	}
 	if err := count(ctx); err != nil {
 		return contract.Charge{}, err
@@ -771,19 +759,13 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 
 // rate takes a line's amount for a payer. A billed line is one exact debit in the engine (APIerSv1.DebitAmount),
 // keyed by the charge, whatever its size; a line that is only priced asks nothing of the engine: the holder priced it.
-// Each makes its rated record here (when the engine eng is a ratedEngine). A charge that was started place by place,
-// before amount debits, is finished that way (rateByPlaces): the engine refuses its amount debit while a money record
-// of one of its places exists, so no charge is ever taken twice across the change.
+// Each makes its rated record here (when the engine eng is a ratedEngine).
 // The debit judges which credits are spendable at applied, when the line is applied, never when the usage happened:
 // a late line spends what is spendable now, never a credit whose period has closed.
 // debited is told what the debit left the account with (nil when it did not tell: answered from its record).
-func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
+func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, tenant, account, sheetID,
 	key string, applied time.Time, bill bool, debited func(Money)) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
-	var billionths int64
-	for _, part := range parts {
-		billionths += part.steps * stepOf(part.place)
-	}
 	amount := float64(billionths) / amountScale
 	to := tenantAccount{tenant, account}
 	if !billed || billionths == 0 {
@@ -791,16 +773,10 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart
 		keepRecord(eng, m, c, sheetID, nil)
 		return c, nil
 	}
-	places := make([]string, len(parts))
-	for i, part := range parts {
-		places[i] = lineCGRID(key + "#" + part.place)
-	}
 	var out engine.AmountDebited
 	err := eng.Call(ctx, utils.APIerSv1DebitAmount, &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key,
-		Category: m.Dimension, Amount: amount, At: applied, Places: places}, &out)
+		Category: m.Dimension, Amount: amount, At: applied}, &out)
 	switch {
-	case err != nil && strings.Contains(err.Error(), utils.ErrChargedByPlaces.Error()):
-		return rateByPlaces(ctx, eng, m, parts, tenant, account, sheetID, key, applied, bill, debited)
 	case err != nil && noAccount(err):
 		return contract.Charge{}, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
 	case err != nil && idReused(err):
@@ -837,16 +813,6 @@ func debitsAddUpTo(debits []contract.Debit, cost contract.Decimal) bool {
 	}
 	off := sum.Sub(sum, want)
 	return off.Abs(off).Cmp(big.NewRat(int64(len(debits)), 2*amountScale)) <= 0
-}
-
-// stepOf is a place's step in billionths of a money unit.
-func stepOf(place string) int64 {
-	for _, p := range amountPlaces {
-		if p.name == place {
-			return p.step
-		}
-	}
-	return 0
 }
 
 // keepRecord makes a charge's rated record, as the engine's rated event of it would read, and keeps it with the
@@ -900,156 +866,6 @@ type ratedEvent struct {
 	Usage       time.Duration     `json:"Usage"`
 }
 
-// rateByPlaces debits a line's amount at a sheet in the engine, place by place (amountParts): the format of the
-// charges made before amount debits, which a charge started that way finishes in. A line that adds nothing asks nothing of the engine. Each place is an event of its own (key#place), so
-// a replay is answered from the account's money records place by place.
-// The engine judges which credits are spendable at the event's time, so the event is at applied, when the line is
-// applied, never when the usage happened: a late line spends what is spendable now (the current credits, the
-// top-ups, below zero past them), never a credit whose period has closed. Its price is the call's sheet, chosen
-// when the call was answered (ratingActivation).
-// A place refused after earlier ones were taken returns the charge of those (its Key set) with the error.
-// A billed place with a cost and no debits was answered from a money record that keeps no evidence: the charge
-// says so (EvidenceMissing).
-// debited is told, for each place debited, what the debit left the account with (nil when it did not tell).
-func rateByPlaces(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
-	key string, applied time.Time, bill bool, debited func(Money)) (contract.Charge, error) {
-	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
-	var total float64
-	var debits []contract.Debit
-	var missing bool
-	for i, part := range parts {
-		cost, d, err := ratePart(ctx, eng, m, part, tenant, account, sheetID, key, applied, billed, debited)
-		if err != nil {
-			if i == 0 {
-				return contract.Charge{}, err
-			}
-			c := chargeOf(m, tenantAccount{tenant, account}, key, applied, billed, total, debits)
-			c.EvidenceMissing = missing
-			return c, err
-		}
-		total += cost
-		debits = mergeDebits(debits, d)
-		missing = missing || billed && cost > 0 && len(d) == 0
-	}
-	c := chargeOf(m, tenantAccount{tenant, account}, key, applied, billed, total, debits)
-	c.EvidenceMissing = missing
-	return c, nil
-}
-
-// mergeDebits adds what a place took to what the line's earlier places took, balance by balance, keeping the order
-// the balances were spent in.
-func mergeDebits(into, more []contract.Debit) []contract.Debit {
-	for _, d := range more {
-		i := slices.IndexFunc(into, func(x contract.Debit) bool { return x.Credit == d.Credit && x.TopUps == d.TopUps })
-		if i < 0 {
-			into = append(into, d)
-			continue
-		}
-		a, _ := new(big.Rat).SetString(string(into[i].Amount))
-		b, _ := new(big.Rat).SetString(string(d.Amount))
-		into[i].Amount = contract.Decimal(a.Add(a, b).FloatString(MinRoundingDecimals))
-	}
-	return into
-}
-
-// ratePart rates one place of a line's amount in the engine, debiting the account when billed, and returns its cost
-// and the debits that took it. A debit tells debited what it left the account with.
-func ratePart(ctx context.Context, eng Engine, m *contract.Usage, part amountPart, tenant, account, sheetID,
-	key string, applied time.Time, billed bool, debited func(Money)) (float64, []contract.Debit, error) {
-	reqType := utils.MetaRated
-	if billed {
-		reqType = utils.MetaPostpaid
-	}
-	partKey := key + "#" + part.place
-	args := &engine.ArgV1ProcessEvent{
-		Flags: usageFlags,
-		CGREvent: utils.CGREvent{
-			Tenant: tenant,
-			ID:     utils.GenUUID(), // a fixed id would let the engine's response cache answer a replay
-			Event: map[string]any{
-				utils.CGRID:        lineCGRID(partKey),
-				utils.RunID:        utils.MetaDefault,
-				utils.OriginID:     partKey,
-				utils.OriginHost:   "billing",
-				utils.ToR:          utils.MetaGeneric,
-				utils.RequestType:  reqType,
-				utils.Tenant:       tenant,
-				utils.AccountField: account,
-				utils.Subject:      sheetSubject(sheetID),
-				utils.Category:     placeCategory(m.Dimension, part.place),
-				utils.Destination:  utils.MetaAny,
-				utils.SetupTime:    applied,
-				utils.AnswerTime:   applied,
-				utils.Usage:        time.Duration(part.steps),
-			},
-		},
-	}
-	var out []*utils.EventWithFlags
-	if err := eng.Call(ctx, utils.CDRsV2ProcessEvent, args, &out); err != nil {
-		if noAccount(err) {
-			return 0, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
-		}
-		if idReused(err) {
-			return 0, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
-		}
-		if noPrice(err) {
-			return 0, nil, fmt.Errorf("%w: %s: %v", errNoPrice, key, err)
-		}
-		return 0, nil, err
-	}
-	if len(out) == 0 {
-		return 0, nil, fmt.Errorf("%w: %s: no rated event", errRating, key)
-	}
-	var total float64
-	var debits []contract.Debit
-	for _, ev := range out {
-		cost, err := utils.IfaceAsFloat64(ev.Event[utils.Cost])
-		if err != nil || cost < 0 {
-			if noAccount(ev.Event[utils.ExtraInfo]) {
-				return 0, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account,
-					ev.Event[utils.ExtraInfo])
-			}
-			if idReused(ev.Event[utils.ExtraInfo]) {
-				return 0, nil, fmt.Errorf("%w: %s: %v", errRefused, key, ev.Event[utils.ExtraInfo])
-			}
-			if noPrice(ev.Event[utils.ExtraInfo]) {
-				return 0, nil, fmt.Errorf("%w: %s: %v", errNoPrice, key, ev.Event[utils.ExtraInfo])
-			}
-			return 0, nil, fmt.Errorf("%w: %s: %v", errRating, key, ev.Event[utils.ExtraInfo])
-		}
-		total += cost
-		if billed {
-			d, err := debitsOf(ev.Event[utils.CostDetails])
-			if err != nil {
-				// the cost details cannot be read: asking again reads the same, so the line is refused and kept
-				// for an operator
-				return 0, nil, fmt.Errorf("%w: %s: debits: %v", errRefused, key, err)
-			}
-			debits = append(debits, d...)
-			debited(moneyOf(ev.Event, tenant, account))
-		}
-	}
-	return total, debits, nil
-}
-
-// moneyOf is the account's money as the debit of a rated event left it, nil unless the engine marks the event as
-// debited by this request (engine.FreshBalance): a debit answered from an earlier request's money record carries the
-// account as it was then.
-func moneyOf(ev map[string]any, tenant, account string) Money {
-	if fresh, _ := ev[engine.FreshBalance].(bool); !fresh {
-		return nil
-	}
-	raw, err := json.Marshal(ev[utils.CostDetails])
-	if err != nil {
-		return nil
-	}
-	var ec engine.EventCost
-	if err := json.Unmarshal(raw, &ec); err != nil {
-		return nil
-	}
-	return moneyOfSummary(ec.AccountSummary, tenant, account)
-}
-
 // moneyOfSummary is the account's money as an account summary tells it after a debit, nil when it is not the
 // account's.
 func moneyOfSummary(as *engine.AccountSummary, tenant, account string) Money {
@@ -1076,23 +892,6 @@ func chargeOf(m *contract.Usage, to tenantAccount, key string, applied time.Time
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
 		Billed: billed, Debits: debits,
 		Cost: contract.Decimal(strconv.FormatFloat(cost, 'f', MinRoundingDecimals, 64))}
-}
-
-// debitsOf reads what a debit took from each monetary balance from the event's cost details: each balance's value
-// before the debit less its value after, spent first listed first (by weight, as the engine spends).
-func debitsOf(details any) ([]contract.Debit, error) {
-	if details == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(details)
-	if err != nil {
-		return nil, err
-	}
-	var ec engine.EventCost
-	if err := json.Unmarshal(raw, &ec); err != nil {
-		return nil, err
-	}
-	return debitsOfSummary(ec.AccountSummary), nil
 }
 
 // debitsOfSummary is what a debit took from each monetary balance, from its account summary: each balance's value
@@ -1254,12 +1053,6 @@ func scaled(d contract.Decimal) (time.Duration, error) {
 	}
 	return time.Duration(r.Num().Int64()), nil
 }
-
-// keyEscaper keeps the engine's key separator out of names it builds keys from; built once, safe for concurrent use.
-var keyEscaper = strings.NewReplacer("%", "%25", "/", "%2F", utils.ConcatenatedKeySep, "%3A")
-
-// escape keeps the engine's key separator out of names it builds keys from.
-func escape(s string) string { return keyEscaper.Replace(s) }
 
 // lineCGRID is the engine's id of a usage line; the account's money record for it is keyed by this id.
 func lineCGRID(lineID string) string { return utils.Sha1(lineID) }

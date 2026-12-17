@@ -19,7 +19,6 @@ func TestDebitAmount(t *testing.T) {
 	tests := map[string]func(*testing.T, string){
 		"SpendsInOrderThenGoesNegative": testDebitAmountSpendsInOrderThenGoesNegative,
 		"RepeatIsAnsweredFromItsRecord": testDebitAmountRepeatIsAnsweredFromItsRecord,
-		"ChargeByPlacesIsNotTakenAgain": testDebitAmountChargeByPlacesIsNotTakenAgain,
 		"RefusesWhatItCannotSpend":      testDebitAmountRefusesWhatItCannotSpend,
 		"TellsACreditExpiredSince":      testDebitAmountTellsACreditExpiredSince,
 	}
@@ -62,9 +61,9 @@ func amountBalances(t *testing.T, dmMoney *DataManager) map[string]float64 {
 	return out
 }
 
-func debit(key string, amount float64, places ...string) AmountDebit {
+func debit(key string, amount float64) AmountDebit {
 	return AmountDebit{Tenant: "cgrates.org", Account: "1001", Key: key, Category: "output_text", Amount: amount,
-		At: debitAt, Places: places}
+		At: debitAt}
 }
 
 // An amount is taken from the balances by weight, an expired one skipped, each down to zero, then from the top-ups,
@@ -150,33 +149,6 @@ func testDebitAmountRepeatIsAnsweredFromItsRecord(t *testing.T, backend string) 
 	}
 	if _, err := DebitAmount(debit("c1/l1", 1.5), nil); !errors.Is(err, utils.ErrIDReused) {
 		t.Fatalf("the key with another amount: %v, want %v", err, utils.ErrIDReused)
-	}
-}
-
-// A charge with a money record of one of its decimal places was started place by place: the amount debit takes
-// nothing and says so, whichever place it was; a charge without one is taken.
-func testDebitAmountChargeByPlacesIsNotTakenAgain(t *testing.T, backend string) {
-	_, dmMoney := newMoneyDM(t, backend)
-	amountAccount(t, dmMoney)
-	acc, err := dmMoney.GetAccount("cgrates.org:1001")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := dmMoney.setAccountsWithRecord([]*Account{acc}, (&MoneyRecord{
-		Key:  placeRecordKey("cgrates.org", "1001", "cgrid-of-place-3"),
-		Hash: "h", CallCost: &CallCost{Cost: 0.5}, CreatedAt: time.Now()}).sealed()); err != nil {
-		t.Fatal(err)
-	}
-	before := amountBalances(t, dmMoney)
-	if _, err := DebitAmount(debit("c1/l1", 1.5, "cgrid-of-place-0", "cgrid-of-place-3"), nil); !errors.Is(err,
-		utils.ErrChargedByPlaces) {
-		t.Fatalf("debit = %v, want %v", err, utils.ErrChargedByPlaces)
-	}
-	if b := amountBalances(t, dmMoney); !mapsEqual(b, before) {
-		t.Fatalf("balances %v, want unchanged %v", b, before)
-	}
-	if _, err := DebitAmount(debit("c1/l2", 1.5, "cgrid-of-other-place-0"), nil); err != nil {
-		t.Fatal(err)
 	}
 }
 

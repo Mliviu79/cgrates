@@ -19,7 +19,7 @@ import (
 
 // A tiered row (package, graduated or volume) prices a line by what its accumulation counted before it. The holder
 // keeps, per payer, accumulation and row, the count and the amount charged so far, and charges each line the amount
-// it adds: the engine debits that amount at the row's amount plans (amountParts).
+// it adds: the engine debits that amount (APIerSv1.DebitAmount).
 //
 //   - package: each started block of the row's unit, so a line pays the blocks it starts.
 //   - graduated: each range of the count at its tier's price, so a line pays the ranges it fills.
@@ -401,36 +401,13 @@ func rounded(r *big.Rat) *big.Rat {
 // roundingScale is 10^MinRoundingDecimals: rounded keeps amounts as whole counts of it. Read only.
 var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(MinRoundingDecimals), nil)
 
-// amountPart is one part of an amount the engine debits: count steps of one place of the amount (amountPlaces).
-type amountPart struct {
-	place string
-	steps int64
-}
-
-// amountPlaces are the steps an amount is debited in, largest first: whole money units, thousandths, millionths and
-// billionths, each loaded as a plan of its own (loadRow). The engine keeps one record per step it rates, so an amount
-// debited in billionths alone would take a billion records per money unit; in these places it takes at most 999 per
-// place below the whole units.
-var amountPlaces = []struct {
-	name string
-	step int64 // billionths of a money unit
-}{{"0", 1_000_000_000}, {"3", 1_000_000}, {"6", 1_000}, {"9", 1}}
-
-// amountParts splits an amount of at most nine decimals into its places; zero has none.
-func amountParts(amount *big.Rat) ([]amountPart, error) {
+// amountBillionths is an amount of at most nine decimals in billionths of a money unit.
+func amountBillionths(amount *big.Rat) (int64, error) {
 	r := new(big.Rat).Mul(amount, new(big.Rat).SetInt64(amountScale))
 	if r.Sign() < 0 || !r.IsInt() || !r.Num().IsInt64() {
-		return nil, fmt.Errorf("amount %s does not fit the engine", amount.FloatString(12))
+		return 0, fmt.Errorf("amount %s does not fit the engine", amount.FloatString(12))
 	}
-	left := r.Num().Int64()
-	var out []amountPart
-	for _, p := range amountPlaces {
-		if n := left / p.step; n > 0 {
-			out = append(out, amountPart{p.name, n})
-			left -= n * p.step
-		}
-	}
-	return out, nil
+	return r.Num().Int64(), nil
 }
 
 func (r *RedisCards) accruedKey(key string) string { return r.Prefix + "accrued:" + key }

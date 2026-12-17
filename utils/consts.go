@@ -769,6 +769,10 @@ const (
 	MetaERsThresholds        = "*ersThresholds"
 	MetaDryRun               = "*dryrun"
 	MetaRALsDryRun           = "*ralsDryRun"
+	// OptsMoneyFenceKey and OptsMoneyFence fence a request's money writes: each write happens only while the key
+	// holds the value (a lease generation), so a writer that lost its lease cannot change money.
+	OptsMoneyFenceKey = "*moneyFenceKey"
+	OptsMoneyFence    = "*moneyFence"
 	Event                    = "Event"
 	EmptyString              = ""
 	DynamicDataPrefix        = "~"

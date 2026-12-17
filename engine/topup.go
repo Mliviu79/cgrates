@@ -27,11 +27,16 @@ type NewBalance struct {
 // the rest to the monetary balance with balanceID. It returns what went to the default balance. The account and the
 // key's money record are stored in one write, and a repeat finds the record, changes nothing and returns what the
 // first one filled; a repeat of the key with another account, balance, value or nb is refused (utils.ErrIDReused).
-// nb applies only when the balance is created. It needs a DataDB that stores money records.
-func TopUpOnce(tenant, account, balanceID string, value float64, key string, nb NewBalance) (filled float64,
-	err error) {
+// nb applies only when the balance is created. opts may fence the write (utils.OptsMoneyFence). It needs a DataDB
+// that stores money records.
+func TopUpOnce(tenant, account, balanceID string, value float64, key string, nb NewBalance,
+	opts map[string]any) (filled float64, err error) {
 	if key == utils.EmptyString || balanceID == utils.EmptyString {
 		return 0, utils.NewErrMandatoryIeMissing("Key", "BalanceID")
+	}
+	fence, err := moneyFenceOf(opts)
+	if err != nil {
+		return 0, err
 	}
 	if _, ok := dm.moneyWriter(); !ok {
 		return 0, utils.ErrNotImplemented
@@ -39,7 +44,7 @@ func TopUpOnce(tenant, account, balanceID string, value float64, key string, nb 
 	accID := utils.ConcatenatedKey(tenant, account)
 	req := moneyRequest{Key: topUpKeyPrefix + key, Hash: contentHash(accID, balanceID,
 		strconv.FormatFloat(value, 'g', -1, 64), strconv.FormatFloat(nb.Weight, 'g', -1, 64),
-		strconv.FormatInt(nb.ExpiryTime.UnixNano(), 10))}
+		strconv.FormatInt(nb.ExpiryTime.UnixNano(), 10)), fence: fence}
 	for i := 0; ; i++ {
 		err = guardian.Guardian.Guard(func() error {
 			var errTop error
@@ -88,7 +93,8 @@ func topUpOnceLocked(accID, balanceID string, value float64, req moneyRequest, n
 	}
 	balance.AddValue(value - filled)
 	if err = dm.setAccountsWithRecord([]*Account{acc},
-		(&MoneyRecord{Key: req.Key, Hash: req.Hash, Filled: filled, CreatedAt: time.Now()}).sealed()); err != nil {
+		(&MoneyRecord{Key: req.Key, Hash: req.Hash, Filled: filled, CreatedAt: time.Now(),
+			fence: req.fence}).sealed()); err != nil {
 		return 0, err
 	}
 	return filled, nil
@@ -101,17 +107,23 @@ const withdrawKeyPrefix = "withdraw:"
 // refunded payment. It takes no more than the balance holds, never leaving it below zero, and returns what it took; a
 // missing account or balance gives nothing back. The account and the key's money record are stored in one write, and
 // a repeat finds the record and takes nothing again; a repeat of the key with another account, balance or value is
-// refused (utils.ErrIDReused). It needs a DataDB that stores money records.
-func WithdrawOnce(tenant, account, balanceID string, value float64, key string) (taken float64, err error) {
+// refused (utils.ErrIDReused). opts may fence the write (utils.OptsMoneyFence). It needs a DataDB that stores money
+// records.
+func WithdrawOnce(tenant, account, balanceID string, value float64, key string, opts map[string]any) (taken float64,
+	err error) {
 	if key == utils.EmptyString || balanceID == utils.EmptyString {
 		return 0, utils.NewErrMandatoryIeMissing("Key", "BalanceID")
+	}
+	fence, err := moneyFenceOf(opts)
+	if err != nil {
+		return 0, err
 	}
 	if _, ok := dm.moneyWriter(); !ok {
 		return 0, utils.ErrNotImplemented
 	}
 	accID := utils.ConcatenatedKey(tenant, account)
 	req := moneyRequest{Key: withdrawKeyPrefix + key, Hash: contentHash(accID, balanceID,
-		strconv.FormatFloat(value, 'g', -1, 64))}
+		strconv.FormatFloat(value, 'g', -1, 64)), fence: fence}
 	for i := 0; ; i++ {
 		err = guardian.Guardian.Guard(func() error {
 			var errTake error

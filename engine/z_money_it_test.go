@@ -404,15 +404,15 @@ func testMoneyReusedIDIsRefused(t *testing.T, backend string) {
 		t.Fatal(err)
 	}
 	refused("refund of another amount", refund(3))
-	if _, err = TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}); err != nil {
+	if _, err = TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, err = TopUpOnce("cgrates.org", "1001", "money", 6, "payment-1", NewBalance{})
+	_, err = TopUpOnce("cgrates.org", "1001", "money", 6, "payment-1", NewBalance{}, nil)
 	refused("top-up of another amount", err)
-	if _, err = WithdrawOnce("cgrates.org", "1001", "money", 2, "dispute-1"); err != nil {
+	if _, err = WithdrawOnce("cgrates.org", "1001", "money", 2, "dispute-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, err = WithdrawOnce("cgrates.org", "1001", "money", 3, "dispute-1")
+	_, err = WithdrawOnce("cgrates.org", "1001", "money", 3, "dispute-1", nil)
 	refused("withdrawal of another amount", err)
 	if got := moneyBalance(t, dmMoney); got != 11.5 {
 		t.Errorf("balance: want 11.5 (10 - 2.5 + 1 + 5 - 2), got %v", got)
@@ -506,7 +506,7 @@ func testMoneyWithdrawalTakesOnceToZero(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	for i := 0; i < 3; i++ {
-		taken, err := WithdrawOnce("cgrates.org", "1001", "money", 4, "dispute-1")
+		taken, err := WithdrawOnce("cgrates.org", "1001", "money", 4, "dispute-1", nil)
 		if err != nil {
 			t.Fatalf("withdrawal %d: %v", i, err)
 		}
@@ -514,13 +514,13 @@ func testMoneyWithdrawalTakesOnceToZero(t *testing.T, backend string) {
 			t.Errorf("withdrawal %d took %v, want %v", i, taken, want)
 		}
 	}
-	if taken, err := WithdrawOnce("cgrates.org", "1001", "money", 50, "dispute-2"); err != nil || taken != 6 {
+	if taken, err := WithdrawOnce("cgrates.org", "1001", "money", 50, "dispute-2", nil); err != nil || taken != 6 {
 		t.Fatalf("second withdrawal took %v (%v), want the 6 left", taken, err)
 	}
 	if got := moneyBalance(t, dmMoney); got != 0 {
 		t.Errorf("balance: want 0, got %v", got)
 	}
-	if taken, err := WithdrawOnce("cgrates.org", "2002", "money", 5, "dispute-3"); err != nil || taken != 0 {
+	if taken, err := WithdrawOnce("cgrates.org", "2002", "money", 5, "dispute-3", nil); err != nil || taken != 0 {
 		t.Fatalf("an account never made gave %v (%v), want nothing", taken, err)
 	}
 }
@@ -530,17 +530,17 @@ func testMoneyTopUpAppliesOncePerKey(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
 	moneyAccount(t, dmMoney, 10)
 	for i := 0; i < 3; i++ {
-		if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}); err != nil {
+		if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}, nil); err != nil {
 			t.Fatalf("top-up %d: %v", i, err)
 		}
 	}
-	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-2", NewBalance{}); err != nil {
+	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-2", NewBalance{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := moneyBalance(t, dmMoney); got != 20 {
 		t.Errorf("balance: want 20 (two payments of 5), got %v", got)
 	}
-	if _, err := TopUpOnce("cgrates.org", "2002", "money", 7, "payment-3", NewBalance{}); err != nil { // a new account
+	if _, err := TopUpOnce("cgrates.org", "2002", "money", 7, "payment-3", NewBalance{}, nil); err != nil { // a new account
 		t.Fatal(err)
 	}
 	if got := moneyBalanceID(t, dmMoney, "2002"); got != 7 {
@@ -556,7 +556,7 @@ func testMoneyTopUpFillsTheNegativeFirst(t *testing.T, backend string) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		filled, err := TopUpOnce("cgrates.org", "1001", "credit_x", 5, "credit-1", NewBalance{Weight: 20})
+		filled, err := TopUpOnce("cgrates.org", "1001", "credit_x", 5, "credit-1", NewBalance{Weight: 20}, nil)
 		if err != nil || filled != 3 {
 			t.Fatalf("top-up %d filled %v (%v), want 3", i, filled, err)
 		}
@@ -571,7 +571,7 @@ func testMoneyTopUpFillsTheNegativeFirst(t *testing.T, backend string) {
 		}
 	}
 	// nothing below zero: all goes to the balance named
-	if filled, err := TopUpOnce("cgrates.org", "1001", "credit_x", 4, "credit-2", NewBalance{}); err != nil ||
+	if filled, err := TopUpOnce("cgrates.org", "1001", "credit_x", 4, "credit-2", NewBalance{}, nil); err != nil ||
 		filled != 0 {
 		t.Fatalf("filled %v (%v), want 0", filled, err)
 	}
@@ -650,5 +650,57 @@ func testMoneyAlteredRecordAnswersNothing(t *testing.T, backend string) {
 	}
 	if got := moneyBalance(t, dmMoney); got != 10 {
 		t.Errorf("balance %v, want 10 (nothing charged)", got)
+	}
+}
+
+// A money write passes its fence only while the fence key holds the request's value: a writer holding an older lease
+// generation changes no balance and leaves no record, whether it debits, tops up or takes back.
+func TestRedisMoneyWriteIsFenced(t *testing.T) {
+	mw, dmMoney := newMoneyDM(t, utils.MetaRedis)
+	rs := mw.(*RedisStorage)
+	if err := rs.client.Do(context.Background(), rs.client.B().Set().Key("fence_holder").Value("7").Build()).
+		Error(); err != nil {
+		t.Fatal(err)
+	}
+	moneyAccount(t, dmMoney, 10)
+	stale, current := moneyFence{Key: "fence_holder", Value: "6"}, moneyFence{Key: "fence_holder", Value: "7"}
+
+	cd := moneyCD()
+	cd.fence = stale
+	if _, err := cd.DebitMonetary(nil, 2.5); err != utils.ErrMoneyFenced {
+		t.Fatalf("stale debit: got %v, want %v", err, utils.ErrMoneyFenced)
+	}
+	if got := moneyBalance(t, dmMoney); got != 10 {
+		t.Errorf("balance after a stale debit: want 10, got %v", got)
+	}
+	cd = moneyCD()
+	cd.fence = current
+	if _, err := cd.DebitMonetary(nil, 2.5); err != nil { // the stale try left no record in the way
+		t.Fatal(err)
+	}
+	if got := moneyBalance(t, dmMoney); got != 7.5 {
+		t.Errorf("balance after the current debit: want 7.5, got %v", got)
+	}
+
+	opts := func(f moneyFence) map[string]any {
+		return map[string]any{utils.OptsMoneyFenceKey: f.Key, utils.OptsMoneyFence: f.Value}
+	}
+	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}, opts(stale)); err != utils.ErrMoneyFenced {
+		t.Fatalf("stale top-up: got %v, want %v", err, utils.ErrMoneyFenced)
+	}
+	if _, err := WithdrawOnce("cgrates.org", "1001", "money", 1, "dispute-1", opts(stale)); err != utils.ErrMoneyFenced {
+		t.Fatalf("stale withdrawal: got %v, want %v", err, utils.ErrMoneyFenced)
+	}
+	if got := moneyBalance(t, dmMoney); got != 7.5 {
+		t.Errorf("balance after a stale top-up and withdrawal: want 7.5, got %v", got)
+	}
+	if _, err := TopUpOnce("cgrates.org", "1001", "money", 5, "payment-1", NewBalance{}, opts(current)); err != nil {
+		t.Fatal(err)
+	}
+	if got := moneyBalance(t, dmMoney); got != 12.5 {
+		t.Errorf("balance after the current top-up: want 12.5, got %v", got)
+	}
+	if _, err := moneyFenceOf(map[string]any{utils.OptsMoneyFence: "7"}); err == nil {
+		t.Error("a fence value without its key was taken")
 	}
 }

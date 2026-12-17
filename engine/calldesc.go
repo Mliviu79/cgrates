@@ -123,6 +123,7 @@ type CallDescriptor struct {
 	account             *Account
 	testCallcost        *CallCost // testing purpose only!
 	DryRun              bool
+	fence               moneyFence // set from the request's options (utils.OptsMoneyFence)
 }
 
 // AsCGREvent converts the CallDescriptor into CGREvent

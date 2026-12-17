@@ -430,6 +430,7 @@ type AttrTopUpOnce struct {
 	// a balance past its expiry (zero: none) is not spent.
 	Weight     float64
 	ExpiryTime time.Time
+	APIOpts    map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
 // TopUpOnce adds Value to the account once per Key: first to its default balance while that is below zero, the
@@ -447,7 +448,7 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
 	filled, err := engine.TopUpOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key,
-		engine.NewBalance{Weight: attr.Weight, ExpiryTime: attr.ExpiryTime})
+		engine.NewBalance{Weight: attr.Weight, ExpiryTime: attr.ExpiryTime}, attr.APIOpts)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
@@ -462,6 +463,7 @@ type AttrWithdrawOnce struct {
 	BalanceID string
 	Value     float64
 	Key       string
+	APIOpts   map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
 // WithdrawOnce takes up to Value back from the account's monetary balance BalanceID once per Key, never below zero,
@@ -477,7 +479,7 @@ func (apierSv1 *APIerSv1) WithdrawOnce(ctx *context.Context, attr *AttrWithdrawO
 	if tnt == utils.EmptyString {
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
-	taken, err := engine.WithdrawOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key)
+	taken, err := engine.WithdrawOnce(tnt, attr.Account, attr.BalanceID, attr.Value, attr.Key, attr.APIOpts)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}

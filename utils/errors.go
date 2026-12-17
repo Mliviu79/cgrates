@@ -79,6 +79,8 @@ var (
 	ErrIDReused = errors.New("ID_REUSED")
 	// ErrMoneyRecordAltered: a money record whose result no longer matches its result hash answers nothing.
 	ErrMoneyRecordAltered = errors.New("MONEY_RECORD_ALTERED")
+	// ErrMoneyFenced: a money write whose fence key no longer holds the request's fence value changed nothing.
+	ErrMoneyFenced = errors.New("MONEY_FENCED")
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():                       ErrNoMoreData,

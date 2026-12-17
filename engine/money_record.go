@@ -31,6 +31,28 @@ type MoneyRecord struct {
 	// ResultHash is the hash of what the request did (resultHash): its cost, the balances it debited from what to
 	// what, and what a top-up filled. Hash tells a request apart; ResultHash verifies the answer a repeat gets.
 	ResultHash string `json:",omitempty"`
+
+	fence moneyFence // the fence its write must pass; not stored
+}
+
+// moneyFence is a request's fence (utils.OptsMoneyFenceKey, utils.OptsMoneyFence): its money is written only while
+// Key holds Value. The zero fence fences nothing.
+type moneyFence struct{ Key, Value string }
+
+func (f moneyFence) set() bool { return f.Key != utils.EmptyString }
+
+// moneyFenceOf reads the fence from a request's options: both or neither.
+func moneyFenceOf(opts map[string]any) (moneyFence, error) {
+	key, hasKey := opts[utils.OptsMoneyFenceKey]
+	value, hasValue := opts[utils.OptsMoneyFence]
+	if !hasKey && !hasValue {
+		return moneyFence{}, nil
+	}
+	f := moneyFence{Key: utils.IfaceAsString(key), Value: utils.IfaceAsString(value)}
+	if f.Key == utils.EmptyString || f.Value == utils.EmptyString {
+		return moneyFence{}, utils.NewErrMandatoryIeMissing(utils.OptsMoneyFenceKey, utils.OptsMoneyFence)
+	}
+	return f, nil
 }
 
 // moneyRecordVersion is the format of the records written now: a request hash and a result hash.
@@ -73,6 +95,7 @@ func (rec *MoneyRecord) verified() error {
 // moneyRequest is one charging request as its money record knows it: Key is its id, Hash the hash of its content.
 type moneyRequest struct {
 	Key, Hash string
+	fence     moneyFence
 	// legacy are the ids (and hashes, "" when the id holds the content) the same request had under earlier record
 	// formats: a record kept under one, before it expires, answers the request as its own does.
 	legacy []moneyRequest
@@ -87,7 +110,7 @@ type moneyRequest struct {
 // debit. Without a CgrID the request cannot be told apart from another one, so it gets no key and no record.
 func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyRequest {
 	if cd.CgrID == utils.EmptyString {
-		return moneyRequest{}
+		return moneyRequest{fence: cd.fence}
 	}
 	var cost float64
 	var usage time.Duration
@@ -96,6 +119,7 @@ func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyReq
 		usage += incr.Duration * time.Duration(max(incr.CompressFactor, 1))
 	}
 	return moneyRequest{
+		fence: cd.fence,
 		Key: utils.ConcatenatedKey(cd.Tenant, cd.Account, method, cd.CgrID, cd.RunID,
 			(cd.DurationIndex - cd.TimeEnd.Sub(cd.TimeStart)).String()),
 		Hash: contentHash(append([]string{cd.Subject, cd.Category, cd.Destination, cd.ToR,
@@ -187,13 +211,18 @@ func (dm *DataManager) GetMoneyRecord(key string) (*MoneyRecord, error) {
 // stored together with the request's record, in one transaction; otherwise each account is stored on its own.
 func (dm *DataManager) setAccountsForRequest(accs []*Account, req moneyRequest, cc *CallCost) error {
 	return dm.setAccountsWithRecord(accs, (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc,
-		CreatedAt: time.Now()}).sealed())
+		CreatedAt: time.Now(), fence: req.fence}).sealed())
 }
 
 // setAccountsWithRecord stores accs together with rec, in one transaction, when the DataDB is a MoneyWriter and rec
-// has a key; otherwise each account on its own.
+// has a key or a fence; otherwise each account on its own. A fenced write needs a MoneyWriter.
 func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) error {
-	if mw, ok := dm.moneyWriter(); ok && rec.Key != utils.EmptyString {
+	mw, ok := dm.moneyWriter()
+	if !ok && rec.fence.set() {
+		return fmt.Errorf("%w: a fenced money write needs a DataDB that stores money records",
+			utils.ErrNotImplemented)
+	}
+	if ok && (rec.Key != utils.EmptyString || rec.fence.set()) {
 		if err := mw.SetAccountsWithRecordDrv(accs, rec); err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cgrates/cgrates/utils"
@@ -44,7 +45,14 @@ func (ms *MongoStorage) writeAccount(sctx mongo.SessionContext, acc *Account) (i
 }
 
 // SetAccountsWithRecordDrv implements MoneyWriter with one multi-document transaction (needs a replica set).
+// A fenced write (utils.OptsMoneyFence) is not supported.
 func (ms *MongoStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
+	if rec != nil && rec.fence.set() {
+		return fmt.Errorf("%w: fenced money writes on MongoDB", utils.ErrNotImplemented)
+	}
+	if rec != nil && rec.Key == utils.EmptyString {
+		rec = nil
+	}
 	versions := make([]int64, len(accs))
 	now := time.Now()
 	for _, acc := range accs {

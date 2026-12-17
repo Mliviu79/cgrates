@@ -84,6 +84,9 @@ func (rs *Responder) GetCost(ctx *context.Context, arg *CallDescriptorWithAPIOpt
 	if arg.Subject == "" {
 		arg.Subject = arg.Account
 	}
+	if arg.fence, err = moneyFenceOf(arg.APIOpts); err != nil {
+		return
+	}
 	if !rs.usageAllowed(arg.ToR, arg.GetDuration()) {
 		return utils.ErrMaxUsageExceeded
 	}
@@ -190,6 +193,9 @@ func (rs *Responder) Debit(ctx *context.Context, arg *CallDescriptorWithAPIOpts,
 	if arg.Subject == "" {
 		arg.Subject = arg.Account
 	}
+	if arg.fence, err = moneyFenceOf(arg.APIOpts); err != nil {
+		return
+	}
 	if !rs.usageAllowed(arg.ToR, arg.GetDuration()) {
 		err = utils.ErrMaxUsageExceeded
 		return
@@ -262,6 +268,9 @@ func (rs *Responder) DebitMonetary(ctx *context.Context, cdr *CDRWithAPIOpts, re
 			return err
 		}
 	}
+	if cd.fence, err = moneyFenceOf(cdr.APIOpts); err != nil {
+		return err
+	}
 	var r *CallCost
 	if r, err = cd.DebitMonetary(rs.FilterS, cdr.Cost); err != nil {
 		return
@@ -315,6 +324,9 @@ func (rs *Responder) MaxDebit(ctx *context.Context, arg *CallDescriptorWithAPIOp
 	if arg.Subject == "" {
 		arg.Subject = arg.Account
 	}
+	if arg.fence, err = moneyFenceOf(arg.APIOpts); err != nil {
+		return
+	}
 	if !rs.usageAllowed(arg.ToR, arg.GetDuration()) {
 		err = utils.ErrMaxUsageExceeded
 		return
@@ -360,6 +372,9 @@ func (rs *Responder) RefundIncrements(ctx *context.Context, arg *CallDescriptorW
 	if arg.Subject == "" {
 		arg.Subject = arg.Account
 	}
+	if arg.fence, err = moneyFenceOf(arg.APIOpts); err != nil {
+		return
+	}
 	if !rs.usageAllowed(arg.ToR, arg.GetDuration()) {
 		err = utils.ErrMaxUsageExceeded
 		return
@@ -403,6 +418,9 @@ func (rs *Responder) RefundRounding(ctx *context.Context, arg *CallDescriptorWit
 
 	if arg.Subject == "" {
 		arg.Subject = arg.Account
+	}
+	if arg.fence, err = moneyFenceOf(arg.APIOpts); err != nil {
+		return
 	}
 	if !rs.usageAllowed(arg.ToR, arg.GetDuration()) {
 		err = utils.ErrMaxUsageExceeded

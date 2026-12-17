@@ -21,19 +21,22 @@ const (
 )
 
 // redisMoneyWrite stores the accounts and the record in one script, which Redis runs atomically.
-// KEYS: record, then account and version key per account. ARGV: record (empty for none), then
-// the version read and the new account per account, then the record's lifetime in milliseconds (0 for good).
+// KEYS: record, fence, then account and version key per account. ARGV: record (empty for none), then the version
+// read and the new account per account, then the fence value (empty for none), then the record's lifetime in
+// milliseconds (0 for good). With a fence value nothing is written unless the fence key holds it.
 // Durable only with appendfsync always.
 var redisMoneyWrite = rueidis.NewLuaScript(`
+local fence = ARGV[#ARGV - 1]
+if fence ~= '' and redis.call('GET', KEYS[2]) ~= fence then return 'MONEY_FENCED' end
 if ARGV[1] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then return 'EXISTS' end
-local n = (#KEYS - 1) / 2
+local n = (#KEYS - 2) / 2
 for i = 1, n do
-  local v = redis.call('GET', KEYS[2 * i + 1]) or '0'
+  local v = redis.call('GET', KEYS[2 * i + 2]) or '0'
   if v ~= ARGV[2 * i] then return 'ACCOUNT_CHANGED' end
 end
 for i = 1, n do
-  redis.call('SET', KEYS[2 * i], ARGV[2 * i + 1])
-  redis.call('SET', KEYS[2 * i + 1], tostring(tonumber(ARGV[2 * i]) + 1))
+  redis.call('SET', KEYS[2 * i + 1], ARGV[2 * i + 1])
+  redis.call('SET', KEYS[2 * i + 2], tostring(tonumber(ARGV[2 * i]) + 1))
 end
 if ARGV[1] ~= '' then
   local ttl = tonumber(ARGV[#ARGV])
@@ -44,9 +47,16 @@ return 'OK'
 
 // SetAccountsWithRecordDrv implements MoneyWriter with one Lua script.
 func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
-	keys := []string{redisMoneyRecordPrefix}
+	keys := []string{redisMoneyRecordPrefix, redisMoneyRecordPrefix}
 	args := []string{utils.EmptyString}
+	var fence moneyFence
 	if rec != nil {
+		fence = rec.fence
+	}
+	if fence.set() {
+		keys[1] = fence.Key
+	}
+	if rec != nil && rec.Key != utils.EmptyString {
 		b, err := rs.ms.Marshal(rec)
 		if err != nil {
 			return err
@@ -66,7 +76,7 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
 		args = append(args, strconv.FormatInt(acc.Version, 10), string(b))
 	}
-	args = append(args, strconv.FormatInt(rs.moneyRecordTTL.Milliseconds(), 10))
+	args = append(args, fence.Value, strconv.FormatInt(rs.moneyRecordTTL.Milliseconds(), 10))
 	res, err := redisMoneyWrite.Exec(context.Background(), rs.client, keys, args).ToString()
 	if err != nil {
 		return err
@@ -77,6 +87,8 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		return utils.ErrExists
 	case utils.ErrAccountChanged.Error():
 		return utils.ErrAccountChanged
+	case utils.ErrMoneyFenced.Error():
+		return utils.ErrMoneyFenced
 	default:
 		return fmt.Errorf("unexpected money write reply %q", res)
 	}

@@ -32,6 +32,10 @@ const (
 	CmdGrantRequired = "grant-required"
 )
 
+// DefaultSettleGrace is CreditConfig.SettleGrace unless set: a day of usage backlog before an ended call's estimate
+// stops counting.
+const DefaultSettleGrace = 24 * time.Hour
+
 // CreditConfig sets how the credit states are derived.
 type CreditConfig struct {
 	// GrantWindow is the call time one grant covers for an account with no answered call ended yet; an account with
@@ -43,7 +47,9 @@ type CreditConfig struct {
 	// SetupWindow is how long a call granted before its answer holds its grants while it is not known answered: a
 	// call that rang out, or whose end was lost, gives them back then. Its granted time runs from its answer.
 	SetupWindow time.Duration
-	// SettleGrace is how long an ended call's estimated cost still counts, until its usage lines are charged.
+	// SettleGrace is the longest an answered call's estimated cost counts after it ended while its duration line is not
+	// charged yet (OnSettled): a backlog of usage never frees credit the calls took. A call let go unsettled is counted
+	// (billing.holder.calls.unsettled). A call that ended unanswered holds nothing and is let go at once.
 	SettleGrace time.Duration
 	// IdleRate is the per-second rate the low threshold assumes for an account with no call running and none seen
 	// yet, so an account with no call is low before its credit is gone.
@@ -623,7 +629,10 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 				delete(a.stopping, id)
 				continue
 			}
-			if !call.EndedAt.IsZero() && now.Sub(call.EndedAt) > c.Config.SettleGrace {
+			if !call.EndedAt.IsZero() && (call.AnsweredAt.IsZero() || now.Sub(call.EndedAt) > c.Config.SettleGrace) {
+				if !call.AnsweredAt.IsZero() {
+					unsettled.Add(ctx, 1)
+				}
 				if err := c.countCall(ctx, ref, a, call); err != nil {
 					errs = append(errs, err)
 					continue

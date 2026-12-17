@@ -87,7 +87,7 @@ func main() {
 	flag.DurationVar(&c.credit.SetupWindow, "setup-window", 2*time.Minute,
 		"how long a call granted before its answer holds its grants while it is not known answered")
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
-	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", 2*time.Minute, "how long an ended call's estimated cost counts")
+	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", holder.DefaultSettleGrace, "longest an ended call's estimated cost counts while its duration line is not charged")
 	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")
 	flag.DurationVar(&c.tickEvery, "tick", time.Second, "how often running calls are checked against their credit")
 	flag.DurationVar(&c.archiveWindow, "archive-window", 72*time.Hour,

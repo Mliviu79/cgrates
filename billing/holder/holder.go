@@ -436,6 +436,10 @@ var (
 	grants, _ = telemetry.Meter().Int64Counter("billing.holder.grants",
 		metric.WithDescription("Grant requests, by result: granted, refused or unanswered."),
 		metric.WithUnit("{request}"))
+	// unsettled counts the answered calls let go before their duration line was charged (CreditConfig.SettleGrace).
+	unsettled, _ = telemetry.Meter().Int64Counter("billing.holder.calls.unsettled",
+		metric.WithDescription("Answered calls whose estimate stopped counting before their duration line was charged."),
+		metric.WithUnit("{call}"))
 )
 
 // state is what applying a message reads and keeps beside the engine.

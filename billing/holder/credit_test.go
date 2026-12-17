@@ -957,3 +957,34 @@ func TestAGrantForACallNotHeldAsksForItsPrice(t *testing.T) {
 		t.Fatalf("grant without a rate: %v, want errNotHeld", err)
 	}
 }
+
+// An answered call's estimate counts while a usage backlog holds back its duration line, hours after it ended; a call
+// that ended unanswered holds nothing and is let go at once.
+func TestAnEndedCallsEstimateCountsUntilItsDurationLineComes(t *testing.T) {
+	f := newCreditFixture(t)
+	f.credit.Config.SettleGrace = DefaultSettleGrace
+	f.account("platform", "a", 10, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1",
+		EndedAt: f.start.Add(950 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "g1",
+		EndedAt: f.start.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	f.at(3 * 3600)
+	later := grantRequest(0, 60)
+	later.CallID = "g3"
+	r, err := f.credit.Grant(t.Context(), later, f.start.Add(3*time.Hour))
+	if err != nil || r.GrantedSeconds != 50 {
+		t.Fatalf("grant three hours after the call ended unsettled %+v (%v), want the 50 s its 9.50 leaves", r, err)
+	}
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if _, ok := f.credit.accounts[ref].calls["g1"]; ok {
+		t.Fatal("a call that ended unanswered is still kept")
+	}
+}

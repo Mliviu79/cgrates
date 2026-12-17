@@ -90,6 +90,10 @@ if [ -n "${AUTHORIZE:-}" ]; then # Authorize latency (needs -count-lines in HOLD
     # CPU of both processes while the clients ask (PROF_SECS, default 8: keep SAMPLES high enough to cover it)
     (curl -s "127.0.0.1:36060/debug/pprof/profile?seconds=${PROF_SECS:-8}" > "$out/holder-$w.cpu") &
     (curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=${PROF_SECS:-8}" > "$out/engine-$w.cpu") &
+    if [ "${TRACE:-0}" = 1 ]; then # execution traces of both processes, 1 s into the clients' asking
+      (sleep 0.5; curl -s "127.0.0.1:32080/debug/pprof/trace?seconds=1" > "$out/engine-$w.trace") &
+      (sleep 0.5; curl -s "127.0.0.1:36060/debug/pprof/trace?seconds=1" > "$out/holder-$w.trace") &
+    fi
     ./bin/load authorize -workers "$w" -samples "${SAMPLES:-2000}" -start "$w" $parentflag | tee -a "$out/authorize.txt"
     wait
     curl -s 127.0.0.1:36060/debug/vars > "$out/vars-$w.json"

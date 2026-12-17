@@ -32,6 +32,7 @@ type config struct {
 	redisAddr, redisUser, redisPassword, prefix   string
 	redisDB                                       int
 	callTimeout, maxBackoff, grantWait            time.Duration
+	replayHorizon, retentionMargin                time.Duration
 	workers, window                               int
 	entitleBucket                                 string
 	credit                                        holder.CreditConfig
@@ -67,6 +68,10 @@ func main() {
 	flag.StringVar(&c.prefix, "prefix", "billing_holder:", "prefix of the holder's Redis keys")
 	flag.DurationVar(&c.callTimeout, "call-timeout", 30*time.Second, "bound on the engine calls of one message")
 	flag.DurationVar(&c.maxBackoff, "max-backoff", 30*time.Second, "longest wait between attempts at a message")
+	flag.DurationVar(&c.replayHorizon, "replay-horizon", 0,
+		"longest a message can come back to be applied, beyond the stream's own retention (restored backups, kept refusals applied by hand)")
+	flag.DurationVar(&c.retentionMargin, "retention-margin", holder.DefaultRetentionMargin,
+		"how much longer than the replay horizon the engine must keep its money records")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.DurationVar(&c.grantWait, "grant-wait", holder.DefaultGrantWait,
@@ -257,6 +262,14 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 			return ctx.Err()
 		case <-time.After(wait):
 		}
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("stream %s: %w", c.stream, err)
+	}
+	if err := holder.CheckMoneyRecordRetention(ctx, eng, info.Config.MaxAge, c.replayHorizon,
+		c.retentionMargin); err != nil {
+		return err
 	}
 	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
 	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them

@@ -41,8 +41,10 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
   its offset into the run; its content the subject, category, destination, type, length, usage and increments. No
   clock time is in either, so a line sent again in a later second is answered from its record. A top-up's or withdrawal's
   id is its key; its content the account, balance and amount. The holder refuses such a line and keeps it.
-- `data_db.opts.redisMoneyRecordTTL`: how long a money record is kept (`0` for good). A request comes again only
-  from the input stream, so a little more than the stream keeps is enough; production keeps 30 days.
+- `data_db.opts.redisMoneyRecordTTL`: how long a money record is kept (`0` for good). It must outlive every way a
+  message can come back (the stream's max age, or `-replay-horizon` for restored backups and kept refusals applied
+  by hand) by `-retention-margin` (14 days); the holder refuses to start otherwise. Production keeps 44 days, for a
+  stream that keeps 30.
 - `billing/engine/cgrates.json` is a minimal engine config for tests.
 
 ## Positions and replay

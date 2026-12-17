@@ -1304,3 +1304,41 @@ func CheckEngine(ctx context.Context, eng Engine) error {
 	}
 	return nil
 }
+
+// DefaultRetentionMargin is how much longer than the replay horizon the engine must keep its money records: room for
+// a recovery that takes days, clocks that differ and messages applied late.
+const DefaultRetentionMargin = 14 * 24 * time.Hour
+
+// CheckMoneyRecordRetention refuses to run when the engine may forget that a charge was taken before that charge can
+// come again: its money records must outlive the replay horizon by margin. The horizon is the longest a message can
+// come back to be applied: the stream's own retention (none: for good), or longer where another source can bring an
+// old message back (a restored backup, a kept refusal applied by hand), given as horizon. Records kept for good always
+// pass.
+func CheckMoneyRecordRetention(ctx context.Context, eng Engine, streamMaxAge, horizon, margin time.Duration) error {
+	var section map[string]any
+	if err := eng.Call(ctx, utils.ConfigSv1GetConfig,
+		&config.SectionWithAPIOpts{Section: config.DATADB_JSN}, &section); err != nil {
+		return fmt.Errorf("read engine data_db config: %w", err)
+	}
+	db, _ := section[config.DATADB_JSN].(map[string]any)
+	opts, _ := db[utils.OptsCfg].(map[string]any)
+	raw, _ := opts[utils.RedisMoneyRecordTTLCfg].(string)
+	ttl, err := utils.ParseDurationWithNanosecs(raw)
+	if err != nil {
+		return fmt.Errorf("engine data_db.opts.%s %q: %w", utils.RedisMoneyRecordTTLCfg, raw, err)
+	}
+	if ttl == 0 {
+		return nil
+	}
+	if streamMaxAge == 0 && horizon == 0 {
+		return fmt.Errorf("the engine forgets money records after %s, but the stream keeps messages for good: a "+
+			"message applied again later would be charged again (set data_db.opts.%s to 0, or give the stream a "+
+			"max age)", ttl, utils.RedisMoneyRecordTTLCfg)
+	}
+	if need := max(streamMaxAge, horizon) + margin; ttl < need {
+		return fmt.Errorf("the engine forgets money records after %s, want at least %s (replay horizon %s + "+
+			"margin %s): a message applied again later would be charged again", ttl, need,
+			max(streamMaxAge, horizon), margin)
+	}
+	return nil
+}

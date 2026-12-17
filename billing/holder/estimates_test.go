@@ -136,3 +136,29 @@ func TestACallWhoseDropFailedIsCountedOnce(t *testing.T) {
 		t.Fatalf("call time %+v, want the call once: 50 s, 0.5 credits", got)
 	}
 }
+
+// A call refused its first grant, and never answered, is let go once its setup would have ended: it does not count
+// as running for good.
+func TestACallRefusedItsFirstGrantIsLetGo(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 0, nil)
+	r, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || r.Refused == "" {
+		t.Fatalf("grant %+v (%v), want refused", r, err)
+	}
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start.Add(time.Second)); err != nil ||
+		again != r {
+		t.Fatalf("repeat %+v (%v), want %+v", again, err, r)
+	}
+	if err := f.credit.Tick(t.Context(), f.start.Add(testCreditConfig.SetupWindow+time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.credit.Running(t.Context(), ref, ""); err != nil || n != 0 {
+		t.Fatalf("%d running (%v) after the setup window, want 0", n, err)
+	}
+	if again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start.Add(testCreditConfig.SetupWindow+
+		2*time.Second)); err != nil || again != r {
+		t.Fatalf("repeat after let go %+v (%v), want %+v", again, err, r)
+	}
+}

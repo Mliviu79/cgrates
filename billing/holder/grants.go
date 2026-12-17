@@ -199,6 +199,11 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 			}
 		}
 	}
+	if reply.Refused != "" && next.GrantedFrom.IsZero() && next.AnsweredAt.IsZero() && next.SetupUntil.IsZero() {
+		// a call refused before any grant or answer lapses like an unanswered setup: its answer is kept for repeats
+		// until then, and for the replay window once let go
+		next.SetupUntil = now.Add(c.Config.SetupWindow)
+	}
 	next.Grants = make(map[int]contract.GrantReply, len(call.Grants)+1)
 	for k, v := range call.Grants {
 		next.Grants[k] = v

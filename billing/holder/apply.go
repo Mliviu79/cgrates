@@ -337,8 +337,11 @@ func stampKey(m *contract.Usage) string {
 	if m.CallID != "" {
 		return m.CallID
 	}
-	return "line:" + m.LineID
+	return calllessPrefix + m.LineID
 }
+
+// calllessPrefix starts the stamp key of a line of no call.
+const calllessPrefix = "line:"
 
 // usageFlags rate and debit a line; the engine's cdrs.store_cdrs says whether it keeps the rated record in its
 // StorDB. The account's money records answer a repeat, so a record kept from before a Redis crash never undoes the

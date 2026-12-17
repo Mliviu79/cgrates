@@ -84,8 +84,11 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 	wholesaleCard string, rate, wholesaleRate contract.Decimal, models []string) (Stamp, error) {
 	s := Stamp{At: at.UTC(), Card: card, WholesaleCard: wholesaleCard, Rate: rate, WholesaleRate: wholesaleRate}
 	var err error
-	if s.Burst, err = pastLines(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}, callID); err != nil {
-		return Stamp{}, err
+	// a line of no call takes no line: it is no call past the plan's lines
+	if !strings.HasPrefix(callID, calllessPrefix) {
+		if s.Burst, err = pastLines(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}, callID); err != nil {
+			return Stamp{}, err
+		}
 	}
 	if s.Card == "" {
 		if s.Card, err = cardOf(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}); err != nil {

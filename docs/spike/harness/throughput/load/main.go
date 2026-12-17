@@ -120,6 +120,24 @@ func main() {
 				"amount": "100000", "source": "topup"})
 		}
 		wait(js)
+		// measured runs start only once the holder applied every account (its lines set, its credit read): a run
+		// started earlier measures setup traffic and refuses claims of accounts not set yet
+		s, err := js.Stream(ctx, "BILLING")
+		must(err)
+		info, err := s.Info(ctx)
+		must(err)
+		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
+		began := time.Now()
+		for {
+			if p, _ := rdb.Get(ctx, *prefix+"position").Uint64(); p >= info.State.LastSeq {
+				break
+			}
+			if time.Since(began) > 10*time.Minute {
+				panic("the holder did not apply the accounts in 10 minutes")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		fmt.Printf("accounts applied (position %d) in %s\n", info.State.LastSeq, time.Since(began).Round(time.Millisecond))
 	case "calls":
 		var cs []call
 		for n := *start; n < *start+*calls; n++ {

@@ -46,7 +46,7 @@ pricesflag=""; [ "${UNPRICED:-0}" = 1 ] && pricesflag=-unpriced-recording
   -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
 [ "$rated" = 1 ] && (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
 parentflag=""; parentmsgs=0; [ "${PARENT:-0}" = 1 ] && parentflag=-parent && parentmsgs=2 # the parent account and its credit
-./bin/load accounts -accounts 1000 $parentflag; sleep 10
+./bin/load accounts -accounts 1000 $parentflag # returns once the holder applied them all
 if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead of the profile: one line per backlog
   for b in $GRANTS; do for same in false true; do
     ./bin/load grants -accounts 1000 -backlog "$b" -same=$same -samples "${SAMPLES:-10}" -start $((b * 100 + ${#same} * 7)) \

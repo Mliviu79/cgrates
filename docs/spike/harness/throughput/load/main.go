@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -227,6 +228,58 @@ func main() {
 		}
 		fmt.Printf("models %d samples %d: first grant p50 %s p99 %s; second grant p50 %s p99 %s; %v\n", *models,
 			len(first), q(first, 0.5), q(first, 0.99), q(second, 0.5), q(second, 0.99), answers)
+	case "authorize":
+		// latency of a session's Authorize (a line of its account and of each parent, then its first grant), each
+		// session on its own account of -accounts, from -workers clients side by side; -samples sessions in all.
+		// With -parent every account is within acc-parent, so every claim also takes one of the parent's lines.
+		ms := []string{"model-00"}
+		var mu sync.Mutex
+		var lat []time.Duration
+		answers := map[string]int{}
+		next := make(chan int)
+		go func() {
+			for i := range *samples {
+				next <- i
+			}
+			close(next)
+		}()
+		var wg sync.WaitGroup
+		began := time.Now()
+		for range *workers {
+			wg.Go(func() {
+				for i := range next {
+					req, _ := json.Marshal(map[string]any{"v": 1, "call_id": fmt.Sprintf("authz-%07d-%d", *start, i),
+						"seq": 0, "tenant": tenant, "account": fmt.Sprintf("acc-%05d", *accBase+i%*accounts),
+						"models": ms, "want_seconds": 60})
+					t := time.Now()
+					m, err := nc.Request("billing.authorize", req, 10*time.Second)
+					d := time.Since(t)
+					answer := "no answer"
+					if err == nil {
+						var r struct {
+							Refused string `json:"refused"`
+						}
+						json.Unmarshal(m.Data, &r)
+						answer = "allowed"
+						if r.Refused != "" {
+							answer = "refused " + r.Refused
+						}
+					}
+					mu.Lock()
+					lat = append(lat, d)
+					answers[answer]++
+					mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+		took := time.Since(began)
+		slices.Sort(lat)
+		q := func(f float64) time.Duration {
+			return lat[min(len(lat)-1, int(f*float64(len(lat))))].Round(10 * time.Microsecond)
+		}
+		fmt.Printf("authorize parent=%v workers %d samples %d: %.0f/s; latency p50 %s p90 %s p99 %s; %v\n", *parent,
+			*workers, len(lat), float64(len(lat))/took.Seconds(), q(0.5), q(0.9), q(0.99), answers)
 	case "debits":
 		// the strict accounting ceiling: amount debits straight to the engine (APIerSv1.DebitAmount over JSON-RPC),
 		// no holder, from -workers clients over -accounts accounts made here with a balance each

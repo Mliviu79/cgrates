@@ -197,7 +197,9 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	defer nc.Close()
-	js, err := jetstream.New(nc)
+	// the workers' charges and rated records awaiting their acknowledgements (up to 64 messages a worker, each with
+	// its charges and records) stay under the client's limit, past which publishing stalls and fails
+	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(1<<16))
 	if err != nil {
 		return err
 	}

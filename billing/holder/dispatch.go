@@ -118,7 +118,7 @@ func (d *dispatch) hand(j job) error {
 		return err
 	}
 	j.trees = trees
-	worker, barrier := d.workerOf(trees)
+	worker, barrier := d.placeOf(j.subject, trees)
 	d.mu.Lock()
 	for len(d.pending) >= d.window {
 		if err := d.wait(); err != nil {
@@ -168,6 +168,17 @@ func (d *dispatch) wait() error {
 		return d.ctx.Err()
 	}
 	return nil
+}
+
+// placeOf is the worker that applies a message of subject naming trees, and whether it is a barrier instead. An
+// account's move to another parent is always a barrier, also when both trees are on one worker: the messages after it
+// are given their trees from the parent it stores, so none of them may be read before it applied, or a credit decision
+// for the new tree would not wait for a message filed under the old one.
+func (d *dispatch) placeOf(subject string, trees []string) (int, bool) {
+	if subject == contract.SubjectAccount && len(trees) > 1 {
+		return 0, true
+	}
+	return d.workerOf(trees)
 }
 
 // workerOf is the worker that applies trees, and whether the message is a barrier instead.

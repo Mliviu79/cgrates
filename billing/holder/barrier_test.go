@@ -106,3 +106,32 @@ func TestAStoppedDispatchReportsWhyItStopped(t *testing.T) {
 		t.Fatalf("submit = %v, want %v", err, ErrPositionMoved)
 	}
 }
+
+// An account moved to a parent whose tree is on the same worker is still a barrier: the messages after it are filed
+// under the trees its stored parent gives, so they are not read before it applied.
+func TestAMoveToAParentOnTheSameWorkerIsABarrier(t *testing.T) {
+	pos := &fakePositions{}
+	h := newTestHolder(&fakeEngine{}, pos)
+	h.Workers = 1
+	parents := h.Parents.(fakeParents)
+	child := contract.AccountRef{Tenant: "r", Account: "acme"}
+	old, next := contract.AccountRef{Tenant: "platform", Account: "r-1"}, contract.AccountRef{Tenant: "platform", Account: "r-2"}
+	parents[child] = old
+	d := h.newDispatch(t.Context(), 0)
+	defer d.stop()
+	data, err := json.Marshal(contract.Account{V: contract.Version, Tenant: child.Tenant, Account: child.Account,
+		Status: contract.AccountActive, Parent: &next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trees, err := h.treesOf(t.Context(), contract.SubjectAccount, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trees) != 2 {
+		t.Fatalf("trees %v, want the old and the new parent's", trees)
+	}
+	if _, barrier := d.placeOf(contract.SubjectAccount, trees); !barrier {
+		t.Fatal("a move between trees on one worker is not a barrier")
+	}
+}

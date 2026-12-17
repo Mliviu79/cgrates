@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -132,5 +133,18 @@ func TestAWithdrawalAfterADebitTakesOnlyWhatIsLeft(t *testing.T) {
 	}
 	if again, err := WithdrawOnce("cgrates.org", "refund", "credit_x", 0.5, "w1", nil); err != nil || again != 0 {
 		t.Fatalf("asked again: %v (%v), want nothing taken again", again, err)
+	}
+}
+
+// An account with a shared balance is refused as such, not as a DataDB without money records: asked again it is
+// refused again until the account changes.
+func TestAnAccountWithASharedBalanceIsRefusedAsSuch(t *testing.T) {
+	shared := monetary("shared", 1, 10)
+	shared.SharedGroups = utils.StringMap{"group": true}
+	amountTestDM(t, &Account{ID: "cgrates.org:shared", BalanceMap: map[string]Balances{utils.MetaMonetary: {shared}}})
+	_, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "shared", Key: "k1", Category: "call",
+		Amount: 0.1, At: time.Now()}, nil)
+	if !errors.Is(err, utils.ErrSharedBalance) {
+		t.Fatalf("debit: %v, want %v", err, utils.ErrSharedBalance)
 	}
 }

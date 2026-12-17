@@ -47,7 +47,8 @@ type AmountDebited struct {
 // its default balance, below zero. The account and the key's money record are stored in one write; a repeat finds the
 // record and is answered from it, and a repeat of the key with another account, category or amount is refused
 // (utils.ErrIDReused). It refuses a missing account (utils.ErrAccountNotFound), a disabled one
-// (utils.ErrAccountDisabled) and an account with shared balances, which it does not spend (utils.ErrNotImplemented).
+// (utils.ErrAccountDisabled) and an account with shared balances, which it does not spend (utils.ErrSharedBalance: apart from
+// utils.ErrNotImplemented, which says the DataDB keeps no money records).
 // With d.UpTo it stops at zero instead of going below it: it takes what there is, up to the amount.
 // As a rated debit does, it counts what each balance gave in the account's unit counters and runs the account's
 // action triggers, which drop the balances expired by now (rals.remove_expired); it runs them once, after the answer
@@ -149,7 +150,7 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 	left := amount
 	for _, b := range acc.getBalancesForPrefix(utils.MetaAny, d.Category, utils.MetaMonetary, "", d.At) {
 		if len(b.SharedGroups) != 0 {
-			return nil, utils.ErrNotImplemented
+			return nil, utils.ErrSharedBalance
 		}
 		if left <= 0 {
 			break

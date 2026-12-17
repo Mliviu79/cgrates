@@ -25,6 +25,7 @@ var (
 	ErrInvalidPath                      = errors.New("INVALID_PATH")
 	ErrInvalidKey                       = errors.New("INVALID_KEY")
 	ErrInvalidAmount                    = errors.New("INVALID_AMOUNT")
+	ErrSharedBalance                    = errors.New("SHARED_BALANCE")
 	ErrUnauthorizedDestination          = errors.New("UNAUTHORIZED_DESTINATION")
 	ErrRatingPlanNotFound               = errors.New("RATING_PLAN_NOT_FOUND")
 	ErrAccountNotFound                  = errors.New("ACCOUNT_NOT_FOUND")
@@ -98,6 +99,7 @@ var (
 		ErrInvalidPath.Error():                      ErrInvalidPath,
 		ErrInvalidKey.Error():                       ErrInvalidKey,
 		ErrInvalidAmount.Error():                    ErrInvalidAmount,
+		ErrSharedBalance.Error():                    ErrSharedBalance,
 		ErrUnauthorizedDestination.Error():          ErrUnauthorizedDestination,
 		ErrRatingPlanNotFound.Error():               ErrRatingPlanNotFound,
 		ErrInsufficientCredit.Error():               ErrInsufficientCredit,

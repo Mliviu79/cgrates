@@ -55,12 +55,13 @@ func noAccount(v any) bool {
 	return strings.Contains(fmt.Sprint(v), utils.ErrAccountNotFound.Error())
 }
 
-// unspendable tells whether the engine's answer says the account cannot be spent from as it stands: disabled, or a
-// blocker balance in the way. Asking again changes nothing until an operator changes the account.
+// unspendable tells whether the engine's answer says the account cannot be spent from as it stands: disabled, a
+// blocker balance in the way, or a shared balance (an amount debit spends none). Asking again changes nothing until an operator changes the account.
 func unspendable(v any) bool {
 	s := fmt.Sprint(v)
 	return strings.Contains(s, utils.ErrAccountDisabled.Error()) ||
-		strings.Contains(s, utils.ErrInsufficientCreditBalanceBlocker.Error())
+		strings.Contains(s, utils.ErrInsufficientCreditBalanceBlocker.Error()) ||
+		strings.Contains(s, utils.ErrSharedBalance.Error())
 }
 
 // noPrice tells whether the engine's answer says the card has no rating plan for the line.

@@ -34,7 +34,7 @@ type config struct {
 	redisDB                                       int
 	callTimeout, maxBackoff                       time.Duration
 	replayHorizon, retentionMargin                time.Duration
-	countLines                                    bool
+	countLines, indexGrants                       bool
 	hold                                          float64
 	accountLanes                                  bool
 	workers, window                               int
@@ -90,6 +90,7 @@ func main() {
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
 	flag.DurationVar(&c.credit.SessionLease, "session-lease", 10*time.Minute,
 		"how long a started session holds its lines without a sign of it (its answer, a grant, a usage line)")
+	flag.BoolVar(&c.indexGrants, "index-grants", false, "store active replay history separately (drain indexed calls before binary downgrade)")
 	flag.BoolVar(&c.countLines, "count-lines", false,
 		"count accounts' lines in the engine's ResourceS and answer billing.authorize (the engine must run ResourceS)")
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", holder.DefaultSettleGrace, "longest an ended call's estimated cost counts while its duration line is not charged")
@@ -311,7 +312,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		HoldAmount: int64(math.Round(c.hold*1e6)) * 1000, // whole millionths: amounts keep holder.RoundingDecimals
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
-			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix, Fence: fence},
+			Store:    &holder.RedisCredit{IndexGrants: c.indexGrants, Client: rc, Prefix: c.prefix, Fence: fence},
 			Out:      out, Lines: lines},
 		Conn:         nc,
 		TickEvery:    c.tickEvery,

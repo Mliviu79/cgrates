@@ -130,7 +130,7 @@ func accrualKey(ctx context.Context, pr pricing, p payer, m *contract.Usage, row
 	case contract.AccumulateCall: // a line of no call is a call of its own
 		return base + "call/" + stampKey(m), 0, nil
 	case contract.AccumulateCycle:
-		s, err := pr.st.Settings.Settings(ctx, contract.AccountRef{Tenant: p.tenant, Account: p.account})
+		s, err := pricingSettings(ctx, pr.st.Settings, contract.AccountRef{Tenant: p.tenant, Account: p.account})
 		if err != nil {
 			return "", 0, fmt.Errorf("read settings of %s/%s: %w", p.tenant, p.account, err)
 		}
@@ -159,10 +159,15 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 		amount, adjustment, err = parseAccrual(*earlier.done)
 		return amount, adjustment, func(context.Context) error { return nil }, err
 	}
-	if _, err := scaled(m.Count); err != nil {
-		return nil, nil, nil, fmt.Errorf("count: %w", err)
+	scaledCount, ok := fixedPositive(string(m.Count), unitScale)
+	if !ok {
+		v, err := scaled(m.Count)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("count: %w", err)
+		}
+		scaledCount = int64(v)
 	}
-	quantity, _ := new(big.Rat).SetString(string(m.Count))
+	quantity := big.NewRat(scaledCount, unitScale)
 	acc, keep, err := accrualKey(ctx, pr, p, m, row, billed, pr.applied)
 	if err != nil {
 		return nil, nil, nil, err
@@ -222,7 +227,11 @@ func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, 
 	var done *Accrual
 	var accrued Accrued
 	unlock := func() {}
-	if acc != "" {
+	if f := pr.read; f != nil && f.unlock != nil && f.key == key && f.acc == acc {
+		done, accrued, unlock = f.done, f.total, f.unlock
+		f.unlock = nil // transfer the lock to the charge
+	} else if acc != "" {
+		pr.read.release()
 		// the accumulation is read, priced on, taken and counted by one line at a time (the caller unlocks once the
 		// line is counted or refused), so workers applying lines of one payer side by side never price two lines on
 		// the same total
@@ -261,12 +270,19 @@ func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
 // back to the accumulation's earlier lines. Totals are rounded to nine decimals and a
 // line pays the difference of totals, so lines add up to the total of their count.
 func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.Rat, *big.Rat, error) {
+	q1 := new(big.Rat).Add(before.Count, count)
+	if delta, ok := unitDelta(row, before.Count, q1); ok {
+		return delta, new(big.Rat), nil
+	}
+	return rationalCharge(row, before, q1)
+}
+
+func rationalCharge(row contract.SheetRow, before Accrued, q1 *big.Rat) (*big.Rat, *big.Rat, error) {
 	unit, ok := new(big.Rat).SetString(string(row.Unit))
 	if !ok || unit.Sign() <= 0 {
 		return nil, nil, fmt.Errorf("unit %q", row.Unit)
 	}
 	q0 := before.Count
-	q1 := new(big.Rat).Add(q0, count)
 	switch row.ChargeModel {
 	case "", contract.ChargeUnit:
 		// each counted unit the call started, at the price per unit units
@@ -471,7 +487,9 @@ func accruedOf(key string, res rueidis.RedisResult) (Accrued, error) {
 	out := Accrued{Count: new(big.Rat), Amount: new(big.Rat)}
 	for field, v := range map[string]*big.Rat{"count": out.Count, "amount": out.Amount} {
 		if s, ok := m[field]; ok {
-			if _, ok := v.SetString(s); !ok {
+			if n, exact := fixedPositive(s, amountScale); exact {
+				v.SetFrac64(n, amountScale)
+			} else if _, ok := v.SetString(s); !ok {
 				return Accrued{}, fmt.Errorf("accumulation %s %s %q", key, field, s)
 			}
 		}

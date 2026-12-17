@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -25,15 +27,17 @@ import (
 // lease writes no call over its successor's. A fence that went back (Redis lost the write) is never raised by a
 // write: only a holder that checked it still holds the lease raises it again (Holder.raiseOwnFence), then writes.
 type RedisCredit struct {
-	Client rueidis.Client
-	Prefix string
-	Fence  *Fence
+	Client      rueidis.Client
+	Prefix      string
+	Fence       *Fence
+	IndexGrants bool
 
-	settings kept[contract.AccountRef, string] // the stored JSON, "" for none
+	settings   kept[contract.AccountRef, *Settings]
+	settingsMu sync.RWMutex // prevent a slow cache fill outliving invalidation
 }
 
 // Forget implements forgetter.
-func (r *RedisCredit) Forget() { r.settings.clear() }
+func (r *RedisCredit) Forget() { r.settingsMu.Lock(); defer r.settingsMu.Unlock(); r.settings.clear() }
 
 // Calls implements CreditStore.
 func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
@@ -52,19 +56,31 @@ func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	return calls, nil
 }
 
-// fencedHset sets fields of KEYS[2] (ARGV[3..] field, value pairs, ARGV[2] of them) and keeps the authorizations
-// KEYS[3..] (after the pairs, a value and milliseconds to keep it, 0: for good, for each), only while the fence
-// KEYS[1] holds ARGV[1].
+// Commit the calls, authorizations and indexed replies under one fence.
+// Check replay keys before any write since Redis script errors do not roll back.
 var fencedHset = rueidis.NewLuaScript(`
-local cur = redis.call('GET', KEYS[1]) or '0'
-if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
-local n = tonumber(ARGV[2])
-if n > 0 then redis.call('HSET', KEYS[2], unpack(ARGV, 3, 2 + 2 * n)) end
-local at = 3 + 2 * n
-for i = 3, #KEYS do
-  local keep = tonumber(ARGV[at + 1])
-  if keep > 0 then redis.call('SET', KEYS[i], ARGV[at], 'PX', keep) else redis.call('SET', KEYS[i], ARGV[at]) end
-  at = at + 2
+if ARGV[1] ~= '' then
+ local cur = redis.call('GET', KEYS[1]) or '0'
+ if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
+end
+local n,auth = tonumber(ARGV[2]),tonumber(ARGV[3])
+local at = 4 + 2*n
+local pos = at + 2*auth
+for i=3+auth,#KEYS do
+ local prior = redis.call('HGET',KEYS[i],ARGV[pos])
+ if prior and prior ~= ARGV[pos+1] then return redis.error_reply('grant decision conflict') end
+ pos=pos+2
+end
+if n > 0 then redis.call('HSET', KEYS[2], unpack(ARGV, 4, 3 + 2 * n)) end
+for i=3,2+auth do
+ local keep = tonumber(ARGV[at + 1])
+ if keep > 0 then redis.call('SET', KEYS[i], ARGV[at], 'PX', keep) else redis.call('SET', KEYS[i], ARGV[at]) end
+ at = at + 2
+end
+for i=3+auth,#KEYS do
+ redis.call('HSETNX',KEYS[i],ARGV[at],ARGV[at+1])
+ redis.call('PERSIST',KEYS[i])
+ at=at+2
 end
 return 'OK'`)
 
@@ -93,10 +109,29 @@ func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call, auths []author
 		keys = append(keys, r.authorizationKey(a.ref, a.session, a.seq))
 		values = append(values, string(b), strconv.FormatInt(a.keep.Milliseconds(), 10))
 	}
-	if gen := r.Fence.value(); gen != "" {
-		args := append(append([]string{gen, strconv.Itoa(len(calls))}, pairs...), values...)
-		return fencedErr(fencedHset.Exec(ctx, r.Client, append([]string{r.Fence.Key, r.Prefix + "calls"}, keys...),
-			args).Error())
+	for _, c := range calls {
+		if c.Indexed == 0 {
+			continue
+		}
+		for seq, reply := range c.Grants {
+			if seq < 0 || seq >= c.Indexed {
+				continue
+			}
+			b, err := json.Marshal(Decision{Hash: c.GrantHashes[seq], Reply: reply})
+			if err != nil {
+				return err
+			}
+			keys = append(keys, r.decidedKey(c.Account, c.CallID))
+			values = append(values, strconv.Itoa(seq), string(b))
+		}
+	}
+	if gen := r.Fence.value(); gen != "" || len(keys) > len(auths) {
+		fenceKey := r.Prefix + "calls"
+		if gen != "" {
+			fenceKey = r.Fence.Key
+		}
+		args := append(append([]string{gen, strconv.Itoa(len(calls)), strconv.Itoa(len(auths))}, pairs...), values...)
+		return fencedErr(fencedHset.Exec(ctx, r.Client, append([]string{fenceKey, r.Prefix + "calls"}, keys...), args).Error())
 	}
 	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
 	if len(pairs) > 0 {
@@ -152,7 +187,8 @@ func (r *RedisCredit) DeleteCall(ctx context.Context, c Call, keep time.Duration
 	key := r.decidedKey(c.Account, c.CallID)
 	var pairs []string
 	if len(c.Grants) > 0 {
-		for seq, d := range c.decisions() {
+		for seq, reply := range c.Grants {
+			d := Decision{Hash: c.GrantHashes[seq], Reply: reply}
 			b, err := json.Marshal(d)
 			if err != nil {
 				return err
@@ -294,26 +330,69 @@ func (r *RedisCredit) settingsKey(a contract.AccountRef) string {
 
 // Settings implements CreditStore.
 func (r *RedisCredit) Settings(ctx context.Context, a contract.AccountRef) (*Settings, error) {
-	s, ok := r.settings.get(a)
-	if !ok {
-		var err error
-		s, err = r.Client.Do(ctx, r.Client.B().Get().Key(r.settingsKey(a)).Build()).ToString()
-		if rueidis.IsRedisNil(err) {
-			s, err = "", nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		r.settings.put(a, s)
-	}
-	if s == "" {
-		return nil, nil
-	}
-	var out Settings
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
+	v, err := r.entry(ctx, a)
+	if err != nil || v == nil {
 		return nil, err
 	}
+	// Public callers own their snapshots. Price readers only borrow the
+	// internal settings and never mutate or publish their nested fields.
+	out := *v
+	out.Options = slices.Clone(v.Options)
+	out.Budgets = slices.Clone(v.Budgets)
+	for i := range out.Budgets {
+		out.Budgets[i].WarnAt = slices.Clone(v.Budgets[i].WarnAt)
+	}
+	out.Limits = slices.Clone(v.Limits)
+	for i := range out.Limits {
+		out.Limits[i].WarnAt = slices.Clone(v.Limits[i].WarnAt)
+	}
+	if v.Anchor != nil {
+		a := *v.Anchor
+		out.Anchor = &a
+	}
+	if v.Cycle != nil {
+		c := *v.Cycle
+		out.Cycle = &c
+	}
+	if v.Concurrency != nil {
+		n := *v.Concurrency
+		out.Concurrency = &n
+	}
 	return &out, nil
+}
+
+func (r *RedisCredit) entry(ctx context.Context, a contract.AccountRef) (*Settings, error) {
+	r.settingsMu.RLock()
+	defer r.settingsMu.RUnlock()
+	if e, ok := r.settings.get(a); ok {
+		return e, nil
+	}
+	raw, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.settingsKey(a)).Build()).ToString()
+	if err != nil && !rueidis.IsRedisNil(err) {
+		return nil, err
+	}
+	var e *Settings
+	if raw != "" {
+		var s Settings
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			return nil, err
+		}
+		e = &s
+	}
+	r.settings.put(a, e)
+	return e, nil
+}
+func pricingSettings(ctx context.Context, reader SettingsReader, a contract.AccountRef) (*Settings, error) {
+	if c, ok := reader.(*Credit); ok {
+		if r, ok := c.Store.(*RedisCredit); ok {
+			v, err := r.entry(ctx, a)
+			if err != nil || v == nil {
+				return nil, err
+			}
+			return v, nil
+		}
+	}
+	return reader.Settings(ctx, a)
 }
 
 // PutSettings implements CreditStore.
@@ -322,7 +401,7 @@ func (r *RedisCredit) PutSettings(ctx context.Context, a contract.AccountRef, s 
 	if err != nil {
 		return err
 	}
-	defer r.settings.drop(a) // after the write, whatever its outcome
+	defer func() { r.settingsMu.Lock(); defer r.settingsMu.Unlock(); r.settings.drop(a) }() // after the write, whatever its outcome
 	return r.Client.Do(ctx, r.Client.B().Set().Key(r.settingsKey(a)).Value(string(b)).Build()).Error()
 }
 

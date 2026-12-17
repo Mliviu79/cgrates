@@ -401,9 +401,7 @@ func rateHeld(ctx context.Context, eng Engine, st state, m *contract.Usage, bill
 func partsOfSummary(as *engine.AccountSummary) []heldPart {
 	var parts []heldPart
 	for _, b := range sortedSummaries(as) {
-		if b.Type != utils.MetaMonetary || b.Initial-b.Value <= 0 {
-			continue
-		}
+
 		n := int64(math.Round((b.Initial - b.Value) * amountScale))
 		if n <= 0 {
 			continue

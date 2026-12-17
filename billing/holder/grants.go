@@ -112,6 +112,22 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 			}
 			return d, nil
 		}
+		if req.Seq >= 0 && req.Seq < call.Indexed {
+			kept := o.decided
+			if kept == nil {
+				kept, err = c.Store.Decided(ctx, ref, req.CallID, req.Seq)
+				if err != nil {
+					return grantDecision{}, err
+				}
+			}
+			if kept == nil {
+				return grantDecision{}, fmt.Errorf("missing stored decision %s/%d", req.CallID, req.Seq)
+			}
+			if kept.Hash != hash {
+				return grantDecision{reply: contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}}, fmt.Errorf("%w: grant %s/%d", ErrGrantReused, req.CallID, req.Seq)
+			}
+			return grantDecision{reply: kept.Reply}, nil
+		}
 		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
 		// a call let go keeps its grants' answers for the replay window: a late repeat gets its answer
@@ -222,16 +238,35 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 		// until then, and for the replay window once let go
 		next.SetupUntil = now.Add(c.Config.SetupWindow)
 	}
-	next.Grants = make(map[int]contract.GrantReply, len(call.Grants)+1)
+	// A single grant needs no separate index. Once indexed, keep going
+	// across restarts even with the flag off. Never discard an unconfirmed
+	// write, an out-of-order sequence, or a legacy reply without a hash.
+	cutoff := 0
+	if call.Indexed > 0 && !c.writes().unstored(req.CallID) {
+		cutoff = call.Indexed
+	}
+	size := len(call.Grants) + 1
+	if cutoff > 0 {
+		size = 1
+	}
+	next.Grants = make(map[int]contract.GrantReply, size)
+	next.GrantHashes = make(map[int]string, size)
 	for k, v := range call.Grants {
+		if k >= 0 && k < cutoff {
+			continue
+		}
 		next.Grants[k] = v
+		if h, ok := call.GrantHashes[k]; ok {
+			next.GrantHashes[k] = h
+		}
 	}
 	next.Grants[req.Seq] = reply
-	next.GrantHashes = make(map[int]string, len(call.GrantHashes)+1)
-	for k, v := range call.GrantHashes {
-		next.GrantHashes[k] = v
-	}
 	next.GrantHashes[req.Seq] = hash
+	if r, ok := c.Store.(*RedisCredit); ok && (call.Indexed > 0 || (r.IndexGrants && len(next.Grants) > 1 && next.GrantHashes[1] != "")) {
+		for next.GrantHashes[next.Indexed] != "" {
+			next.Indexed++
+		}
+	}
 	if reply.Refused == "" && len(o.lines) != 0 {
 		next.Lines, next.LeaseUntil = o.lines, o.linesUntil
 		if o.burst != nil && len(call.Lines) == 0 { // the first claim says; a claim asked again keeps it

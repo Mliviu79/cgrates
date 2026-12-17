@@ -38,10 +38,12 @@ const DefaultWindow = 16384
 
 // job is one stream message to apply.
 type job struct {
-	seq     uint64
-	subject string
-	data    []byte
-	headers nats.Header
+	msg       any // decoded once before routing, then owned by the selected worker
+	decodeErr error
+	seq       uint64
+	subject   string
+	data      []byte
+	headers   nats.Header
 }
 
 // dispatch hands one stream reading's messages to the workers and keeps the position.
@@ -107,10 +109,11 @@ func (d *dispatch) submit(j job) error {
 }
 
 func (d *dispatch) hand(j job) error {
+	j.msg, j.decodeErr = contract.Decode(j.subject, j.data)
 	var trees []string
 	if err := d.h.retry(d.ctx, d.h.Log, "find the payers of a message", func(ctx context.Context) error {
 		var err error
-		trees, err = d.h.treesOf(ctx, j.subject, j.data)
+		trees, err = d.h.decodedTrees(ctx, j.msg, j.decodeErr)
 		return err
 	}); err != nil {
 		return err
@@ -119,7 +122,7 @@ func (d *dispatch) hand(j job) error {
 	if d.h.AccountLanes {
 		if err := d.h.retry(d.ctx, d.h.Log, "find the account of a message", func(ctx context.Context) error {
 			var err error
-			worker, barrier, err = d.accountPlace(ctx, j.subject, j.data, trees)
+			worker, barrier, err = d.accountPlace(ctx, j.subject, j.msg, trees)
 			return err
 		}); err != nil {
 			return err
@@ -190,13 +193,9 @@ func (d *dispatch) placeOf(subject string, trees []string) (int, bool) {
 // because each accumulation is priced one line at a time (state.Accumulations), the engine takes each debit whole
 // and budgets and limits count each line once in one script. A message naming no tree, an account's move to another
 // parent and a change to an account that has children (they are charged at its settings) are barriers.
-func (d *dispatch) accountPlace(ctx context.Context, subject string, data []byte, trees []string) (int, bool,
+func (d *dispatch) accountPlace(ctx context.Context, subject string, msg any, trees []string) (int, bool,
 	error) {
 	if len(trees) == 0 || subject == contract.SubjectAccount && len(trees) > 1 {
-		return 0, true, nil
-	}
-	msg, err := contract.Decode(subject, data)
-	if err != nil {
 		return 0, true, nil
 	}
 	var own contract.AccountRef
@@ -296,7 +295,7 @@ func (d *dispatch) run(ctx context.Context, j job) (Stored, error) {
 	ctx, span := telemetry.Received(ctx, "apply "+j.subject, j.headers,
 		attribute.Int64("messaging.nats.stream.sequence", int64(j.seq)))
 	start := time.Now()
-	refused, stored, err := d.h.process(ctx, j.seq, j.subject, j.data)
+	refused, stored, err := d.h.processDecoded(ctx, j.seq, j.subject, j.data, j.msg, j.decodeErr)
 	if err == nil && refused != nil {
 		err = d.h.retry(ctx, d.h.Log.With("seq", j.seq), "keep refused message", func(ctx context.Context) error {
 			return d.h.Positions.Keep(ctx, *refused)
@@ -362,6 +361,9 @@ func (d *dispatch) commits(written uint64) {
 // treesOf names the payer trees of a message, none when it is a barrier.
 func (h *Holder) treesOf(ctx context.Context, subject string, data []byte) ([]string, error) {
 	msg, err := contract.Decode(subject, data)
+	return h.decodedTrees(ctx, msg, err)
+}
+func (h *Holder) decodedTrees(ctx context.Context, msg any, err error) ([]string, error) {
 	if err != nil { // refused, or of a newer version to wait for: alone
 		return nil, nil
 	}

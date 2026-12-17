@@ -1098,7 +1098,119 @@ func DecodeGrantReport(data []byte) (*GrantReport, error) {
 	return &m, nil
 }
 
+// Decode into the concrete request in one pass. A nullable version shadows
+// the payload's int so a missing/null v is distinct from an unknown zero.
+// A payload type error can belong to a future protocol. Only then re-read
+// the header to preserve the version-first error classification.
 func decodeVersioned(data []byte, into any) error {
+	switch m := into.(type) {
+	case *Usage:
+		w := struct {
+			*Usage
+			VersionField *int `json:"v"`
+		}{Usage: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *CallAnswered:
+		w := struct {
+			*CallAnswered
+			VersionField *int `json:"v"`
+		}{CallAnswered: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *CallEnded:
+		w := struct {
+			*CallEnded
+			VersionField *int `json:"v"`
+		}{CallEnded: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *Account:
+		w := struct {
+			*Account
+			VersionField *int `json:"v"`
+		}{Account: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *Credit:
+		w := struct {
+			*Credit
+			VersionField *int `json:"v"`
+		}{Credit: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *Withdrawal:
+		w := struct {
+			*Withdrawal
+			VersionField *int `json:"v"`
+		}{Withdrawal: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *SheetRequest:
+		w := struct {
+			*SheetRequest
+			VersionField *int `json:"v"`
+		}{SheetRequest: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *Sheet:
+		w := struct {
+			*Sheet
+			VersionField *int `json:"v"`
+		}{Sheet: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *GrantRequest:
+		w := struct {
+			*GrantRequest
+			VersionField *int `json:"v"`
+		}{GrantRequest: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *GrantReport:
+		w := struct {
+			*GrantReport
+			VersionField *int `json:"v"`
+		}{GrantReport: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *ReserveRequest:
+		w := struct {
+			*ReserveRequest
+			VersionField *int `json:"v"`
+		}{ReserveRequest: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	case *ReleaseRequest:
+		w := struct {
+			*ReleaseRequest
+			VersionField *int `json:"v"`
+		}{ReleaseRequest: m}
+		return readEnvelope(data, &w, &w.VersionField, &m.V)
+	}
+	return versionFirst(data, into)
+}
+
+func readEnvelope(data []byte, wire any, got **int, dst *int) error {
+	if err := json.Unmarshal(data, wire); err != nil {
+		var header struct {
+			V *int `json:"v"`
+		}
+		if e := json.Unmarshal(data, &header); e != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, e)
+		}
+		if e := checkVersion(header.V); e != nil {
+			return e
+		}
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkVersion(*got); err != nil {
+		return err
+	}
+	*dst = Version
+	return nil
+}
+
+func checkVersion(v *int) error {
+	if v == nil {
+		return fmt.Errorf("%w: no contract version", ErrInvalid)
+	}
+	if *v != Version {
+		return fmt.Errorf("%w: %d", ErrUnknownVersion, *v)
+	}
+	return nil
+}
+
+func versionFirst(data []byte, into any) error {
 	var head struct {
 		V *int `json:"v"`
 	}

@@ -97,6 +97,9 @@ type Call struct {
 	Burst bool `json:"burst,omitempty"`
 	// GrantHashes are the content hashes of the requests Grants answered (grantHash): a sequence asked again with
 	// other content is refused, not answered with the old reply.
+	// Indexed is the exclusive end of the contiguous prefix persisted
+	// alongside the call in the replay hash. Pending writes still carry their replies.
+	Indexed     int            `json:"indexed_grants,omitempty"`
 	GrantHashes map[int]string `json:"grant_hashes,omitempty"`
 }
 
@@ -543,6 +546,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
 		call.GrantHashes = granted.GrantHashes
+		call.Indexed = granted.Indexed
 		call.Lines, call.LeaseUntil, call.Burst = granted.Lines, granted.LeaseUntil, granted.Burst
 		// an answer applied again after the call's end (a replay) does not start it again
 		call.EndedAt, call.Counted = granted.EndedAt, granted.Counted

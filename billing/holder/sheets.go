@@ -165,9 +165,17 @@ type priced struct {
 // estimate (a grant before the answer): the sheet is kept for no call.
 func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card, provider,
 	model string) (priced, error) {
+	return lookupSheet(ctx, eng, st, callID, at, tenant, card, provider, model, nil)
+}
+
+// A pipelined miss applies only to this line's first matching lookup. SetCallSheet
+// still arbitrates the winning id if another writer pinned it in the meantime.
+func lookupSheet(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card, provider, model string, first *firstRead) (priced, error) {
 	key := tenant + "/" + card + "/" + provider + "/" + model
 	var id string
-	if callID != "" {
+	if first != nil && first.absent && first.sheetKey == key {
+		first.absent = false
+	} else if callID != "" {
 		var err error
 		if id, err = st.Cards.CallSheet(ctx, callID, key); err != nil {
 			return priced{}, fmt.Errorf("read the sheets of call %s: %w", callID, err)
@@ -361,10 +369,18 @@ func (r *RedisCards) appliedKey(callID string) string { return r.Prefix + "appli
 
 // Applied implements Cards; the times are kept for good, as the call's lines are.
 func (r *RedisCards) Applied(ctx context.Context, callID, lineID string, at time.Time) (time.Time, bool, error) {
+	return r.appliedWithCharge(ctx, callID, lineID, at, nil)
+}
+func (r *RedisCards) appliedWithCharge(ctx context.Context, callID, lineID string, at time.Time, f *firstRead) (time.Time, bool, error) {
 	k := r.appliedKey(callID)
-	res := r.Client.DoMulti(ctx,
-		r.Client.B().Hsetnx().Key(k).Field(lineID).Value(at.UTC().Format(time.RFC3339Nano)).Build(),
-		r.Client.B().Hget().Key(k).Field(lineID).Build())
+	cmds := make(rueidis.Commands, 0, 4)
+	cmds = append(cmds, r.Client.B().Hsetnx().Key(k).Field(lineID).Value(at.UTC().Format(time.RFC3339Nano)).Build(), r.Client.B().Hget().Key(k).Field(lineID).Build())
+	if f != nil && f.sheetKey != "" {
+		cmds = append(cmds, r.Client.B().Hget().Key(r.callSheetsKey(callID)).Field(f.sheetKey).Build())
+	} else if f != nil {
+		cmds = append(cmds, r.Client.B().Get().Key(r.accrualKey(f.key)).Build(), r.Client.B().Hgetall().Key(r.accruedKey(f.acc)).Build())
+	}
+	res := r.Client.DoMulti(ctx, cmds...)
 	set, err := res[0].AsBool()
 	if err != nil {
 		return time.Time{}, false, err
@@ -374,6 +390,21 @@ func (r *RedisCards) Applied(ctx context.Context, callID, lineID string, at time
 		return time.Time{}, false, err
 	}
 	t, err := time.Parse(time.RFC3339Nano, s)
+	if err == nil && f != nil && f.sheetKey != "" {
+		id, e := res[2].ToString()
+		if rueidis.IsRedisNil(e) {
+			f.absent = true
+		} else if e != nil {
+			return time.Time{}, false, e
+		} else {
+			r.callSheets.put(callID+"|"+f.sheetKey, id)
+		}
+	} else if err == nil && f != nil {
+		f.done, err = accrualOf(res[2])
+		if err == nil {
+			f.total, err = accruedOf(f.acc, res[3])
+		}
+	}
 	return t, set, err
 }
 

@@ -315,7 +315,12 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 			return err
 		}
 		if c, ok := msg.(*contract.Credit); ok {
+			refused = nil
 			fill, err := applyCredit(ctx, h.engine(), c, time.Now().UTC())
+			if errors.Is(err, errRefused) { // the engine will never take it: kept as refused, the position moves
+				refused = err
+				return nil
+			}
 			if err != nil {
 				return err
 			}

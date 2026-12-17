@@ -354,3 +354,22 @@ func TestOnlyALineThatTookMoneyOrAWithdrawalHasTheBalanceTakenAgain(t *testing.T
 		t.Fatalf("%d balance reads after a withdrawal, want 1", n)
 	}
 }
+
+// A credit the engine will never take (its id reused with other content, or an amount the balances cannot keep) is
+// kept as refused and the holder goes on to the next message, rather than asking the engine again for good.
+func TestACreditTheEngineRefusesIsKeptAsRefused(t *testing.T) {
+	for _, engErr := range []error{utils.ErrIDReused, utils.ErrInvalidAmount} {
+		h := newTestHolder(&fakeEngine{err: engErr}, &fakePositions{})
+		data, err := json.Marshal(contract.Credit{V: contract.Version, CreditID: "c1", Tenant: "t", Account: "a",
+			Amount: "1", Source: "topup"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		refused, _, err := h.process(ctx, 1, contract.SubjectCredit, data)
+		cancel()
+		if err != nil || refused == nil || refused.Outcome != OutcomeRefused {
+			t.Fatalf("%v: refused %+v, error %v; want the credit kept as refused", engErr, refused, err)
+		}
+	}
+}

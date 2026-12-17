@@ -905,6 +905,7 @@ const CGRATES_CFG_JSON = `
 		"*usageID": "",
 		// "*usageTTL": "72h",
 		"*units": 1,
+		"*allMatched": false,	// allocate only when every matching resource has room, not only the first
 	},
 },
 

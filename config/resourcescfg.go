@@ -14,6 +14,8 @@ type ResourcesOpts struct {
 	UsageID  string
 	UsageTTL *time.Duration
 	Units    float64
+	// AllMatched allocates only when every matching resource has room for the units, not only the first.
+	AllMatched bool
 }
 
 // ResourceSConfig is resorces section config
@@ -46,6 +48,9 @@ func (resOpts *ResourcesOpts) loadFromJSONCfg(jsnCfg *ResourcesOptsJson) (err er
 	}
 	if jsnCfg.Units != nil {
 		resOpts.Units = *jsnCfg.Units
+	}
+	if jsnCfg.AllMatched != nil {
+		resOpts.AllMatched = *jsnCfg.AllMatched
 	}
 	return
 }
@@ -108,6 +113,7 @@ func (rlcfg *ResourceSConfig) AsMapInterface() (initialMP map[string]any) {
 	opts := map[string]any{
 		utils.MetaUsageIDCfg: rlcfg.Opts.UsageID,
 		utils.MetaUnitsCfg:   rlcfg.Opts.Units,
+		utils.MetaAllMatched: rlcfg.Opts.AllMatched,
 	}
 	if rlcfg.Opts.UsageTTL != nil {
 		opts[utils.MetaUsageTTLCfg] = *rlcfg.Opts.UsageTTL
@@ -159,8 +165,9 @@ func (resOpts *ResourcesOpts) Clone() (cln *ResourcesOpts) {
 		return nil
 	}
 	cln = &ResourcesOpts{
-		UsageID: resOpts.UsageID,
-		Units:   resOpts.Units,
+		UsageID:    resOpts.UsageID,
+		Units:      resOpts.Units,
+		AllMatched: resOpts.AllMatched,
 	}
 	if resOpts.UsageTTL != nil {
 		cln.UsageTTL = new(time.Duration)

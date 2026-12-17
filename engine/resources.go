@@ -417,6 +417,27 @@ func (rs Resources) allocateResource(ru *ResourceUsage, dryRun bool) (alcMessage
 	return
 }
 
+// allocateAll allocates as allocateResource does, but only when every matching resource has room for the units
+// (OptsResourcesAllMatched): a resource nested in another, such as an account's lines within its parent's, is
+// refused when either is full. A usage the resources hold already under the same ID is counted out first, so asking
+// again for the same allocation is not refused for its own units.
+func (rs Resources) allocateAll(ru *ResourceUsage, dryRun bool) (string, error) {
+	for _, r := range rs {
+		r.removeExpiredUnits()
+		if r.rPrf == nil {
+			return "", fmt.Errorf("empty configuration for resourceID: %s", r.TenantID())
+		}
+		used := r.TotalUsage()
+		if own, has := r.Usages[ru.ID]; has {
+			used -= own.Units
+		}
+		if r.rPrf.Limit != -1 && r.rPrf.Limit < used+ru.Units {
+			return "", utils.ErrResourceUnavailable
+		}
+	}
+	return rs.allocateResource(ru, dryRun)
+}
+
 // NewResourceService  returns a new ResourceService
 func NewResourceService(dm *DataManager, cgrcfg *config.CGRConfig,
 	filterS *FilterS, connMgr *ConnManager) *ResourceService {
@@ -850,8 +871,15 @@ func (rS *ResourceService) V1AuthorizeResources(ctx *context.Context, args *util
 		utils.OptsResourcesUnits); err != nil {
 		return
 	}
+	allocate := mtcRLs.allocateResource
+	if all, err := utils.GetBoolOpts(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched,
+		utils.OptsResourcesAllMatched); err != nil {
+		return err
+	} else if all {
+		allocate = mtcRLs.allocateAll
+	}
 	var alcMessage string
-	if alcMessage, err = mtcRLs.allocateResource(
+	if alcMessage, err = allocate(
 		&ResourceUsage{
 			Tenant: tnt,
 			ID:     usageID,
@@ -920,8 +948,17 @@ func (rS *ResourceService) V1AllocateResources(ctx *context.Context, args *utils
 		utils.OptsResourcesUnits); err != nil {
 		return
 	}
+	allocate := mtcRLs.allocateResource
+	var all bool
+	if all, err = utils.GetBoolOpts(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched,
+		utils.OptsResourcesAllMatched); err != nil {
+		return
+	}
+	if all {
+		allocate = mtcRLs.allocateAll
+	}
 	var alcMsg string
-	if alcMsg, err = mtcRLs.allocateResource(
+	if alcMsg, err = allocate(
 		&ResourceUsage{Tenant: tnt, ID: usageID,
 			Units: units}, false); err != nil {
 		return

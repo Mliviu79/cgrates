@@ -684,6 +684,8 @@ type ResourcesOptsJson struct {
 	UsageID  *string  `json:"*usageID"`
 	UsageTTL *string  `json:"*usageTTL"`
 	Units    *float64 `json:"*units"`
+	// AllMatched allocates only when every matching resource has room.
+	AllMatched *bool `json:"*allMatched"`
 }
 
 // ResourceLimiter service config section

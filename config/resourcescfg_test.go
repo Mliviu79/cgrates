@@ -242,6 +242,7 @@ func TestResourceSConfigAsMapInterface(t *testing.T) {
 				utils.NestedFieldsCfg:        false,
 				utils.OptsCfg: map[string]any{
 					utils.MetaUnitsCfg:   1.,
+					utils.MetaAllMatched: false,
 					utils.MetaUsageIDCfg: "",
 				},
 			},
@@ -277,6 +278,7 @@ func TestResourceSConfigAsMapInterface(t *testing.T) {
 				utils.NestedFieldsCfg:        true,
 				utils.OptsCfg: map[string]any{
 					utils.MetaUnitsCfg:    1.,
+					utils.MetaAllMatched:  false,
 					utils.MetaUsageIDCfg:  "",
 					utils.MetaUsageTTLCfg: 1 * time.Nanosecond,
 				},

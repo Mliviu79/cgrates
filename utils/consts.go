@@ -2733,6 +2733,7 @@ const (
 	MetaUsageIDCfg  = "*usageID"
 	MetaUsageTTLCfg = "*usageTTL"
 	MetaUnitsCfg    = "*units"
+	MetaAllMatched  = "*allMatched"
 
 	// IPsCfg
 	MetaAllocationIDCfg = "*allocationID"
@@ -2916,7 +2917,7 @@ var CGROptionsSet = NewStringSet([]string{OptsSessionsTTL,
 	OptsRoutesProfileCount, OptsDispatchersProfilesCount, OptsAttributesProfileRuns,
 	OptsAttributesProfileIgnoreFilters, OptsStatsProfileIDs, OptsStatsProfileIgnoreFilters,
 	OptsThresholdsProfileIDs, OptsThresholdsProfileIgnoreFilters, OptsResourcesUsageID, OptsResourcesUsageTTL,
-	OptsResourcesUnits, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
+	OptsResourcesUnits, OptsResourcesAllMatched, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
 	OptsStatS, OptsRALs, OptsRerate, OptsRefund, MetaAccountID})
 
 // EventExporter metrics
@@ -2967,6 +2968,9 @@ const (
 	OptsResourcesUsageID  = "*rsUsageID"
 	OptsResourcesUsageTTL = "*rsUsageTTL"
 	OptsResourcesUnits    = "*rsUnits"
+	// OptsResourcesAllMatched allocates only when every matching resource has room for the units, as for nested
+	// limits (an account's within its parent's); by default one matching resource with room is enough.
+	OptsResourcesAllMatched = "*rsAllMatched"
 
 	// IPs
 	OptsIPsAllocationID = "*ipAllocationID"

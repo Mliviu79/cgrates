@@ -3425,6 +3425,7 @@ func TestV1GetConfigResourceS(t *testing.T) {
 			utils.OptsCfg: map[string]any{
 				utils.MetaUnitsCfg:   1.,
 				utils.MetaUsageIDCfg: "",
+				utils.MetaAllMatched: false,
 			},
 		},
 	}
@@ -4411,7 +4412,7 @@ func TestV1GetConfigAsJSONChargerS(t *testing.T) {
 
 func TestV1GetConfigAsJSONResourceS(t *testing.T) {
 	var reply string
-	expected := `{"resources":{"enabled":false,"exists_indexed_fields":[],"indexed_selects":true,"nested_fields":false,"opts":{"*units":1,"*usageID":""},"prefix_indexed_fields":[],"store_interval":"","suffix_indexed_fields":[],"thresholds_conns":[]}}`
+	expected := `{"resources":{"enabled":false,"exists_indexed_fields":[],"indexed_selects":true,"nested_fields":false,"opts":{"*allMatched":false,"*units":1,"*usageID":""},"prefix_indexed_fields":[],"store_interval":"","suffix_indexed_fields":[],"thresholds_conns":[]}}`
 	cgrCfg := NewDefaultCGRConfig()
 	if err := cgrCfg.V1GetConfigAsJSON(context.Background(), &SectionWithAPIOpts{Section: RESOURCES_JSON}, &reply); err != nil {
 		t.Error(err)

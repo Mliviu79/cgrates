@@ -25,8 +25,11 @@ type AmountDebit struct {
 	Key      string
 	Category string // what the amount is for, kept with the debit as its evidence
 	Amount   float64
-	At       time.Time
-	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+	// UpTo takes at most what the account's balances hold above zero, as MaxDebit does: money held ahead of use,
+	// never a debt. Its debit's cost is what it took.
+	UpTo    bool
+	At      time.Time
+	APIOpts map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
 // AmountDebited is what an amount debit did: the amount and the account before and after it (AccountSummary, each
@@ -44,6 +47,7 @@ type AmountDebited struct {
 // record and is answered from it, and a repeat of the key with another account, category or amount is refused
 // (utils.ErrIDReused). It refuses a missing account (utils.ErrAccountNotFound), a disabled one
 // (utils.ErrAccountDisabled) and an account with shared balances, which it does not spend (utils.ErrNotImplemented).
+// With d.UpTo it stops at zero instead of going below it: it takes what there is, up to the amount.
 // As a rated debit does, it counts what each balance gave in the account's unit counters and runs the account's
 // action triggers, which drop the balances expired by now (rals.remove_expired); it runs them once, after the answer
 // is taken, so a credit spendable at At and expired since is still told as spent. It publishes the account to the
@@ -65,7 +69,7 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	}
 	accID := utils.ConcatenatedKey(d.Tenant, d.Account)
 	req := moneyRequest{Key: amountKeyPrefix + utils.ConcatenatedKey(accID, d.Key),
-		Hash:  contentHash(accID, d.Category, strconv.FormatFloat(d.Amount, 'g', -1, 64)),
+		Hash:  contentHash(amountContent(accID, d)...),
 		fence: fence}
 	var out *AmountDebited
 	for i := 0; ; i++ {
@@ -78,6 +82,15 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 			return out, err
 		}
 	}
+}
+
+// amountContent is what a debit's money record hash covers: a repeat of the key with any of it other is refused.
+func amountContent(accID string, d AmountDebit) []string {
+	content := []string{accID, d.Category, strconv.FormatFloat(d.Amount, 'g', -1, 64)}
+	if d.UpTo {
+		content = append(content, "up to")
+	}
+	return content
 }
 
 func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS) (*AmountDebited, error) {
@@ -132,7 +145,9 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 			return nil, utils.ErrInsufficientCreditBalanceBlocker
 		}
 	}
-	if left > 0 {
+	if left > 0 && d.UpTo {
+		cc.Cost = utils.Round(amount-left, globalRoundingDecimals, utils.MetaRoundingMiddle)
+	} else if left > 0 {
 		acc.GetDefaultMoneyBalance().SubtractValue(left)
 		acc.UnitCounters.addUnits(left, utils.MetaMonetary, cc, &Balance{Value: left})
 	}
@@ -163,7 +178,7 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		initBal[b.UUID] = b.Value
 	}
 	acc.Publish(initBal)
-	return &AmountDebited{Cost: amount, AccountSummary: summary, Fresh: true}, nil
+	return &AmountDebited{Cost: cc.Cost, AccountSummary: summary, Fresh: true}, nil
 }
 
 // balanceCount is the number of balances the account holds, of every type.

@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"sync"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/billing/telemetry"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
+)
+
+// DefaultWindow is how many messages the holder reads ahead of its position: the messages in flight.
+const DefaultWindow = 1024
+
+// The stream is applied by payer tree (doc 36 § 7, § 8). A tree is a root account and its children; a message's
+// trees are its account's (through the account's parent) and, for a call's message, the tree of the parent stamped
+// on the call, which a customer moved since still pays. Each tree is applied by one worker, in stream order, and
+// trees by different workers side by side. A message whose trees are on different workers, or whose trees are not
+// known (a call's end that names no account, a message that cannot be read), is a barrier: it applies alone, after
+// everything before it, and nothing after it starts before it is done.
+//
+// The stored position is the highest sequence below which every message is done: on a crash the stream is read
+// again from there, and what was done past it is applied again, which changes no money (G3). A refused message is
+// kept before the position passes it.
+
+// job is one stream message to apply.
+type job struct {
+	seq     uint64
+	subject string
+	data    []byte
+	headers nats.Header
+}
+
+// dispatch hands one stream reading's messages to the workers and keeps the position.
+type dispatch struct {
+	h      *Holder
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	queues []chan job
+	window int
+	wg     sync.WaitGroup
+
+	mu      sync.Mutex
+	pending []uint64        // the sequences handed out and not yet below the watermark, in stream order
+	done    map[uint64]bool // the pending sequences done
+	mark    uint64          // every sequence up to it is done
+	moved   chan struct{}   // closed when mark moves
+	commit  chan struct{}   // tells the committer mark moved
+}
+
+func (h *Holder) newDispatch(ctx context.Context, applied uint64) *dispatch {
+	workers, window := max(h.Workers, 1), h.Window
+	if window <= 0 {
+		window = DefaultWindow
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	d := &dispatch{h: h, ctx: ctx, cancel: cancel, queues: make([]chan job, workers), window: window,
+		done: make(map[uint64]bool), mark: applied, moved: make(chan struct{}), commit: make(chan struct{}, 1)}
+	for i := range d.queues {
+		d.queues[i] = make(chan job, window)
+		d.wg.Go(func() { d.work(d.queues[i]) })
+	}
+	d.wg.Go(func() { d.commits(applied) })
+	return d
+}
+
+// stop ends the workers and the committer, dropping the work queued: none of it is below the stored position.
+func (d *dispatch) stop() {
+	d.cancel(nil)
+	d.wg.Wait()
+}
+
+// err is why the dispatch stopped: a worker's or the committer's error, else nil.
+func (d *dispatch) err() error {
+	if cause := context.Cause(d.ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	return nil
+}
+
+// submit hands a message to the worker of its trees, or applies it alone when it is a barrier. It waits while the
+// window is full.
+func (d *dispatch) submit(j job) error {
+	var trees []string
+	if err := d.h.retry(d.ctx, d.h.Log, "find the payers of a message", func(ctx context.Context) error {
+		var err error
+		trees, err = d.h.treesOf(ctx, j.subject, j.data)
+		return err
+	}); err != nil {
+		return err
+	}
+	worker, barrier := d.workerOf(trees)
+	d.mu.Lock()
+	for len(d.pending) >= d.window {
+		if err := d.wait(); err != nil {
+			return err
+		}
+	}
+	d.pending = append(d.pending, j.seq)
+	if !barrier {
+		d.mu.Unlock()
+		d.queues[worker] <- j // never blocks: a queue holds the window
+		return nil
+	}
+	for d.pending[0] != j.seq { // everything before the barrier is done first
+		if err := d.wait(); err != nil {
+			return err
+		}
+	}
+	d.mu.Unlock()
+	barriers.Add(d.ctx, 1)
+	if err := d.run(j); err != nil {
+		d.cancel(err)
+		return err
+	}
+	return nil
+}
+
+// wait waits, with d.mu held, until the mark moves or the dispatch stops.
+func (d *dispatch) wait() error {
+	moved := d.moved
+	d.mu.Unlock()
+	select {
+	case <-moved:
+	case <-d.ctx.Done():
+	}
+	d.mu.Lock()
+	if d.ctx.Err() != nil {
+		d.mu.Unlock()
+		if err := d.err(); err != nil {
+			return err
+		}
+		return d.ctx.Err()
+	}
+	return nil
+}
+
+// workerOf is the worker that applies trees, and whether the message is a barrier instead.
+func (d *dispatch) workerOf(trees []string) (int, bool) {
+	if len(trees) == 0 {
+		return 0, true
+	}
+	worker := treeWorker(trees[0], len(d.queues))
+	for _, t := range trees[1:] {
+		if treeWorker(t, len(d.queues)) != worker {
+			return 0, true
+		}
+	}
+	return worker, false
+}
+
+func treeWorker(tree string, workers int) int {
+	f := fnv.New32a()
+	_, _ = f.Write([]byte(tree))
+	return int(f.Sum32() % uint32(workers))
+}
+
+// work applies a worker's messages in order until the dispatch stops.
+func (d *dispatch) work(queue <-chan job) {
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case j := <-queue:
+			if err := d.run(j); err != nil {
+				d.cancel(err)
+				return
+			}
+		}
+	}
+}
+
+// run applies one message, keeps it if refused, and marks it done.
+func (d *dispatch) run(j job) error {
+	ctx, span := telemetry.Received(d.ctx, "apply "+j.subject, j.headers,
+		attribute.Int64("messaging.nats.stream.sequence", int64(j.seq)))
+	start := time.Now()
+	refused, err := d.h.process(ctx, j.seq, j.subject, j.data)
+	if err == nil && refused != nil {
+		err = d.h.retry(ctx, d.h.Log.With("seq", j.seq), "keep refused message", func(ctx context.Context) error {
+			return d.h.Positions.Keep(ctx, *refused)
+		})
+	}
+	telemetry.Fail(span, err)
+	span.End()
+	applyTime.Record(d.ctx, time.Since(start).Seconds())
+	if err != nil {
+		return err
+	}
+	d.complete(j.seq)
+	return nil
+}
+
+// complete marks seq done and moves the mark past every done sequence at the head.
+func (d *dispatch) complete(seq uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.done[seq] = true
+	moved := false
+	for len(d.pending) > 0 && d.done[d.pending[0]] {
+		d.mark = d.pending[0]
+		delete(d.done, d.pending[0])
+		d.pending = d.pending[1:]
+		moved = true
+	}
+	if !moved {
+		return
+	}
+	close(d.moved)
+	d.moved = make(chan struct{})
+	d.h.progress.set(d.mark)
+	select {
+	case d.commit <- struct{}{}:
+	default:
+	}
+}
+
+// commits stores the mark as the position each time it moves, from the position this reading started at.
+func (d *dispatch) commits(written uint64) {
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-d.commit:
+		}
+		d.mu.Lock()
+		mark := d.mark
+		d.mu.Unlock()
+		if mark == written {
+			continue
+		}
+		prev := written
+		if err := d.h.retry(d.ctx, d.h.Log, "store position", func(ctx context.Context) error {
+			return d.h.Positions.Advance(ctx, prev, mark)
+		}); err != nil {
+			d.cancel(err)
+			return
+		}
+		written = mark
+	}
+}
+
+// treesOf names the payer trees of a message, none when it is a barrier.
+func (h *Holder) treesOf(ctx context.Context, subject string, data []byte) ([]string, error) {
+	msg, err := contract.Decode(subject, data)
+	if err != nil { // refused, or of a newer version to wait for: alone
+		return nil, nil
+	}
+	switch m := msg.(type) {
+	case *contract.Usage:
+		return h.callTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.CallID)
+	case *contract.CallAnswered:
+		return h.callTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.CallID)
+	case *contract.CallEnded:
+		if m.Tenant == "" {
+			return nil, nil
+		}
+		return h.callTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.CallID)
+	case *contract.Credit:
+		return h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+	case *contract.Withdrawal:
+		return h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+	case *contract.Account:
+		ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+		trees, err := h.accountTrees(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		next := treeID(ref)
+		if m.Parent != nil {
+			next = treeID(*m.Parent)
+		}
+		if next != trees[0] {
+			trees = append(trees, next)
+		}
+		return trees, nil
+	}
+	return nil, nil
+}
+
+// accountTrees is the tree of an account: its parent's, else its own.
+func (h *Holder) accountTrees(ctx context.Context, ref contract.AccountRef) ([]string, error) {
+	parent, err := h.Parents.Parent(ctx, ref.Tenant, ref.Account)
+	if err != nil {
+		return nil, fmt.Errorf("read the parent of %s/%s: %w", ref.Tenant, ref.Account, err)
+	}
+	if parent != nil {
+		return []string{treeID(*parent)}, nil
+	}
+	return []string{treeID(ref)}, nil
+}
+
+// callTrees is the tree of a call's account and the tree of the parent stamped on the call. A call not stamped yet
+// is stamped with the account's parent of now: only a barrier changes a parent, so none changes before its stamp. A
+// call whose stamp went to the archive is a barrier: the parent it was stamped with is not read until it is back.
+func (h *Holder) callTrees(ctx context.Context, ref contract.AccountRef, callID string) ([]string, error) {
+	trees, err := h.accountTrees(ctx, ref)
+	if err != nil || callID == "" {
+		return trees, err
+	}
+	stamp, err := h.Cards.Stamped(ctx, callID)
+	if err != nil {
+		return nil, fmt.Errorf("read the stamp of call %s: %w", callID, err)
+	}
+	if stamp == nil {
+		if h.Archive != nil {
+			archived, err := h.Archive.Archived(ctx, callID)
+			if err != nil {
+				return nil, fmt.Errorf("read whether call %s is archived: %w", callID, err)
+			}
+			if archived {
+				return nil, nil
+			}
+		}
+		return trees, nil
+	}
+	if stamp.Parent != nil && treeID(*stamp.Parent) != trees[0] {
+		trees = append(trees, treeID(*stamp.Parent))
+	}
+	return trees, nil
+}
+
+func treeID(ref contract.AccountRef) string { return ref.Tenant + "/" + ref.Account }
+
+// consume reads the stream from the stored position and applies it by tree until ctx ends or applying fails.
+func (h *Holder) consume(ctx context.Context) error {
+	applied, err := h.Positions.Applied(ctx)
+	if err != nil {
+		return fmt.Errorf("read applied position: %w", err)
+	}
+	cfg := jetstream.OrderedConsumerConfig{FilterSubjects: []string{InputSubjects}}
+	if applied > 0 {
+		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
+		cfg.OptStartSeq = applied + 1
+	}
+	cons, err := h.Stream.OrderedConsumer(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("open stream consumer: %w", err)
+	}
+	msgs, err := cons.Messages()
+	if err != nil {
+		return fmt.Errorf("read stream: %w", err)
+	}
+	defer msgs.Stop()
+	d := h.newDispatch(ctx, applied)
+	defer d.stop()
+	go func() { // a worker's failure or ctx ending stops the reading
+		<-d.ctx.Done()
+		msgs.Stop()
+	}()
+	h.progress.set(applied)
+	h.Log.Info("applying stream", "from", applied+1, "workers", len(d.queues))
+	for {
+		msg, err := msgs.Next()
+		if err != nil {
+			if cause := d.err(); cause != nil {
+				return cause
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("read stream: %w", err)
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			return fmt.Errorf("read message metadata: %w", err)
+		}
+		if err := d.submit(job{seq: meta.Sequence.Stream, subject: msg.Subject(), data: msg.Data(),
+			headers: msg.Headers()}); err != nil {
+			return err
+		}
+	}
+}

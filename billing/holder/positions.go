@@ -27,6 +27,9 @@ type Positions interface {
 	// Refuse keeps a message that breaks the contract and records its sequence as applied, in one write, under the
 	// same condition as Advance.
 	Refuse(ctx context.Context, prev uint64, r Refused) error
+	// Keep keeps a refused message once per sequence, without moving the position: messages applied side by side
+	// keep their refusals before the position passes them.
+	Keep(ctx context.Context, r Refused) error
 }
 
 // ErrPositionMoved is a stored position that is not the one the holder last wrote: Redis lost writes in a crash and
@@ -104,6 +107,27 @@ func (p *RedisPositions) advance(ctx context.Context, prev, seq uint64, refused 
 // Advance implements Positions.
 func (p *RedisPositions) Advance(ctx context.Context, prev, seq uint64) error {
 	return p.advance(ctx, prev, seq, "")
+}
+
+// keepScript appends ARGV[2] to the refused list KEYS[1] unless the set KEYS[2] already holds its sequence ARGV[1],
+// with the same fence as advanceScript (KEYS[3], ARGV[3]).
+var keepScript = rueidis.NewLuaScript(`
+if ARGV[3] ~= '' and redis.call('GET', KEYS[3]) ~= ARGV[3] then return redis.error_reply('MONEY_FENCED') end
+if redis.call('SADD', KEYS[2], ARGV[1]) == 1 then redis.call('RPUSH', KEYS[1], ARGV[2]) end
+return 'OK'`)
+
+// Keep implements Positions; the sequences kept are in the set Prefix+"refused:seqs".
+func (p *RedisPositions) Keep(ctx context.Context, r Refused) error {
+	entry, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	fenceKey := p.position() // not read without a fence value
+	if p.Fence != nil {
+		fenceKey = p.Fence.Key
+	}
+	return keepScript.Exec(ctx, p.Client, []string{p.Prefix + "refused", p.Prefix + "refused:seqs", fenceKey},
+		[]string{strconv.FormatUint(r.Seq, 10), string(entry), p.Fence.value()}).Error()
 }
 
 // Refuse implements Positions.

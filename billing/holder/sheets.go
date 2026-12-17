@@ -133,10 +133,18 @@ func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.
 	return priced{id, s}, nil
 }
 
-// keepSheet loads a sheet's prices into the engine unless they are, then keeps the sheet: a kept sheet is loaded.
+// keepSheet loads a sheet's prices into the engine unless they are, then keeps the sheet: a kept sheet is loaded. A
+// sheet that several messages need at once is loaded by one of them; the others find it kept.
 func keepSheet(ctx context.Context, eng Engine, st state, tenant, id string, s *contract.Sheet) error {
 	if kept, err := st.Cards.Sheet(ctx, id); err != nil || kept != nil {
 		return err
+	}
+	if st.Loading != nil {
+		unlock := st.Loading.lock(id)
+		defer unlock()
+		if kept, err := st.Cards.Sheet(ctx, id); err != nil || kept != nil {
+			return err
+		}
 	}
 	if err := loadSheet(ctx, eng, tenant, id, s); err != nil {
 		return err

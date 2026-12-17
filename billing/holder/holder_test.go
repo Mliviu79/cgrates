@@ -32,6 +32,16 @@ func (p *fakePositions) Advance(_ context.Context, prev, seq uint64) error {
 	return nil
 }
 
+func (p *fakePositions) Keep(_ context.Context, r Refused) error {
+	for _, kept := range p.refused {
+		if kept.Seq == r.Seq {
+			return nil
+		}
+	}
+	p.refused = append(p.refused, r)
+	return nil
+}
+
 func (p *fakePositions) Refuse(_ context.Context, prev uint64, r Refused) error {
 	if p.applied != prev {
 		return ErrPositionMoved

@@ -32,6 +32,7 @@ type config struct {
 	redisAddr, redisUser, redisPassword, prefix   string
 	redisDB                                       int
 	callTimeout, maxBackoff, grantWait            time.Duration
+	workers, window                               int
 	entitleBucket                                 string
 	credit                                        holder.CreditConfig
 	tickEvery                                     time.Duration
@@ -65,6 +66,8 @@ func main() {
 	flag.StringVar(&c.prefix, "prefix", "billing_holder:", "prefix of the holder's Redis keys")
 	flag.DurationVar(&c.callTimeout, "call-timeout", 30*time.Second, "bound on the engine calls of one message")
 	flag.DurationVar(&c.maxBackoff, "max-backoff", 30*time.Second, "longest wait between attempts at a message")
+	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
+	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.DurationVar(&c.grantWait, "grant-wait", holder.DefaultGrantWait,
 		"how long a grant or reservation waits for the usage published before it; past that it is refused with retry")
 	flag.StringVar(&c.entitleBucket, "entitle-bucket", "entitle", "key-value bucket of the accounts' entitlements")
@@ -272,6 +275,8 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Log:          log,
 		CallTimeout:  c.callTimeout,
 		GrantWait:    c.grantWait,
+		Workers:      c.workers,
+		Window:       c.window,
 		MaxBackoff:   c.maxBackoff,
 	}
 	if c.archiveURL != "" {

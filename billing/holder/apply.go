@@ -80,6 +80,8 @@ type state struct {
 	Cards Cards
 	// Sheets asks what a card charges for a model.
 	Sheets Sheets
+	// Loading lets one load of a sheet into the engine run at a time per sheet id; nil does not coordinate loads.
+	Loading *keyedMutex
 	// Limits tells how much of a line was past its metric's limits; nil charges nothing past them.
 	Limits Limits
 	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.

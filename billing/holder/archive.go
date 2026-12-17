@@ -151,6 +151,15 @@ func (a *Archiver) Touch(ctx context.Context, call string, now time.Time) error 
 	return nil
 }
 
+// Archived reports whether the call's evidence is in the archive, not in Redis.
+func (a *Archiver) Archived(ctx context.Context, call string) (bool, error) {
+	err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.archivedKey()).Member(call).Build()).Error()
+	if rueidis.IsRedisNil(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Restore brings an archived call's evidence back into Redis, unless the call is there. It returns whether it did.
 func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (bool, error) {
 	if a.recent.fresh(call, now, a.Window) {

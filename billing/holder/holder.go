@@ -56,14 +56,20 @@ type Holder struct {
 	// Fence, when set, is raised to each lease's generation and named on every money and position write (Fence);
 	// RedisPositions must share it.
 	Fence *Fence
+	// Workers is how many payer trees are applied side by side (dispatch.go); 0 is 1. Window bounds the messages
+	// read ahead of the stored position; 0 is DefaultWindow.
+	Workers int
+	Window  int
 	// GrantWait bounds how long a grant or reservation waits for the usage published before it to apply before it is
 	// refused with contract.RefusedRetry; 0 is DefaultGrantWait.
 	GrantWait time.Duration
 
 	// progress is the stream position applied, which credit decisions wait on (caughtUp).
 	progress progress
-	// applying keeps a message's apply and an archive sweep apart.
-	applying sync.Mutex
+	// loading lets one load of a sheet run at a time per sheet id.
+	loading keyedMutex
+	// applying keeps messages' applies and an archive sweep apart.
+	applying sync.RWMutex
 }
 
 // Run waits for the lease, then applies the stream until ctx ends or the lease is lost.
@@ -147,80 +153,39 @@ func (h *Holder) Run(ctx context.Context) error {
 	return err
 }
 
-func (h *Holder) consume(ctx context.Context) error {
-	applied, err := h.Positions.Applied(ctx)
+// handle applies one message (process) and records seq as applied if the stored position is still prev, with the
+// message kept as refused when it was. Only ctx ending, the stored position moving (ErrPositionMoved) or the lease
+// going to a newer generation (ErrStaleGeneration) stops it.
+func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
+	refused, err := h.process(ctx, seq, subject, data)
 	if err != nil {
-		return fmt.Errorf("read applied position: %w", err)
+		return err
 	}
-	cfg := jetstream.OrderedConsumerConfig{FilterSubjects: []string{InputSubjects}}
-	if applied > 0 {
-		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
-		cfg.OptStartSeq = applied + 1
+	log := h.Log.With("seq", seq, "subject", subject)
+	if refused != nil {
+		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
+			return h.Positions.Refuse(ctx, prev, *refused)
+		})
 	}
-	cons, err := h.Stream.OrderedConsumer(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("open stream consumer: %w", err)
-	}
-	msgs, err := cons.Messages()
-	if err != nil {
-		return fmt.Errorf("read stream: %w", err)
-	}
-	stopped := make(chan struct{})
-	defer close(stopped)
-	go func() {
-		select {
-		case <-ctx.Done():
-			msgs.Stop()
-		case <-stopped:
-		}
-	}()
-	defer msgs.Stop()
-	h.progress.set(applied)
-	h.Log.Info("applying stream", "from", applied+1)
-	for {
-		msg, err := msgs.Next()
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("read stream: %w", err)
-		}
-		meta, err := msg.Metadata()
-		if err != nil {
-			return fmt.Errorf("read message metadata: %w", err)
-		}
-		seq := meta.Sequence.Stream
-		msgCtx, span := telemetry.Received(ctx, "apply "+msg.Subject(), msg.Headers(),
-			attribute.Int64("messaging.nats.stream.sequence", int64(seq)))
-		start := time.Now()
-		err = h.handle(msgCtx, applied, seq, msg.Subject(), msg.Data())
-		telemetry.Fail(span, err)
-		span.End()
-		applyTime.Record(ctx, time.Since(start).Seconds())
-		if err != nil {
-			return err
-		}
-		applied = seq
-		h.progress.set(seq)
-	}
+	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
+		return h.Positions.Advance(ctx, prev, seq)
+	})
 }
 
-// handle applies one message, retrying until it is applied or refused, and records seq as applied if the stored
-// position is still prev. Only ctx ending or the stored position moving (ErrPositionMoved) stops it.
-func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
+// process applies one message, retrying until it is applied or refused; for a refused message it returns what to
+// keep of it. It writes no position.
+func (h *Holder) process(ctx context.Context, seq uint64, subject string, data []byte) (*Refused, error) {
 	log := h.Log.With("seq", seq, "subject", subject)
 	var taken []string // the charges a refused message made before its refusal
-	refuse := func(reason error) error {
+	refuse := func(reason error) (*Refused, error) {
 		outcome := OutcomeRefused
 		if len(taken) > 0 {
 			outcome = OutcomePartiallyApplied
 		}
 		log.ErrorContext(ctx, "message refused", "error", reason, "outcome", outcome, "charges", len(taken))
 		messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", outcome)))
-		return h.retry(ctx, log, "store refused message", func(ctx context.Context) error {
-			return h.Positions.Refuse(ctx, prev, Refused{Seq: seq, Subject: subject, Data: string(data),
-				Reason: reason.Error(), Outcome: outcome, Charges: taken, At: time.Now().UTC()})
-		})
+		return &Refused{Seq: seq, Subject: subject, Data: string(data), Reason: reason.Error(), Outcome: outcome,
+			Charges: taken, At: time.Now().UTC()}, nil
 	}
 	msg, err := contract.Decode(subject, data)
 	if errors.Is(err, contract.ErrInvalid) {
@@ -243,8 +208,8 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			}
 			return h.credit(ctx, msg, nil)
 		}
-		h.applying.Lock()
-		defer h.applying.Unlock()
+		h.applying.RLock() // messages apply side by side, a sweep alone
+		defer h.applying.RUnlock()
 		call := callOf(msg)
 		if h.Archive != nil && call != "" {
 			if restored, err := h.Archive.Restore(ctx, call, time.Now()); err != nil {
@@ -328,21 +293,23 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		}
 		return nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	if refused != nil {
 		return refuse(refused)
 	}
 	messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "applied")))
-	return h.retry(ctx, log, "store position", func(ctx context.Context) error {
-		return h.Positions.Advance(ctx, prev, seq)
-	})
+	return nil, nil
 }
 
 var (
 	// messages counts the stream's messages by result: applied or refused.
 	messages, _ = telemetry.Meter().Int64Counter("billing.holder.messages",
 		metric.WithDescription("Billing stream messages, by result: applied or refused."), metric.WithUnit("{message}"))
+	// barriers counts the messages applied alone, after everything before them (dispatch.go).
+	barriers, _ = telemetry.Meter().Int64Counter("billing.holder.barriers",
+		metric.WithDescription("Billing stream messages applied alone: their payer trees are on different workers or unknown."),
+		metric.WithUnit("{message}"))
 	// applyTime is how long a message took to apply, its retries included.
 	applyTime, _ = telemetry.Meter().Float64Histogram("billing.holder.apply.duration",
 		metric.WithDescription("Time to apply one stream message, retries included."), metric.WithUnit("s"))
@@ -365,7 +332,8 @@ func (h *Holder) engine() Engine {
 }
 
 func (h *Holder) state() state {
-	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets, Limits: h.Credit,
+	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
+		Loading: &h.loading, Limits: h.Credit,
 		Log: h.Log, Now: time.Now}
 }
 

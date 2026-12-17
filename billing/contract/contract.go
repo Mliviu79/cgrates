@@ -99,6 +99,10 @@ type CallEnded struct {
 	CallID   string    `json:"call_id"`
 	EndedAt  time.Time `json:"ended_at"`
 	Answered bool      `json:"answered"`
+	// Tenant and Account name the call's account, both or neither: with them the holder applies the end beside its
+	// account's other messages; without them, alone, after everything before it.
+	Tenant  string `json:"tenant,omitempty"`
+	Account string `json:"account,omitempty"`
 }
 
 // Usage is one priced quantity, of a call or of none (a service's own work outside a call, such as a knowledge base
@@ -642,6 +646,14 @@ func (m *CallAnswered) check() error {
 func (m *CallEnded) check() error {
 	if m.CallID == "" {
 		return errors.New("call_id is empty")
+	}
+	if (m.Tenant == "") != (m.Account == "") {
+		return errors.New("tenant and account go together")
+	}
+	if m.Tenant != "" {
+		if err := checkIDs(m.Tenant, m.Account); err != nil {
+			return err
+		}
 	}
 	if m.EndedAt.IsZero() {
 		return errors.New("ended_at is empty")

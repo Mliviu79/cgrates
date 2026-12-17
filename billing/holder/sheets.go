@@ -142,14 +142,19 @@ func keepSheet(ctx context.Context, st state, id string, s *contract.Sheet) erro
 
 // perSecond is what one second of a call costs at a sheet: its call_seconds price; 0 when it has none.
 func perSecond(s *contract.Sheet) (*big.Rat, error) {
+	return perSecondOf(s, contract.DimensionCallSeconds)
+}
+
+// perSecondOf is the sheet's price per second of a seconds dimension, 0 when it has none.
+func perSecondOf(s *contract.Sheet, dimension string) (*big.Rat, error) {
 	for _, r := range s.Prices {
-		if r.Dimension != contract.DimensionCallSeconds {
+		if r.Dimension != dimension {
 			continue
 		}
 		unit, ok1 := new(big.Rat).SetString(string(r.Unit))
 		price, ok2 := new(big.Rat).SetString(string(r.UnitPrice))
 		if !ok1 || !ok2 || unit.Sign() <= 0 {
-			return nil, fmt.Errorf("call_seconds price %s per %s", r.UnitPrice, r.Unit)
+			return nil, fmt.Errorf("%s price %s per %s", dimension, r.UnitPrice, r.Unit)
 		}
 		return price.Quo(price, unit), nil
 	}

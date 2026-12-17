@@ -588,3 +588,34 @@ func TestOnlyACallsFirstGrantIsPriced(t *testing.T) {
 		t.Fatalf("%d sheets asked after the first grant, want none", len(sheets.asked)-asked)
 	}
 }
+
+// A burst call's grant is held at its burst price too: each of its seconds is charged twice (burstOf).
+func TestABurstCallsGrantIsHeldAtItsBurstPriceToo(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running int
+		want    contract.Decimal
+	}{
+		{"within the lines", 1, "0.000833333333"}, // 0.05/60
+		{"past the lines", 2, "0.001166666667"},   // (0.05 + 0.02)/60
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := st(newFakeParents())
+			store := s.Settings.(*fakeCreditStore)
+			acme := contract.AccountRef{Tenant: "platform", Account: "acc-acme"}
+			lines := 2
+			store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9", Concurrency: &lines}
+			for i := range tc.running {
+				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme}
+			}
+			grant := &contract.GrantRequest{V: contract.Version, CallID: "new", Tenant: "platform",
+				Account: "acc-acme", Models: []string{ownModel}, WantSeconds: 30}
+			if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant); err != nil {
+				t.Fatal(err)
+			}
+			if grant.Rate != tc.want {
+				t.Fatalf("rate %s, want %s", grant.Rate, tc.want)
+			}
+		})
+	}
+}

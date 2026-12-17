@@ -92,7 +92,7 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 		}
 	}
 	if s.Rate == "" {
-		if s.Rate, err = estimate(ctx, eng, st, sheetCall, s.At, tenant, s.Card, models); err != nil {
+		if s.Rate, err = estimate(ctx, eng, st, sheetCall, s.At, tenant, s.Card, models, s.Burst); err != nil {
 			return Stamp{}, err
 		}
 	}
@@ -109,7 +109,7 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 		}
 		if s.WholesaleRate == "" {
 			if s.WholesaleRate, err = estimate(ctx, eng, st, sheetCall, s.At, parent.Tenant, s.WholesaleCard,
-				models); err != nil {
+				models, s.Burst); err != nil {
 				return Stamp{}, err
 			}
 		}
@@ -152,9 +152,10 @@ func cardOf(ctx context.Context, st state, ref contract.AccountRef) (string, err
 	return s.CardVersion, nil
 }
 
-// estimate is what a call costs per second at the card: the per-minute prices of each of its models.
+// estimate is what a call costs per second at the card: the per-minute prices of each of its models, and for a
+// burst call their burst prices too.
 func estimate(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card string,
-	models []string) (contract.Decimal, error) {
+	models []string, burst bool) (contract.Decimal, error) {
 	sum := new(big.Rat)
 	for _, m := range slices.Compact(slices.Sorted(slices.Values(models))) {
 		p, err := sheetFor(ctx, eng, st, callID, at, tenant, card, "", m)
@@ -166,6 +167,13 @@ func estimate(ctx context.Context, eng Engine, st state, callID string, at time.
 			return "", fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, m, err)
 		}
 		sum.Add(sum, rate)
+		if burst { // each second of a burst call is charged again at the burst price (burstOf)
+			b, err := perSecondOf(p.sheet, contract.DimensionBurstSeconds)
+			if err != nil {
+				return "", fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, m, err)
+			}
+			sum.Add(sum, b)
+		}
 	}
 	return contract.Decimal(trimZeros(sum.FloatString(12))), nil
 }

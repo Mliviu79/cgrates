@@ -219,6 +219,9 @@ type Account struct {
 	// Concurrency is how many calls the account may run at once (its plan's lines plus extra lines); nil when billing
 	// sets no limit. The holder hands it to the runtime with the entitlement.
 	Concurrency *int `json:"concurrency,omitempty"`
+	// BurstLines is how many calls past Concurrency the account's plan takes (its burst option): each is a burst
+	// call, its seconds charged again at the card's burst price. 0: none.
+	BurstLines int `json:"burst_lines,omitempty"`
 	// CardVersion is the price card the account's calls are priced at from now on; a call keeps the card it was
 	// stamped with.
 	CardVersion string `json:"card_version,omitempty"`
@@ -806,6 +809,9 @@ func (m *Account) check() error {
 	}
 	if m.Concurrency != nil && *m.Concurrency < 0 {
 		return fmt.Errorf("concurrency %d is negative", *m.Concurrency)
+	}
+	if m.BurstLines < 0 {
+		return fmt.Errorf("burst_lines %d is negative", m.BurstLines)
 	}
 	return nil
 }

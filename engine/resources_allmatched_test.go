@@ -41,18 +41,18 @@ func TestAllocationWithEveryMatchedResourceRespectsAFullParent(t *testing.T) {
 		t.Fatalf("native allocation: %v, want it taken (the account has room)", err)
 	}
 	rs := nestedResources()
-	if _, err := rs.allocateAll(ru, false); err != utils.ErrResourceUnavailable {
+	if _, err := rs.allocateAll(ru, false, nil); err != utils.ErrResourceUnavailable {
 		t.Fatalf("allocation with every matched resource: %v, want %v", err, utils.ErrResourceUnavailable)
 	}
 	if _, has := rs[0].Usages[ru.ID]; has {
 		t.Fatal("a refused allocation was recorded")
 	}
 	rs.clearUsage("parba") // one of the parent's usages ends
-	if _, err := rs.allocateAll(ru, false); err != nil {
+	if _, err := rs.allocateAll(ru, false, nil); err != nil {
 		t.Fatalf("allocation once the parent has room: %v", err)
 	}
 	// the same allocation asked again is not refused for its own unit
-	if _, err := rs.allocateAll(ru, false); err != nil {
+	if _, err := rs.allocateAll(ru, false, nil); err != nil {
 		t.Fatalf("the same allocation asked again: %v", err)
 	}
 	if got := rs[1].TotalUsage(); got != 100 {
@@ -203,5 +203,31 @@ func TestAShorterUsageLapsesBehindALongerOne(t *testing.T) {
 	}
 	if want := []string{"mid", "long"}; fmt.Sprint(r.TTLIdx) != fmt.Sprint(want) {
 		t.Fatalf("index %v, want %v", r.TTLIdx, want)
+	}
+}
+
+// A resource named a label counts the units like the others but needs no room: an account's calls past its plan's
+// lines (the label) are taken up to its lines plus burst lines (the cap), and the allocation answers the labels past
+// their limit, so the call is told to be a burst call. A full cap still refuses.
+func TestALabelCountsButNeedsNoRoom(t *testing.T) {
+	plan := &Resource{Tenant: "t", ID: "plan", Usages: map[string]*ResourceUsage{},
+		rPrf: &ResourceProfile{Tenant: "t", ID: "plan", Limit: 2, Weight: 20}}
+	capped := &Resource{Tenant: "t", ID: "cap", Usages: map[string]*ResourceUsage{},
+		rPrf: &ResourceProfile{Tenant: "t", ID: "cap", Limit: 3, Weight: 10}}
+	rs := Resources{plan, capped}
+	rs.Sort()
+	labels := utils.NewStringSet([]string{"plan"})
+	for i, want := range []string{"", "", "plan"} {
+		got, err := rs.allocateAll(&ResourceUsage{Tenant: "t", ID: fmt.Sprint("c", i), Units: 1}, false, labels)
+		if err != nil || got != want {
+			t.Fatalf("call %d: %q (%v), want %q", i, got, err, want)
+		}
+	}
+	if _, err := rs.allocateAll(&ResourceUsage{Tenant: "t", ID: "c3", Units: 1}, false, labels); err !=
+		utils.ErrResourceUnavailable {
+		t.Fatalf("past the cap: %v, want %v", err, utils.ErrResourceUnavailable)
+	}
+	if plan.TotalUsage() != 3 || capped.TotalUsage() != 3 {
+		t.Fatalf("plan %v cap %v, want both 3", plan.TotalUsage(), capped.TotalUsage())
 	}
 }

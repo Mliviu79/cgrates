@@ -19,12 +19,14 @@ import (
 // Lines counts the lines (calls at once) of accounts and of the parents they run within: a session holds one line
 // of its account and one of each parent, or none of them.
 type Lines interface {
-	// Set gives an account its lines; nil is no limit of its own.
-	Set(ctx context.Context, a contract.AccountRef, lines *int) error
+	// Set gives an account its lines, and how many burst lines past them; nil is no limit of its own.
+	Set(ctx context.Context, a contract.AccountRef, lines *int, burst int) error
 	// Claim holds a line of each account of chain (the account first, then its parents) for session, until ttl
-	// passes: errLinesFull when one of them has none left, errLinesUnconfigured when one was never given lines.
-	// Claiming again what the session holds takes no other line and holds it until ttl from now.
-	Claim(ctx context.Context, chain []contract.AccountRef, session string, ttl time.Duration) error
+	// passes: errLinesFull when one of them has none left, its lines and burst lines, errLinesUnconfigured when one
+	// was never given lines. It reports whether the session took a burst line: past the lines of one of them.
+	// Claiming again what the session holds takes no other line and holds it until ttl from now; what it reports
+	// then is counted with the session's line counted out, so the first answer is the one that stands.
+	Claim(ctx context.Context, chain []contract.AccountRef, session string, ttl time.Duration) (bool, error)
 	// Release lets go of what the session holds of chain; a line already let go, or lapsed, is let go.
 	Release(ctx context.Context, chain []contract.AccountRef, session string) error
 }
@@ -38,8 +40,12 @@ var (
 // child, and the engine's resources match only within one tenant.
 const linesTenant = "billing.lines"
 
-// linesID is the engine resource (and its profile) that counts an account's lines.
+// linesID is the engine resource (and its profile) that holds an account's lines: its lines and burst lines.
 func linesID(a contract.AccountRef) string { return a.Tenant + ":" + a.Account }
+
+// planID is the engine resource that counts the same calls against the account's lines alone: a label
+// (utils.OptsResourcesLabels) that needs no room, past its limit for a call taken on a burst line.
+func planID(a contract.AccountRef) string { return linesID(a) + "/plan" }
 
 // linesField is the field that names an account in a claim's event, whatever its id holds.
 func linesField(a contract.AccountRef) string { return "L" + hex.EncodeToString([]byte(linesID(a))) }
@@ -59,18 +65,23 @@ type EngineLines struct {
 }
 
 // Set implements Lines.
-func (l *EngineLines) Set(ctx context.Context, a contract.AccountRef, lines *int) error {
-	limit := -1.0
+func (l *EngineLines) Set(ctx context.Context, a contract.AccountRef, lines *int, burst int) error {
+	plan, all := -1.0, -1.0
 	if lines != nil {
-		limit = float64(*lines)
+		plan, all = float64(*lines), float64(*lines+burst)
 	}
-	var reply string
-	if err := l.Engine.Call(ctx, utils.APIerSv1SetResourceProfile, &engine.ResourceProfileWithAPIOpts{
-		ResourceProfile: &engine.ResourceProfile{Tenant: linesTenant, ID: linesID(a),
-			FilterIDs: []string{"*string:~*req." + linesField(a) + ":1"}, Limit: limit, Stored: true,
-			ThresholdIDs: []string{utils.MetaNone}, UsageTTL: -1},
-	}, &reply); err != nil {
-		return fmt.Errorf("set lines of %s/%s: %w", a.Tenant, a.Account, err)
+	for _, p := range []struct {
+		id    string
+		limit float64
+	}{{linesID(a), all}, {planID(a), plan}} {
+		var reply string
+		if err := l.Engine.Call(ctx, utils.APIerSv1SetResourceProfile, &engine.ResourceProfileWithAPIOpts{
+			ResourceProfile: &engine.ResourceProfile{Tenant: linesTenant, ID: p.id,
+				FilterIDs: []string{"*string:~*req." + linesField(a) + ":1"}, Limit: p.limit, Stored: true,
+				ThresholdIDs: []string{utils.MetaNone}, UsageTTL: -1},
+		}, &reply); err != nil {
+			return fmt.Errorf("set lines of %s/%s: %w", a.Tenant, a.Account, err)
+		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -91,14 +102,16 @@ func (l *EngineLines) configured(ctx context.Context, chain []contract.AccountRe
 		if known {
 			continue
 		}
-		var p engine.ResourceProfile
-		err := l.Engine.Call(ctx, utils.APIerSv1GetResourceProfile,
-			&utils.TenantID{Tenant: linesTenant, ID: linesID(a)}, &p)
-		if err != nil && strings.Contains(err.Error(), utils.ErrNotFound.Error()) {
-			return fmt.Errorf("%w: %s/%s", errLinesUnconfigured, a.Tenant, a.Account)
-		}
-		if err != nil {
-			return err
+		for _, id := range []string{linesID(a), planID(a)} { // both, or a burst line would pass for a plan line
+			var p engine.ResourceProfile
+			err := l.Engine.Call(ctx, utils.APIerSv1GetResourceProfile,
+				&utils.TenantID{Tenant: linesTenant, ID: id}, &p)
+			if err != nil && strings.Contains(err.Error(), utils.ErrNotFound.Error()) {
+				return fmt.Errorf("%w: %s/%s", errLinesUnconfigured, a.Tenant, a.Account)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		l.mu.Lock()
 		if l.set == nil {
@@ -120,19 +133,26 @@ func claimEvent(chain []contract.AccountRef, session string, opts map[string]any
 	return &utils.CGREvent{Tenant: linesTenant, ID: linesUsage(chain[0], session), Event: event, APIOpts: opts}
 }
 
-// Claim implements Lines.
-func (l *EngineLines) Claim(ctx context.Context, chain []contract.AccountRef, session string, ttl time.Duration) error {
+// Claim implements Lines: the engine takes the line when every account of chain has room within its lines and burst
+// lines, and answers the accounts it took past their lines alone (their plan labels).
+func (l *EngineLines) Claim(ctx context.Context, chain []contract.AccountRef, session string,
+	ttl time.Duration) (bool, error) {
 	if err := l.configured(ctx, chain); err != nil {
-		return err
+		return false, err
+	}
+	labels := make([]string, len(chain))
+	for i, a := range chain {
+		labels[i] = planID(a)
 	}
 	var reply string
 	err := l.Engine.Call(ctx, utils.ResourceSv1AllocateResources, claimEvent(chain, session, map[string]any{
 		utils.OptsResourcesUsageTTL: ttl, utils.OptsResourcesUnits: 1, utils.OptsResourcesAllMatched: true,
+		utils.OptsResourcesLabels: labels,
 	}), &reply)
 	if err != nil && strings.Contains(err.Error(), utils.ErrResourceUnavailable.Error()) {
-		return errLinesFull
+		return false, errLinesFull
 	}
-	return err
+	return reply != "", err
 }
 
 // Release implements Lines.

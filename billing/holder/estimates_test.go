@@ -23,7 +23,7 @@ func TestGrantsOfAModelAskItsPriceOnce(t *testing.T) {
 	for _, id := range []string{"x1", "x2", "x3"} {
 		grant := &contract.GrantRequest{V: contract.Version, CallID: id, Tenant: "platform", Account: "acc-acme",
 			Models: answered.Models, WantSeconds: 30}
-		if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant); err != nil {
+		if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant, nil); err != nil {
 			t.Fatal(err)
 		}
 		if grant.Rate != "0.002166666667" {
@@ -102,9 +102,13 @@ func TestRunningCallsAreCountedFromTheCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.credit.Store.(*fakeCreditStore).calls = map[string]Call{} // the store is not read
-	n, err := f.credit.Running(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}, "c1")
-	if err != nil || n != 1 {
-		t.Fatalf("%d running (%v), want 1: c2 (c1 asks, c3 ended)", n, err)
+	// one other call under way: c2 (c1 asks, c3 ended)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if past, err := f.credit.PastLines(t.Context(), ref, "c1", 1); err != nil || !past {
+		t.Fatalf("1 line: past %v (%v), want past", past, err)
+	}
+	if past, err := f.credit.PastLines(t.Context(), ref, "c1", 2); err != nil || past {
+		t.Fatalf("2 lines: past %v (%v), want within", past, err)
 	}
 }
 
@@ -154,8 +158,8 @@ func TestACallRefusedItsFirstGrantIsLetGo(t *testing.T) {
 	if err := f.credit.Tick(t.Context(), f.start.Add(testCreditConfig.SetupWindow+time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := f.credit.Running(t.Context(), ref, ""); err != nil || n != 0 {
-		t.Fatalf("%d running (%v) after the setup window, want 0", n, err)
+	if past, err := f.credit.PastLines(t.Context(), ref, "", 1); err != nil || past {
+		t.Fatalf("past %v (%v) after the setup window, want no call under way", past, err)
 	}
 	if again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start.Add(testCreditConfig.SetupWindow+
 		2*time.Second)); err != nil || again != r {

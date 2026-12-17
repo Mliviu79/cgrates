@@ -581,7 +581,7 @@ func grantWith(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	if !errors.Is(err, errNotHeld) {
 		return reply, err
 	}
-	s, err := stampGrant(ctx, eng, st, req)
+	s, err := stampGrant(ctx, eng, st, req, o.burst)
 	if errors.Is(err, errRefused) {
 		return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}, nil
 	} else if err != nil {

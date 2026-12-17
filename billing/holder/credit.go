@@ -92,6 +92,9 @@ type Call struct {
 	Lines []contract.AccountRef `json:"lines,omitempty"`
 	// LeaseUntil is until when its lines are held (CreditConfig.SessionLease, renewed by signs of the call).
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
+	// Burst is set when the line the call took (Authorize) is one of its plan's burst lines: past the plan's lines
+	// of its account or of a parent.
+	Burst bool `json:"burst,omitempty"`
 	// GrantHashes are the content hashes of the requests Grants answered (grantHash): a sequence asked again with
 	// other content is refused, not answered with the old reply.
 	GrantHashes map[int]string `json:"grant_hashes,omitempty"`
@@ -119,6 +122,7 @@ type Settings struct {
 	CardVersion   string            `json:"card_version,omitempty"`
 	BillingMethod string            `json:"billing_method,omitempty"`
 	Concurrency   *int              `json:"concurrency,omitempty"`
+	BurstLines    int               `json:"burst_lines,omitempty"`
 	Budgets       []contract.Budget `json:"budgets,omitempty"`
 	Limits        []contract.Limit  `json:"limits,omitempty"`
 	TimeZone      string            `json:"time_zone,omitempty"`
@@ -436,13 +440,13 @@ func (c *Credit) sumOf(money Money, now time.Time) (sum, soon float64) {
 func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	s := Settings{Status: m.Status, CardVersion: m.CardVersion, BillingMethod: m.BillingMethod, Concurrency: m.Concurrency,
-		Budgets: m.Budgets, Limits: m.Limits, TimeZone: m.TimeZone, Anchor: m.Anchor, Cycle: m.Cycle,
+		BurstLines: m.BurstLines, Budgets: m.Budgets, Limits: m.Limits, TimeZone: m.TimeZone, Anchor: m.Anchor, Cycle: m.Cycle,
 		Options: m.Options}
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
 	if c.Lines != nil {
-		if err := c.Lines.Set(ctx, ref, m.Concurrency); err != nil {
+		if err := c.Lines.Set(ctx, ref, m.Concurrency, m.BurstLines); err != nil {
 			return err
 		}
 	}
@@ -983,14 +987,18 @@ func (c *Credit) Settings(ctx context.Context, a contract.AccountRef) (*Settings
 	return c.Store.Settings(ctx, a)
 }
 
-// Running implements SettingsReader from the calls the credit holds: every call under way is held from its first
-// grant or its answer (Load reads them all at start).
-func (c *Credit) Running(_ context.Context, ref contract.AccountRef, callID string) (int, error) {
+// PastLines implements SettingsReader from the calls the credit holds: a call that took a line (Authorize) is past
+// them when its line was a burst line; any other when the account has as many other calls under way as lines (every
+// call under way is held from its first grant or its answer, and Load reads them all at start).
+func (c *Credit) PastLines(_ context.Context, ref contract.AccountRef, callID string, lines int) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a := c.accounts[ref]
 	if a == nil {
-		return 0, nil
+		return false, nil
+	}
+	if call, ok := a.calls[callID]; ok && len(call.Lines) != 0 {
+		return call.Burst, nil
 	}
 	n := 0
 	for id, call := range a.calls {
@@ -998,7 +1006,7 @@ func (c *Credit) Running(_ context.Context, ref contract.AccountRef, callID stri
 			n++
 		}
 	}
-	return n, nil
+	return n >= lines, nil
 }
 
 // paidBy is the calls of other accounts whose wholesale part ref pays (payerOf).

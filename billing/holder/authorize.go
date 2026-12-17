@@ -101,7 +101,8 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 		}
 		return decide(deny(contract.RefusedExpired), authorizationDenied)
 	}
-	switch err := c.Lines.Claim(ctx, chain, req.CallID, setupUntil.Sub(now)); {
+	burst, err := c.Lines.Claim(ctx, chain, req.CallID, setupUntil.Sub(now))
+	switch {
 	case errors.Is(err, errLinesFull):
 		return decide(deny(contract.RefusedLines), authorizationDenied)
 	case errors.Is(err, errLinesUnconfigured):
@@ -113,7 +114,8 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	case err != nil:
 		return contract.AuthorizeReply{}, err
 	}
-	granted, err := grantWith(ctx, eng, st, c, req, now, grantOpts{lines: chain, linesUntil: setupUntil})
+	granted, err := grantWith(ctx, eng, st, c, req, now, grantOpts{lines: chain, linesUntil: setupUntil,
+		burst: &burst})
 	if err != nil {
 		return contract.AuthorizeReply{}, err // still pending: the request asked again carries it on
 	}
@@ -170,7 +172,7 @@ func (c *Credit) Renew(ctx context.Context, callID string, now time.Time) error 
 	if !ok || until.Sub(now) >= c.Config.SessionLease/2 {
 		return nil
 	}
-	if err := c.Lines.Claim(ctx, chain, callID, c.Config.SessionLease); err != nil {
+	if _, err := c.Lines.Claim(ctx, chain, callID, c.Config.SessionLease); err != nil { // a burst line stays one
 		return fmt.Errorf("renew the lines of call %s: %w", callID, err)
 	}
 	return c.holdLines(ctx, ref, callID, chain, now.Add(c.Config.SessionLease))

@@ -17,17 +17,19 @@ import (
 // session claiming again holds its line once.
 type fakeLines struct {
 	limits map[contract.AccountRef]int
+	burst  map[contract.AccountRef]int
 	held   map[contract.AccountRef]map[string]time.Time // session -> until
 	now    func() time.Time
 	claims int
 }
 
 func newFakeLines(now func() time.Time) *fakeLines {
-	return &fakeLines{limits: map[contract.AccountRef]int{}, held: map[contract.AccountRef]map[string]time.Time{},
+	return &fakeLines{limits: map[contract.AccountRef]int{}, burst: map[contract.AccountRef]int{}, held: map[contract.AccountRef]map[string]time.Time{},
 		now: now}
 }
 
-func (l *fakeLines) Set(_ context.Context, a contract.AccountRef, lines *int) error {
+func (l *fakeLines) Set(_ context.Context, a contract.AccountRef, lines *int, burst int) error {
+	l.burst[a] = burst
 	l.limits[a] = -1
 	if lines != nil {
 		l.limits[a] = *lines
@@ -45,16 +47,19 @@ func (l *fakeLines) inUse(a contract.AccountRef, except string) int {
 	return n
 }
 
-func (l *fakeLines) Claim(_ context.Context, chain []contract.AccountRef, session string, ttl time.Duration) error {
+func (l *fakeLines) Claim(_ context.Context, chain []contract.AccountRef, session string, ttl time.Duration) (bool,
+	error) {
 	l.claims++
+	burst := false
 	for _, a := range chain {
 		limit, ok := l.limits[a]
 		if !ok {
-			return errLinesUnconfigured
+			return false, errLinesUnconfigured
 		}
-		if limit >= 0 && l.inUse(a, session)+1 > limit {
-			return errLinesFull
+		if limit >= 0 && l.inUse(a, session)+1 > limit+l.burst[a] {
+			return false, errLinesFull
 		}
+		burst = burst || limit >= 0 && l.inUse(a, session)+1 > limit
 	}
 	for _, a := range chain {
 		if l.held[a] == nil {
@@ -62,7 +67,7 @@ func (l *fakeLines) Claim(_ context.Context, chain []contract.AccountRef, sessio
 		}
 		l.held[a][session] = l.now().Add(ttl)
 	}
-	return nil
+	return burst, nil
 }
 
 func (l *fakeLines) Release(_ context.Context, chain []contract.AccountRef, session string) error {
@@ -255,9 +260,10 @@ type cutLines struct {
 	claim int
 }
 
-func (l *cutLines) Claim(ctx context.Context, chain []contract.AccountRef, session string, ttl time.Duration) error {
+func (l *cutLines) Claim(ctx context.Context, chain []contract.AccountRef, session string, ttl time.Duration) (bool,
+	error) {
 	if l.claim--; l.claim == 0 {
-		return errCut
+		return false, errCut
 	}
 	return l.fakeLines.Claim(ctx, chain, session, ttl)
 }
@@ -358,5 +364,37 @@ func TestGroupedGrantsTakeTheCreditOnce(t *testing.T) {
 	wg.Wait()
 	if granted != 300 {
 		t.Fatalf("%d s granted, want 300", granted)
+	}
+}
+
+// A session that took one of its plan's burst lines is a burst call: the line it took says so, whatever the count of
+// the account's calls when it is stamped.
+func TestASessionOnABurstLineIsABurstCall(t *testing.T) {
+	f, _, now := authorizeFixture(t, 10, 1)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	lines := 1
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Concurrency: &lines, BurstLines: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"s1", "s2"} {
+		if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest(s, 60), *now); err != nil ||
+			r.Refused != "" {
+			t.Fatalf("authorize %s: %+v (%v)", s, r, err)
+		}
+	}
+	if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s3", 60), *now); err != nil ||
+		r.Refused != contract.RefusedLines {
+		t.Fatalf("past the burst line: %+v (%v), want %s", r, err, contract.RefusedLines)
+	}
+	// s1 ends: the count alone would now call s2 within the plan; its line says burst
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "s1", EndedAt: *now, Tenant: "platform",
+		Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	for s, want := range map[string]bool{"s1": false, "s2": true} {
+		if past, err := f.credit.PastLines(t.Context(), ref, s, lines); err != nil || past != want {
+			t.Fatalf("%s past its lines: %v (%v), want %v", s, past, err, want)
+		}
 	}
 }

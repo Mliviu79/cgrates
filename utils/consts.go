@@ -2917,7 +2917,7 @@ var CGROptionsSet = NewStringSet([]string{OptsSessionsTTL,
 	OptsRoutesProfileCount, OptsDispatchersProfilesCount, OptsAttributesProfileRuns,
 	OptsAttributesProfileIgnoreFilters, OptsStatsProfileIDs, OptsStatsProfileIgnoreFilters,
 	OptsThresholdsProfileIDs, OptsThresholdsProfileIgnoreFilters, OptsResourcesUsageID, OptsResourcesUsageTTL,
-	OptsResourcesUnits, OptsResourcesAllMatched, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
+	OptsResourcesUnits, OptsResourcesAllMatched, OptsResourcesLabels, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
 	OptsStatS, OptsRALs, OptsRerate, OptsRefund, MetaAccountID})
 
 // EventExporter metrics
@@ -2971,6 +2971,11 @@ const (
 	// OptsResourcesAllMatched allocates only when every matching resource has room for the units, as for nested
 	// limits (an account's within its parent's); by default one matching resource with room is enough.
 	OptsResourcesAllMatched = "*rsAllMatched"
+	// OptsResourcesLabels names matched resources that only tell (with OptsResourcesAllMatched): they count the
+	// units like the others but need no room for them. The allocation answers the IDs of those past their limit
+	// with the units, joined by commas, or empty when none is: a call past its plan's lines is told apart from one
+	// within them, as the line it took.
+	OptsResourcesLabels = "*rsLabels"
 
 	// IPs
 	OptsIPsAllocationID = "*ipAllocationID"

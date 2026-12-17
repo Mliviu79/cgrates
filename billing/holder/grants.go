@@ -37,6 +37,8 @@ type grantOpts struct {
 	// lines and linesUntil are recorded on the call with a grant that is not refused (Authorize)
 	lines      []contract.AccountRef
 	linesUntil time.Time
+	// burst is what the line claimed says of the call: one of its plan's burst lines (Authorize); nil without lines
+	burst *bool
 }
 
 func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time.Time, o grantOpts,
@@ -216,6 +218,9 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 	next.GrantHashes[req.Seq] = hash
 	if reply.Refused == "" && len(o.lines) != 0 {
 		next.Lines, next.LeaseUntil = o.lines, o.linesUntil
+		if o.burst != nil {
+			next.Burst = *o.burst
+		}
 	}
 	c.prepTake(a, call, &next, known, now)
 	// held now, stored before it is answered: a decision made meanwhile counts it held, and one whose write fails

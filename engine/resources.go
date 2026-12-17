@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -462,8 +463,10 @@ func (rs Resources) allocateResource(ru *ResourceUsage, dryRun bool) (alcMessage
 // allocateAll allocates as allocateResource does, but only when every matching resource has room for the units
 // (OptsResourcesAllMatched): a resource nested in another, such as an account's lines within its parent's, is
 // refused when either is full. A usage the resources hold already under the same ID is counted out first, so asking
-// again for the same allocation is not refused for its own units.
-func (rs Resources) allocateAll(ru *ResourceUsage, dryRun bool) (string, error) {
+// again for the same allocation is not refused for its own units. Resources named in labels (OptsResourcesLabels)
+// need no room: with labels, the answer is the IDs of those past their limit with the units, joined by commas.
+func (rs Resources) allocateAll(ru *ResourceUsage, dryRun bool, labels utils.StringSet) (string, error) {
+	var past []string
 	for _, r := range rs {
 		r.removeExpiredUnits()
 		if r.rPrf == nil {
@@ -474,10 +477,43 @@ func (rs Resources) allocateAll(ru *ResourceUsage, dryRun bool) (string, error) 
 			used -= own.Units
 		}
 		if r.rPrf.Limit != -1 && r.rPrf.Limit < used+ru.Units {
-			return "", utils.ErrResourceUnavailable
+			if !labels.Has(r.rPrf.ID) {
+				return "", utils.ErrResourceUnavailable
+			}
+			past = append(past, r.rPrf.ID)
 		}
 	}
-	return rs.allocateResource(ru, dryRun)
+	msg, err := rs.allocateResource(ru, dryRun)
+	if err != nil || labels == nil {
+		return msg, err
+	}
+	slices.Sort(past)
+	return strings.Join(past, utils.FieldsSep), nil
+}
+
+// allocator is how the event's options allocate: on the first resource with room, or on all of them
+// (OptsResourcesAllMatched) with the labels the options name (OptsResourcesLabels).
+func (rs Resources) allocator(args *utils.CGREvent, allMatched bool) (func(*ResourceUsage, bool) (string, error),
+	error) {
+	all, err := utils.GetBoolOpts(args, allMatched, utils.OptsResourcesAllMatched)
+	if err != nil {
+		return nil, err
+	}
+	labels, err := utils.GetStringSliceOpts(args, nil, utils.OptsResourcesLabels)
+	if err != nil {
+		return nil, err
+	}
+	if !all {
+		if len(labels) != 0 {
+			return nil, fmt.Errorf("%s needs %s", utils.OptsResourcesLabels, utils.OptsResourcesAllMatched)
+		}
+		return rs.allocateResource, nil
+	}
+	var set utils.StringSet
+	if labels != nil {
+		set = utils.NewStringSet(labels)
+	}
+	return func(ru *ResourceUsage, dryRun bool) (string, error) { return rs.allocateAll(ru, dryRun, set) }, nil
 }
 
 // NewResourceService  returns a new ResourceService
@@ -914,12 +950,9 @@ func (rS *ResourceService) V1AuthorizeResources(ctx *context.Context, args *util
 		utils.OptsResourcesUnits); err != nil {
 		return
 	}
-	allocate := mtcRLs.allocateResource
-	if all, err := utils.GetBoolOpts(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched,
-		utils.OptsResourcesAllMatched); err != nil {
+	allocate, err := mtcRLs.allocator(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched)
+	if err != nil {
 		return err
-	} else if all {
-		allocate = mtcRLs.allocateAll
 	}
 	var alcMessage string
 	if alcMessage, err = allocate(
@@ -991,14 +1024,9 @@ func (rS *ResourceService) V1AllocateResources(ctx *context.Context, args *utils
 		utils.OptsResourcesUnits); err != nil {
 		return
 	}
-	allocate := mtcRLs.allocateResource
-	var all bool
-	if all, err = utils.GetBoolOpts(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched,
-		utils.OptsResourcesAllMatched); err != nil {
+	var allocate func(*ResourceUsage, bool) (string, error)
+	if allocate, err = mtcRLs.allocator(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched); err != nil {
 		return
-	}
-	if all {
-		allocate = mtcRLs.allocateAll
 	}
 	var alcMsg string
 	if alcMsg, err = allocate(

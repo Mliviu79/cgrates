@@ -33,18 +33,18 @@ func TestTenClaimsForAParentsLastLineGetOneInTheEngine(t *testing.T) {
 	l, run := linesEngine(t)
 	ctx := t.Context()
 	parent := contract.AccountRef{Tenant: "platform", Account: "reseller-" + run}
-	if err := l.Set(ctx, parent, intp(10)); err != nil {
+	if err := l.Set(ctx, parent, intp(10), 0); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 9 {
-		if err := l.Claim(ctx, []contract.AccountRef{parent}, "own-"+strconv.Itoa(i), time.Hour); err != nil {
+		if _, err := l.Claim(ctx, []contract.AccountRef{parent}, "own-"+strconv.Itoa(i), time.Hour); err != nil {
 			t.Fatalf("parent's own session %d: %v", i, err)
 		}
 	}
 	children := make([]contract.AccountRef, 10)
 	for i := range children {
 		children[i] = contract.AccountRef{Tenant: "r-" + run, Account: "cust-" + strconv.Itoa(i)}
-		if err := l.Set(ctx, children[i], intp(5)); err != nil {
+		if err := l.Set(ctx, children[i], intp(5), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -53,7 +53,7 @@ func TestTenClaimsForAParentsLastLineGetOneInTheEngine(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, child := range children {
 		wg.Go(func() {
-			err := l.Claim(ctx, []contract.AccountRef{child, parent}, "s1", time.Hour)
+			_, err := l.Claim(ctx, []contract.AccountRef{child, parent}, "s1", time.Hour)
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -69,11 +69,11 @@ func TestTenClaimsForAParentsLastLineGetOneInTheEngine(t *testing.T) {
 		t.Fatalf("%d claims got a line (%v), want exactly 1", len(won), won)
 	}
 	winner := []contract.AccountRef{children[won[0]], parent}
-	if err := l.Claim(ctx, winner, "s1", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, winner, "s1", time.Hour); err != nil {
 		t.Fatalf("the winner asking again: %v, want its line", err)
 	}
 	other := (won[0] + 1) % len(children)
-	if err := l.Claim(ctx, []contract.AccountRef{children[other], parent}, "s1", time.Hour); !errors.Is(err,
+	if _, err := l.Claim(ctx, []contract.AccountRef{children[other], parent}, "s1", time.Hour); !errors.Is(err,
 		errLinesFull) {
 		t.Fatalf("another claim while the winner holds the last line: %v, want %v", err, errLinesFull)
 	}
@@ -83,7 +83,7 @@ func TestTenClaimsForAParentsLastLineGetOneInTheEngine(t *testing.T) {
 	if err := l.Release(ctx, winner, "s1"); err != nil {
 		t.Fatalf("let go again: %v, want nothing", err)
 	}
-	if err := l.Claim(ctx, []contract.AccountRef{children[other], parent}, "s1", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, []contract.AccountRef{children[other], parent}, "s1", time.Hour); err != nil {
 		t.Fatalf("a claim once the winner let go: %v", err)
 	}
 }
@@ -97,45 +97,45 @@ func TestLinesKeepToTheirAccount(t *testing.T) {
 	a := contract.AccountRef{Tenant: "t1-" + run, Account: "acc"}
 	b := contract.AccountRef{Tenant: "t2-" + run, Account: "acc"}
 	for _, acc := range []contract.AccountRef{a, b} {
-		if err := l.Set(ctx, acc, intp(1)); err != nil {
+		if err := l.Set(ctx, acc, intp(1), 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.Claim(ctx, []contract.AccountRef{acc}, "same", time.Hour); err != nil {
+		if _, err := l.Claim(ctx, []contract.AccountRef{acc}, "same", time.Hour); err != nil {
 			t.Fatalf("%v's session: %v", acc, err)
 		}
 	}
-	if err := l.Claim(ctx, []contract.AccountRef{a}, "other", time.Hour); !errors.Is(err, errLinesFull) {
+	if _, err := l.Claim(ctx, []contract.AccountRef{a}, "other", time.Hour); !errors.Is(err, errLinesFull) {
 		t.Fatalf("a second session of a one-line account: %v, want %v", err, errLinesFull)
 	}
-	if err := l.Set(ctx, a, intp(2)); err != nil { // one line more
+	if err := l.Set(ctx, a, intp(2), 0); err != nil { // one line more
 		t.Fatal(err)
 	}
-	if err := l.Claim(ctx, []contract.AccountRef{a}, "other", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, []contract.AccountRef{a}, "other", time.Hour); err != nil {
 		t.Fatalf("with a line more: %v", err)
 	}
-	if err := l.Claim(ctx, []contract.AccountRef{a}, "third", time.Hour); !errors.Is(err, errLinesFull) {
+	if _, err := l.Claim(ctx, []contract.AccountRef{a}, "third", time.Hour); !errors.Is(err, errLinesFull) {
 		t.Fatalf("past two lines: %v, want %v: the line held before the change still counts", err, errLinesFull)
 	}
 	orphan := contract.AccountRef{Tenant: "t1-" + run, Account: "child"}
-	if err := l.Set(ctx, orphan, intp(3)); err != nil {
+	if err := l.Set(ctx, orphan, intp(3), 0); err != nil {
 		t.Fatal(err)
 	}
 	unset := contract.AccountRef{Tenant: "t1-" + run, Account: "never-set"}
-	if err := l.Claim(ctx, []contract.AccountRef{orphan, unset}, "s", time.Hour); !errors.Is(err,
+	if _, err := l.Claim(ctx, []contract.AccountRef{orphan, unset}, "s", time.Hour); !errors.Is(err,
 		errLinesUnconfigured) {
 		t.Fatalf("a parent never given lines: %v, want %v", err, errLinesUnconfigured)
 	}
-	if err := l.Claim(ctx, []contract.AccountRef{b}, "short", 300*time.Millisecond); !errors.Is(err, errLinesFull) {
+	if _, err := l.Claim(ctx, []contract.AccountRef{b}, "short", 300*time.Millisecond); !errors.Is(err, errLinesFull) {
 		t.Fatalf("b's second session: %v, want %v", err, errLinesFull)
 	}
 	if err := l.Release(ctx, []contract.AccountRef{b}, "same"); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Claim(ctx, []contract.AccountRef{b}, "short", 300*time.Millisecond); err != nil {
+	if _, err := l.Claim(ctx, []contract.AccountRef{b}, "short", 300*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(400 * time.Millisecond)
-	if err := l.Claim(ctx, []contract.AccountRef{b}, "after", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, []contract.AccountRef{b}, "after", time.Hour); err != nil {
 		t.Fatalf("once the short claim lapsed: %v", err)
 	}
 }
@@ -146,24 +146,78 @@ func TestARenewedClaimOutlivesItsFirstTTL(t *testing.T) {
 	l, run := linesEngine(t)
 	ctx := t.Context()
 	a := contract.AccountRef{Tenant: "t-" + run, Account: "acc"}
-	if err := l.Set(ctx, a, intp(1)); err != nil {
+	if err := l.Set(ctx, a, intp(1), 0); err != nil {
 		t.Fatal(err)
 	}
 	chain := []contract.AccountRef{a}
-	if err := l.Claim(ctx, chain, "s", 300*time.Millisecond); err != nil {
+	if _, err := l.Claim(ctx, chain, "s", 300*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(150 * time.Millisecond)
-	if err := l.Claim(ctx, chain, "s", 600*time.Millisecond); err != nil {
+	if _, err := l.Claim(ctx, chain, "s", 600*time.Millisecond); err != nil {
 		t.Fatalf("renewed: %v", err)
 	}
 	time.Sleep(300 * time.Millisecond) // past the first ttl, within the renewed one
-	if err := l.Claim(ctx, chain, "other", time.Hour); !errors.Is(err, errLinesFull) {
+	if _, err := l.Claim(ctx, chain, "other", time.Hour); !errors.Is(err, errLinesFull) {
 		t.Fatalf("past the first ttl: %v, want %v: the renewed line still held", err, errLinesFull)
 	}
 	time.Sleep(400 * time.Millisecond)
-	if err := l.Claim(ctx, chain, "other", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, chain, "other", time.Hour); err != nil {
 		t.Fatalf("once the renewed ttl lapsed: %v", err)
+	}
+}
+
+// TestAClaimPastThePlansLinesTakesABurstLine: an account with 2 lines and 1 burst line, ten sessions claiming at
+// once: two get plan lines, one a burst line, the rest none. Within a parent with 1 line and 1 burst line, an
+// account's second session is past the parent's lines: a burst line, though its own has room.
+func TestAClaimPastThePlansLinesTakesABurstLine(t *testing.T) {
+	l, run := linesEngine(t)
+	ctx := t.Context()
+	a := contract.AccountRef{Tenant: "t-" + run, Account: "acc"}
+	if err := l.Set(ctx, a, intp(2), 1); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	got := map[string]int{}
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Go(func() {
+			burst, err := l.Claim(ctx, []contract.AccountRef{a}, "s"+strconv.Itoa(i), time.Hour)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.Is(err, errLinesFull):
+				got["full"]++
+			case err != nil:
+				t.Errorf("claim %d: %v", i, err)
+			case burst:
+				got["burst"]++
+			default:
+				got["plan"]++
+			}
+		})
+	}
+	wg.Wait()
+	if got["plan"] != 2 || got["burst"] != 1 || got["full"] != 7 {
+		t.Fatalf("claims %v, want 2 plan, 1 burst, 7 full", got)
+	}
+	parent := contract.AccountRef{Tenant: "t-" + run, Account: "parent"}
+	child := contract.AccountRef{Tenant: "t-" + run, Account: "child"}
+	if err := l.Set(ctx, parent, intp(1), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Set(ctx, child, intp(10), 0); err != nil {
+		t.Fatal(err)
+	}
+	chain := []contract.AccountRef{child, parent}
+	for i, want := range []bool{false, true} {
+		burst, err := l.Claim(ctx, chain, "c"+strconv.Itoa(i), time.Hour)
+		if err != nil || burst != want {
+			t.Fatalf("child session %d: burst %v (%v), want %v", i, burst, err, want)
+		}
+	}
+	if _, err := l.Claim(ctx, chain, "c2", time.Hour); !errors.Is(err, errLinesFull) {
+		t.Fatalf("past the parent's burst line: %v, want %v", err, errLinesFull)
 	}
 }
 
@@ -181,20 +235,20 @@ func BenchmarkClaim(b *testing.B) {
 	parent := contract.AccountRef{Tenant: "platform", Account: "p-" + run}
 	child := contract.AccountRef{Tenant: "r-" + run, Account: "c"}
 	for _, a := range []contract.AccountRef{parent, child} {
-		if err := l.Set(ctx, a, intp(1_000_000)); err != nil {
+		if err := l.Set(ctx, a, intp(1_000_000), 0); err != nil {
 			b.Fatal(err)
 		}
 	}
 	chain := []contract.AccountRef{child, parent}
 	held, _ := strconv.Atoi(envOr("BENCH_HELD", "0")) // sessions of the parent held while claiming
 	for i := range held {
-		if err := l.Claim(ctx, []contract.AccountRef{parent}, "held-"+strconv.Itoa(i), time.Hour); err != nil {
+		if _, err := l.Claim(ctx, []contract.AccountRef{parent}, "held-"+strconv.Itoa(i), time.Hour); err != nil {
 			b.Fatal(err)
 		}
 	}
 	for i := 0; b.Loop(); i++ {
 		s := strconv.Itoa(i)
-		if err := l.Claim(ctx, chain, s, time.Hour); err != nil {
+		if _, err := l.Claim(ctx, chain, s, time.Hour); err != nil {
 			b.Fatal(err)
 		}
 		if err := l.Release(ctx, chain, s); err != nil {
@@ -209,18 +263,18 @@ func TestAShortClaimLapsesBehindALongOne(t *testing.T) {
 	l, run := linesEngine(t)
 	ctx := t.Context()
 	a := contract.AccountRef{Tenant: "t-" + run, Account: "acc"}
-	if err := l.Set(ctx, a, intp(2)); err != nil {
+	if err := l.Set(ctx, a, intp(2), 0); err != nil {
 		t.Fatal(err)
 	}
 	chain := []contract.AccountRef{a}
-	if err := l.Claim(ctx, chain, "long", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, chain, "long", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Claim(ctx, chain, "short", 300*time.Millisecond); err != nil {
+	if _, err := l.Claim(ctx, chain, "short", 300*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(400 * time.Millisecond)
-	if err := l.Claim(ctx, chain, "next", time.Hour); err != nil {
+	if _, err := l.Claim(ctx, chain, "next", time.Hour); err != nil {
 		t.Fatalf("once the short claim lapsed: %v, want a line", err)
 	}
 }

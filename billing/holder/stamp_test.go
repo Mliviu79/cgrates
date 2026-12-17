@@ -366,7 +366,7 @@ func TestAGrantBeforeTheAnswerFixesNothing(t *testing.T) {
 	eng := &fakeEngine{cost: 0.0003}
 	grant := &contract.GrantRequest{V: contract.Version, CallID: answered.CallID, Seq: 1, Tenant: "platform",
 		Account: "acc-acme", Models: answered.Models, WantSeconds: 30}
-	if _, err := stampGrant(t.Context(), eng, s, grant); err != nil {
+	if _, err := stampGrant(t.Context(), eng, s, grant, nil); err != nil {
 		t.Fatal(err)
 	}
 	if grant.CardVersion != "card-9" || grant.Rate != "0.002166666667" {
@@ -610,7 +610,7 @@ func TestABurstCallsGrantIsHeldAtItsBurstPriceToo(t *testing.T) {
 			}
 			grant := &contract.GrantRequest{V: contract.Version, CallID: "new", Tenant: "platform",
 				Account: "acc-acme", Models: []string{ownModel}, WantSeconds: 30}
-			if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant); err != nil {
+			if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant, nil); err != nil {
 				t.Fatal(err)
 			}
 			if grant.Rate != tc.want {

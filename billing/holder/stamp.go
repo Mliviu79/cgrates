@@ -71,7 +71,7 @@ func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, ac
 		return *s, nil
 	}
 	s, err := makeStamp(ctx, eng, st, at, tenant, account, callID, callID, card, wholesaleCard, rate, wholesaleRate,
-		models)
+		models, nil)
 	if err != nil {
 		return Stamp{}, err
 	}
@@ -81,11 +81,14 @@ func stampOf(ctx context.Context, eng Engine, st state, at time.Time, tenant, ac
 // makeStamp makes a stamp at from what a message names and the accounts' cards. sheetCall is the call whose sheets
 // the rates are read at and recorded for; "" records none, as for an estimate.
 func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, account, callID, sheetCall, card,
-	wholesaleCard string, rate, wholesaleRate contract.Decimal, models []string) (Stamp, error) {
+	wholesaleCard string, rate, wholesaleRate contract.Decimal, models []string, burst *bool) (Stamp, error) {
 	s := Stamp{At: at.UTC(), Card: card, WholesaleCard: wholesaleCard, Rate: rate, WholesaleRate: wholesaleRate}
 	var err error
-	// a line of no call takes no line: it is no call past the plan's lines
-	if !strings.HasPrefix(callID, calllessPrefix) {
+	// a line of no call takes no line: it is no call past the plan's lines; a call that took a line was told which
+	switch {
+	case burst != nil:
+		s.Burst = *burst
+	case !strings.HasPrefix(callID, calllessPrefix):
 		if s.Burst, err = pastLines(ctx, st, contract.AccountRef{Tenant: tenant, Account: account}, callID); err != nil {
 			return Stamp{}, err
 		}
@@ -121,8 +124,9 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 	return s, nil
 }
 
-// pastLines reports whether the account already has as many other calls under way as its concurrency allows, so the
-// call is one the runtime took past the plan's lines. An account billing sets no concurrency for has no burst.
+// pastLines reports whether the call is one taken past its plan's lines: the line it took says so (Authorize), else
+// the account already has as many other calls under way as its concurrency allows. An account billing sets no
+// concurrency for has no burst.
 func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID string) (bool, error) {
 	s, err := st.Settings.Settings(ctx, ref)
 	if err != nil {
@@ -131,11 +135,11 @@ func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID st
 	if s == nil || s.Concurrency == nil {
 		return false, nil
 	}
-	others, err := st.Settings.Running(ctx, ref, callID)
+	past, err := st.Settings.PastLines(ctx, ref, callID, *s.Concurrency)
 	if err != nil {
 		return false, fmt.Errorf("count the calls under way: %w", err)
 	}
-	return others >= *s.Concurrency, nil
+	return past, nil
 }
 
 // cardOf is the card the account is on; an account without one cannot be priced.
@@ -248,7 +252,8 @@ func stampUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) (b
 
 // stampGrant fills what a grant request left empty from its call's stamp, or, before the call is answered, from an
 // estimate at the cards now that fixes nothing.
-func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequest) (Stamp, error) {
+// burst is what the line the call took says of it (Authorize); nil when it took none.
+func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequest, burst *bool) (Stamp, error) {
 	stored, err := st.Cards.Stamped(ctx, m.CallID)
 	if err != nil {
 		return Stamp{}, fmt.Errorf("read the stamp of call %s: %w", m.CallID, err)
@@ -257,7 +262,7 @@ func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequ
 	if stored != nil {
 		s = *stored
 	} else if s, err = makeStamp(ctx, eng, st, time.Now(), m.Tenant, m.Account, m.CallID, "", m.CardVersion, "",
-		m.Rate, m.WholesaleRate, m.Models); err != nil {
+		m.Rate, m.WholesaleRate, m.Models, burst); err != nil {
 		return Stamp{}, err
 	}
 	m.CardVersion = s.Card

@@ -459,7 +459,7 @@ func (h *Holder) engine() Engine {
 }
 
 func (h *Holder) state() state {
-	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
+	return state{Parents: h.Parents, Settings: h.Credit, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
 		Limits: h.Credit, Log: h.Log, Now: time.Now, Holds: h.Holds, HoldAmount: h.HoldAmount,
 		Accumulations: &h.accumulations, Estimates: &h.estimates}
 }

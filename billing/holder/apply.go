@@ -197,8 +197,9 @@ type Limits interface {
 // SettingsReader reads an account's settings; nil when the holder has none.
 type SettingsReader interface {
 	Settings(ctx context.Context, a contract.AccountRef) (*Settings, error)
-	// Calls are the calls under way, which tell whether a new call comes past its account's lines.
-	Calls(ctx context.Context) ([]Call, error)
+	// Running is how many of the account's calls other than callID are under way, which tells whether a new call
+	// comes past its account's lines.
+	Running(ctx context.Context, a contract.AccountRef, callID string) (int, error)
 }
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.

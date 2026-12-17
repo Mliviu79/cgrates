@@ -128,15 +128,9 @@ func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID st
 	if s == nil || s.Concurrency == nil {
 		return false, nil
 	}
-	calls, err := st.Settings.Calls(ctx)
+	others, err := st.Settings.Running(ctx, ref, callID)
 	if err != nil {
-		return false, fmt.Errorf("read the calls under way: %w", err)
-	}
-	others := 0
-	for _, c := range calls {
-		if c.Account == ref && c.CallID != callID && c.EndedAt.IsZero() {
-			others++
-		}
+		return false, fmt.Errorf("count the calls under way: %w", err)
 	}
 	return others >= *s.Concurrency, nil
 }

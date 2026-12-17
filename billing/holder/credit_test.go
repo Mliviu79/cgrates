@@ -83,6 +83,16 @@ func (s *fakeCreditStore) CountLimit(_ context.Context, key, lineID string, coun
 	return s.spent[key], over, true, nil
 }
 
+func (s *fakeCreditStore) Running(_ context.Context, a contract.AccountRef, callID string) (int, error) {
+	n := 0
+	for id, c := range s.calls {
+		if c.Account == a && id != callID && c.EndedAt.IsZero() {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *fakeCreditStore) Calls(context.Context) ([]Call, error) {
 	var out []Call
 	for _, c := range s.calls {

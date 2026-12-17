@@ -86,3 +86,24 @@ func TestAnOldEstimateAnswersWhileAskedAgain(t *testing.T) {
 		t.Fatalf("after a failed ask: %v", got)
 	}
 }
+
+// Whether a new call comes past its account's lines is counted from the calls the credit holds, not read from the
+// store: its own call, ended calls and other accounts' calls are not counted.
+func TestRunningCallsAreCountedFromTheCredit(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 100, nil)
+	f.account("platform", "b", 100, nil)
+	for _, id := range []string{"c1", "c2", "c3"} {
+		f.answer(id, "platform", "a", "0.01")
+	}
+	f.answer("other", "platform", "b", "0.01")
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c3", EndedAt: f.start, Answered: true,
+		Tenant: "platform", Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	f.credit.Store.(*fakeCreditStore).calls = map[string]Call{} // the store is not read
+	n, err := f.credit.Running(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}, "c1")
+	if err != nil || n != 1 {
+		t.Fatalf("%d running (%v), want 1: c2 (c1 asks, c3 ended)", n, err)
+	}
+}

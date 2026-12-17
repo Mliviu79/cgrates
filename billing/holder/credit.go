@@ -976,6 +976,29 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 	return p, nil
 }
 
+// Settings implements SettingsReader: the account's settings as stored.
+func (c *Credit) Settings(ctx context.Context, a contract.AccountRef) (*Settings, error) {
+	return c.Store.Settings(ctx, a)
+}
+
+// Running implements SettingsReader from the calls the credit holds: every call under way is held from its first
+// grant or its answer (Load reads them all at start).
+func (c *Credit) Running(_ context.Context, ref contract.AccountRef, callID string) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a := c.accounts[ref]
+	if a == nil {
+		return 0, nil
+	}
+	n := 0
+	for id, call := range a.calls {
+		if id != callID && call.EndedAt.IsZero() {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // paidBy is the calls of other accounts whose wholesale part ref pays (payerOf).
 func (c *Credit) paidBy(ref contract.AccountRef) []*Call {
 	stamped := c.calls.paid[ref]

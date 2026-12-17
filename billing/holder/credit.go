@@ -525,7 +525,9 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
 		call.GrantHashes = granted.GrantHashes
-		call.Lines, call.LeaseUntil = granted.Lines, granted.LeaseUntil
+		call.Lines, call.LeaseUntil, call.Burst = granted.Lines, granted.LeaseUntil, granted.Burst
+		// an answer applied again after the call's end (a replay) does not start it again
+		call.EndedAt, call.Counted = granted.EndedAt, granted.Counted
 		// the time it was granted runs from its answer, not from when it was asked for during setup
 		if span := granted.GrantedUntil.Sub(granted.GrantedFrom); granted.AnsweredAt.IsZero() && span > 0 &&
 			m.AnsweredAt.Add(span).After(call.GrantedUntil) {

@@ -166,3 +166,19 @@ func TestACallRefusedItsFirstGrantIsLetGo(t *testing.T) {
 		t.Fatalf("repeat after let go %+v (%v), want %+v", again, err, r)
 	}
 }
+
+// An answer applied again after its call ended (a replay) keeps the call ended, and keeps the line it took.
+func TestAnAnswerAppliedAgainKeepsTheCallEnded(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 100, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1", EndedAt: f.start.Add(time.Minute),
+		Answered: true, Tenant: "platform", Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	f.answer("c1", "platform", "a", "0.01")
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if past, err := f.credit.PastLines(t.Context(), ref, "c2", 1); err != nil || past {
+		t.Fatalf("past %v (%v): the ended call counts as under way again", past, err)
+	}
+}

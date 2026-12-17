@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/cgrates/cgrates/config"
+	"github.com/cgrates/cgrates/guardian"
 	"github.com/cgrates/cgrates/utils"
 )
 
@@ -29,9 +30,8 @@ func MatchingItemIDsForEvent(ev utils.MapStorage, stringFldIDs, prefixFldIDs, su
 	if indexedSelects && (stringFldIDs == nil || prefixFldIDs == nil || suffixFldIDs == nil || existsFldIDs == nil) {
 		allFieldIDs = ev.GetKeys(nestedFields, 2, utils.EmptyString)
 	}
-	// No lock: the index writers (addItemToFilterIndex and the rest in libindex.go) lock idxItmType+tenant, never
-	// this key, so a lock here kept out no writer and only made every match of a tenant wait for the one before it
-	// (each holding it across its index reads). The indexes are read through the cache, safe side by side.
+	// No lock around the match: indexes found in the cache are read side by side (writers change copies, never the
+	// cached sets); only an index read from the DB takes the writers' lock (matchIndexes).
 	func() {
 		if !indexedSelects {
 			var keysWithID []string
@@ -56,7 +56,7 @@ func MatchingItemIDsForEvent(ev utils.MapStorage, stringFldIDs, prefixFldIDs, su
 				if filterIndexTypes[i] == utils.MetaExists {
 					var dbIndexes map[string]utils.StringSet // list of items matched in DB
 					key := utils.ConcatenatedKey(filterIndexTypes[i], fldName)
-					if dbIndexes, err = dm.GetIndexes(cacheID, itemIDPrefix, true, true, key); err != nil {
+					if dbIndexes, err = matchIndexes(dm, cacheID, itemIDPrefix, key); err != nil {
 						if err == utils.ErrNotFound {
 							err = nil
 							continue
@@ -94,7 +94,7 @@ func MatchingItemIDsForEvent(ev utils.MapStorage, stringFldIDs, prefixFldIDs, su
 						utils.ConcatenatedKey(filterIndexTypes[i], fldName, val))
 				}
 				var indexes map[string]utils.StringSet
-				if indexes, err = dm.GetIndexes(cacheID, itemIDPrefix, true, true, idxKeys...); err != nil {
+				if indexes, err = matchIndexes(dm, cacheID, itemIDPrefix, idxKeys...); err != nil {
 					if err == utils.ErrNotFound {
 						err = nil
 						continue
@@ -333,4 +333,38 @@ func extractUrlFromType(httpType string) (string, error) {
 	//extracting  the url from the type
 	url := strings.Trim(parts[1], utils.IdxStart+utils.IdxEnd)
 	return url, nil
+}
+
+// matchIndexes reads the indexes a match needs. Found in the cache, they are read without a lock: writers never
+// change a cached set (indexesToChange) and drop the cache entry before they write. Read from the DB, they are read
+// and cached under the lock the index writers take (idxItmType+tenant): read without it, a match could read an
+// index just before a writer stored a new one and cache it after the writer dropped the cache entry, so every later
+// match kept the old index.
+func matchIndexes(dm *DataManager, idxItmType, tntCtx string, idxKeys ...string) (map[string]utils.StringSet, error) {
+	if indexes, cached := cachedIndexes(idxItmType, tntCtx, idxKeys); cached {
+		if len(indexes) == 0 {
+			return nil, utils.ErrNotFound
+		}
+		return indexes, nil
+	}
+	refID := guardian.Guardian.GuardIDs(utils.EmptyString,
+		config.CgrConfig().GeneralCfg().LockingTimeout, idxItmType+tntCtx)
+	defer guardian.Guardian.UnguardIDs(refID)
+	return dm.GetIndexes(idxItmType, tntCtx, true, true, idxKeys...)
+}
+
+// cachedIndexes gives the indexes of idxKeys from the cache, and false when any of them is not cached (a key cached
+// as absent counts as cached and is left out).
+func cachedIndexes(idxItmType, tntCtx string, idxKeys []string) (map[string]utils.StringSet, bool) {
+	indexes := make(map[string]utils.StringSet, len(idxKeys))
+	for _, key := range idxKeys {
+		x, ok := Cache.Get(idxItmType, utils.ConcatenatedKey(tntCtx, key))
+		if !ok {
+			return nil, false
+		}
+		if x != nil {
+			indexes[key] = x.(utils.StringSet)
+		}
+	}
+	return indexes, true
 }

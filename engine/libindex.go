@@ -26,6 +26,21 @@ var (
 	}
 )
 
+// indexesToChange reads indexes that the caller will change and write back: copies of the sets, never the cached
+// ones themselves, which matches read side by side without a lock (MatchingItemIDsForEvent). Changing a cached set
+// in place raced with those reads (concurrent map iteration and map write).
+func indexesToChange(dm *DataManager, itemType, tntCtx string, idxKeys ...string) (map[string]utils.StringSet, error) {
+	indexes, err := dm.GetIndexes(itemType, tntCtx, true, false, idxKeys...)
+	if err != nil {
+		return nil, err
+	}
+	copies := make(map[string]utils.StringSet, len(indexes))
+	for key, set := range indexes {
+		copies[key] = set.Clone()
+	}
+	return copies, nil
+}
+
 // newFilterIndex retrieves filter indexes from DataManager.
 // Creates empty indexes for any missing keys.
 func newFilterIndex(dm *DataManager, itemType, tnt, ctx, itemID string,
@@ -38,7 +53,7 @@ func newFilterIndex(dm *DataManager, itemType, tnt, ctx, itemID string,
 
 	if len(filterIDs) == 0 {
 		idxKey := utils.ConcatenatedKey(utils.MetaNone, utils.MetaAny, utils.MetaAny)
-		indexes, err := dm.GetIndexes(itemType, tntCtx, true, false, idxKey)
+		indexes, err := indexesToChange(dm, itemType, tntCtx, idxKey)
 		if err != nil {
 			if !errors.Is(err, utils.ErrNotFound) {
 				return nil, err
@@ -110,7 +125,7 @@ func newFilterIndex(dm *DataManager, itemType, tnt, ctx, itemID string,
 	}
 
 	if len(allKeys) > 0 {
-		indexes, err := dm.GetIndexes(itemType, tntCtx, true, false, allKeys...)
+		indexes, err := indexesToChange(dm, itemType, tntCtx, allKeys...)
 		if err != nil && !errors.Is(err, utils.ErrNotFound) {
 			return nil, err
 		}
@@ -231,28 +246,76 @@ func updatedIndexes(dm *DataManager, idxItmType, tnt, ctx, itemID string, oldFil
 		}
 	}
 
-	if len(oldFilterIDs) != 0 || oldFltrs.Size() == 0 {
-		// has some indexes to remove or
-		// the old profile doesn't have filters but the new one has so remove the *none index
+	remove := len(oldFilterIDs) != 0 || oldFltrs.Size() == 0 // filters dropped, or the *none index the old profile was in
+	add := len(newFilterIDs) != 0 || newFltrs.Size() == 0    // filters added, or the *none index the new profile goes in
+	if !remove && !add {
+		return
+	}
+	if remove {
 		if err = removeIndexFiltersItem(dm, idxItmType, tnt, itmCtx, oldFilterIDs); err != nil {
 			return
 		}
-		if err = removeItemFromFilterIndex(dm, idxItmType, tnt, ctx, itemID, oldFilterIDs); err != nil {
-			return
-		}
 	}
-
-	if len(newFilterIDs) != 0 || newFltrs.Size() == 0 {
-		// has some indexes to add or
-		// the old profile has filters but the new one does not so add the *none index
+	if add {
 		if err = addIndexFiltersItem(dm, idxItmType, tnt, itmCtx, newFilterIDs); err != nil {
 			return
 		}
-		if err = addItemToFilterIndex(dm, idxItmType, tnt, ctx, itemID, newFilterIDs); err != nil {
+	}
+	var dropped []string
+	if remove {
+		dropped = oldFilterIDs
+	}
+	return moveItemInFilterIndex(dm, idxItmType, tnt, ctx, itemID, remove, dropped, newFltrs.AsSlice())
+}
+
+// moveItemInFilterIndex takes itemID out of the index keys of the dropped filters (the *none key when dropped is
+// empty) and puts it in the index keys of all its filters now, in one write under the index lock. Removing and
+// adding in two writes let a match in between miss the item on a key both its old and new filters index, and
+// taking it out of a dropped filter's keys alone also took it out of a key one of its kept filters indexes.
+func moveItemInFilterIndex(dm *DataManager, idxItmType, tnt, ctx, itemID string,
+	remove bool, dropped, filterIDs []string) (err error) {
+	tntCtx := tnt
+	if ctx != utils.EmptyString {
+		tntCtx = utils.ConcatenatedKey(tnt, ctx)
+	}
+	refID := guardian.Guardian.GuardIDs(utils.EmptyString,
+		config.CgrConfig().GeneralCfg().LockingTimeout, idxItmType+tntCtx)
+	defer guardian.Guardian.UnguardIDs(refID)
+
+	indexes := make(map[string]utils.StringSet)
+	if remove {
+		var old map[string]utils.StringSet
+		if old, err = newFilterIndex(dm, idxItmType, tnt, ctx, itemID, dropped, nil); err != nil {
+			return
+		}
+		for key, index := range old {
+			index.Remove(itemID)
+			indexes[key] = index
+		}
+	}
+	var now map[string]utils.StringSet
+	if now, err = newFilterIndex(dm, idxItmType, tnt, ctx, itemID, filterIDs, nil); err != nil {
+		return
+	}
+	for key, index := range now {
+		if taken, has := indexes[key]; has {
+			index = taken
+		}
+		index.Add(itemID)
+		indexes[key] = index
+	}
+	if len(indexes) == 0 { // only non indexable filters (e.g. only *gt)
+		return
+	}
+	for key, index := range indexes {
+		if index.Size() == 0 {
+			indexes[key] = nil // removed from the DB by the driver
+		}
+		if err = Cache.Remove(idxItmType, utils.ConcatenatedKey(tntCtx, key), true, utils.NonTransactional); err != nil {
 			return
 		}
 	}
-	return
+	return dm.SetIndexes(idxItmType, tntCtx, indexes, true, utils.NonTransactional)
 }
 
 // updatedIndexesWithContexts will compare the old contexts with the new ones and only update what is needed
@@ -467,8 +530,7 @@ func addIndexFiltersItem(dm *DataManager, idxItmType, tnt, itemID string, filter
 		refID := guardian.Guardian.GuardIDs(utils.EmptyString,
 			config.CgrConfig().GeneralCfg().LockingTimeout, utils.CacheReverseFilterIndexes+tntCtx)
 		var indexes map[string]utils.StringSet
-		if indexes, err = dm.GetIndexes(utils.CacheReverseFilterIndexes, tntCtx,
-			true, false, idxItmType); err != nil {
+		if indexes, err = indexesToChange(dm, utils.CacheReverseFilterIndexes, tntCtx, idxItmType); err != nil {
 			if err != utils.ErrNotFound {
 				guardian.Guardian.UnguardIDs(refID)
 				return
@@ -504,8 +566,7 @@ func removeIndexFiltersItem(dm *DataManager, idxItmType, tnt, itemID string, fil
 		refID := guardian.Guardian.GuardIDs(utils.EmptyString,
 			config.CgrConfig().GeneralCfg().LockingTimeout, utils.CacheReverseFilterIndexes+tntCtx)
 		var indexes map[string]utils.StringSet
-		if indexes, err = dm.GetIndexes(utils.CacheReverseFilterIndexes, tntCtx,
-			true, false, idxItmType); err != nil {
+		if indexes, err = indexesToChange(dm, utils.CacheReverseFilterIndexes, tntCtx, idxItmType); err != nil {
 			guardian.Guardian.UnguardIDs(refID)
 			if err != utils.ErrNotFound {
 				return
@@ -802,7 +863,7 @@ func removeFilterIndexesForFilter(dm *DataManager, itemType, tnt string,
 		config.CgrConfig().GeneralCfg().LockingTimeout, itemType+tnt)
 	defer guardian.Guardian.UnguardIDs(refID)
 
-	indexes, err := dm.GetIndexes(itemType, tnt, true, false, removeIndexKeys...)
+	indexes, err := indexesToChange(dm, itemType, tnt, removeIndexKeys...)
 	if err != nil {
 		if err == utils.ErrNotFound {
 			return nil // nothing to remove

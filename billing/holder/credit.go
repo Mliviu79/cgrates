@@ -164,6 +164,7 @@ type Credit struct {
 
 	mu       sync.Mutex
 	accounts map[contract.AccountRef]*account
+	calls    callIndex
 	spent    map[string]spentEntry
 }
 
@@ -172,6 +173,7 @@ func (c *Credit) Load(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.accounts = make(map[contract.AccountRef]*account)
+	c.calls = newCallIndex()
 	c.spent = make(map[string]spentEntry)
 	calls, err := c.Store.Calls(ctx)
 	if err != nil {
@@ -183,6 +185,7 @@ func (c *Credit) Load(ctx context.Context) error {
 			return err
 		}
 		a.calls[calls[i].CallID] = &calls[i]
+		c.calls.put(calls[i].Account, &calls[i])
 	}
 	return nil
 }
@@ -315,6 +318,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		return err
 	}
 	a.calls[call.CallID] = &call
+	c.calls.put(ref, &call)
 	return c.refresh(ctx, ref, time.Now())
 }
 
@@ -323,20 +327,17 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for ref, a := range c.accounts {
-		call, ok := a.calls[m.CallID]
-		if !ok {
-			continue
-		}
-		ended := *call
-		ended.EndedAt = m.EndedAt
-		if err := c.Store.PutCall(ctx, ended); err != nil {
-			return err
-		}
-		*call = ended
-		return c.refresh(ctx, ref, time.Now())
+	ref, _, call, ok := c.callOf(m.CallID)
+	if !ok {
+		return nil // never answered, or already settled
 	}
-	return nil // never answered, or already settled
+	ended := *call
+	ended.EndedAt = m.EndedAt
+	if err := c.Store.PutCall(ctx, ended); err != nil {
+		return err
+	}
+	*call = ended
+	return c.refresh(ctx, ref, time.Now())
 }
 
 // OnSettled drops a call whose duration line was charged: the charge is in the balance now, so the call's estimate
@@ -345,21 +346,34 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 func (c *Credit) OnSettled(ctx context.Context, callID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for ref, a := range c.accounts {
-		if _, ok := a.calls[callID]; !ok {
-			continue
-		}
-		if err := c.Store.DeleteCall(ctx, callID); err != nil {
-			return err
-		}
-		delete(a.calls, callID)
-		var err error
-		if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
-			return err
-		}
-		return c.refresh(ctx, ref, time.Now())
+	ref, a, _, ok := c.callOf(callID)
+	if !ok {
+		return nil
 	}
-	return nil
+	if err := c.Store.DeleteCall(ctx, callID); err != nil {
+		return err
+	}
+	delete(a.calls, callID)
+	c.calls.drop(callID)
+	var err error
+	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
+		return err
+	}
+	return c.refresh(ctx, ref, time.Now())
+}
+
+// callOf finds a running call and its account.
+func (c *Credit) callOf(callID string) (contract.AccountRef, *account, *Call, bool) {
+	in, ok := c.calls.owner[callID]
+	if !ok {
+		return contract.AccountRef{}, nil, nil, false
+	}
+	a, ok := c.accounts[in.account]
+	if !ok {
+		return contract.AccountRef{}, nil, nil, false
+	}
+	call, ok := a.calls[callID]
+	return in.account, a, call, ok
 }
 
 // Tick drops settled calls, moves accounts whose running calls drained them into a worse state, and lets accounts
@@ -384,6 +398,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					continue
 				}
 				delete(a.calls, id)
+				c.calls.drop(id)
 			}
 		}
 		due[ref] = true
@@ -441,20 +456,12 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 			}
 		}
 	}
-	for childRef, child := range c.accounts {
-		if childRef == ref {
-			continue
+	for _, call := range c.paidBy(ref) {
+		if call.EndedAt.IsZero() {
+			acct.running++
 		}
-		for _, call := range child.calls {
-			if p := payerOf(child, call); p == nil || *p != ref {
-				continue
-			}
-			if call.EndedAt.IsZero() {
-				acct.running++
-			}
-			held += call.WholesaleRate * call.heldSeconds(now)
-			acct.maxRate = max(acct.maxRate, call.WholesaleRate)
-		}
+		held += call.WholesaleRate * call.heldSeconds(now)
+		acct.maxRate = max(acct.maxRate, call.WholesaleRate)
 	}
 	credit := a.balance - held
 	accountUses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", now)
@@ -484,6 +491,23 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		out[id] = *s
 	}
 	return acct, out, credit, nil
+}
+
+// paidBy is the calls of other accounts whose wholesale part ref pays (payerOf).
+func (c *Credit) paidBy(ref contract.AccountRef) []*Call {
+	stamped := c.calls.paid[ref]
+	calls := make([]*Call, 0, len(stamped))
+	for _, call := range stamped {
+		calls = append(calls, call)
+	}
+	for id, call := range c.calls.unstamped {
+		child := c.accounts[c.calls.owner[id].account]
+		if child == nil || child.parent == nil || *child.parent != ref || call.Account == ref {
+			continue
+		}
+		calls = append(calls, call)
+	}
+	return calls
 }
 
 // stampedParent is the parent stamped on the call, nil for none; the account's parent of now when the call has no

@@ -115,6 +115,7 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 	}
 	*call = next
 	a.calls[req.CallID] = call
+	c.calls.put(ref, call)
 	if err := c.refresh(ctx, ref, now); err != nil {
 		return reply, err // the grant stands; the state is pushed again on the next tick
 	}
@@ -136,26 +137,23 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for ref, a := range c.accounts {
-		call, ok := a.calls[rep.CallID]
-		if !ok {
-			continue
-		}
-		if rep.Accounts != nil && !slices.Contains(rep.Accounts, ref.Account) {
-			return fmt.Errorf("%w: grant %s is not of the reporter's accounts", contract.ErrInvalid, rep.GrantID)
-		}
-		next := *call
-		next.GrantedUntil = now
-		if next.EndedAt.IsZero() { // the call's last report: it ended
-			next.EndedAt = now
-		}
-		if err := c.Store.PutCall(ctx, next); err != nil {
-			return err
-		}
-		*call = next
-		return c.refresh(ctx, ref, now)
+	ref, _, call, ok := c.callOf(rep.CallID)
+	if !ok {
+		return nil
 	}
-	return nil
+	if rep.Accounts != nil && !slices.Contains(rep.Accounts, ref.Account) {
+		return fmt.Errorf("%w: grant %s is not of the reporter's accounts", contract.ErrInvalid, rep.GrantID)
+	}
+	next := *call
+	next.GrantedUntil = now
+	if next.EndedAt.IsZero() { // the call's last report: it ended
+		next.EndedAt = now
+	}
+	if err := c.Store.PutCall(ctx, next); err != nil {
+		return err
+	}
+	*call = next
+	return c.refresh(ctx, ref, now)
 }
 
 // limitSeconds is the call time the account's call_seconds limits (per call, and of a day, week or cycle) still allow

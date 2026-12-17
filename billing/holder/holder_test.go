@@ -70,7 +70,8 @@ func newTestHolder(eng Engine, pos Positions) *Holder {
 	parents := newFakeParents()
 	return &Holder{Engine: eng, Positions: pos, Parents: parents, Calls: newFakeCallLines(), Cards: answeredCards(parents),
 		Sheets: newFakeSheets(), Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents, Store: newFakeCreditStore(),
-			Out: &fakePublisher{}, accounts: map[contract.AccountRef]*account{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Out: &fakePublisher{}, accounts: map[contract.AccountRef]*account{},
+			calls: newCallIndex()}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout: time.Second, MaxBackoff: time.Millisecond}
 }
 

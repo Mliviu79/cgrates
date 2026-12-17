@@ -47,6 +47,18 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		}
 		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
+		// a call let go keeps its grants' answers for the replay window: a late repeat gets its answer
+		kept, err := c.Store.Decided(ctx, ref, req.CallID, req.Seq)
+		if err != nil {
+			return contract.GrantReply{}, err
+		}
+		if kept != nil {
+			if kept.Hash != hash {
+				return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid},
+					fmt.Errorf("%w: grant %s/%d", ErrGrantReused, req.CallID, req.Seq)
+			}
+			return kept.Reply, nil
+		}
 		if req.Rate == "" {
 			return contract.GrantReply{}, errNotHeld
 		}

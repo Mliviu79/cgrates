@@ -54,9 +54,54 @@ func (r *RedisCredit) PutCall(ctx context.Context, c Call) error {
 		Build()).Error()
 }
 
-// DeleteCall implements CreditStore.
-func (r *RedisCredit) DeleteCall(ctx context.Context, callID string) error {
-	return r.Client.Do(ctx, r.Client.B().Hdel().Key(r.Prefix+"calls").Field(callID).Build()).Error()
+func (r *RedisCredit) decidedKey(a contract.AccountRef, callID string) string {
+	return r.Prefix + "decided:" + a.Tenant + ":" + a.Account + ":" + callID
+}
+
+// DeleteCall implements CreditStore: the call's decisions go to the hash Prefix+"decided:"+tenant+":"+account+":"+
+// callID, by sequence, in the same transaction as the call leaves Prefix+"calls".
+func (r *RedisCredit) DeleteCall(ctx context.Context, c Call, keep time.Duration) error {
+	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
+	if len(c.Grants) > 0 {
+		key := r.decidedKey(c.Account, c.CallID)
+		hset := r.Client.B().Hset().Key(key).FieldValue()
+		for seq, d := range c.decisions() {
+			b, err := json.Marshal(d)
+			if err != nil {
+				return err
+			}
+			hset = hset.FieldValue(strconv.Itoa(seq), string(b))
+		}
+		cmds = append(cmds, hset.Build())
+		if keep > 0 {
+			cmds = append(cmds, r.Client.B().Pexpire().Key(key).Milliseconds(keep.Milliseconds()).Build())
+		}
+	}
+	cmds = append(cmds, r.Client.B().Hdel().Key(r.Prefix+"calls").Field(c.CallID).Build(),
+		r.Client.B().Exec().Build())
+	for _, res := range r.Client.DoMulti(ctx, cmds...) {
+		if err := res.Error(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Decided implements CreditStore.
+func (r *RedisCredit) Decided(ctx context.Context, a contract.AccountRef, callID string, seq int) (*Decision, error) {
+	s, err := r.Client.Do(ctx, r.Client.B().Hget().Key(r.decidedKey(a, callID)).Field(strconv.Itoa(seq)).Build()).
+		ToString()
+	if rueidis.IsRedisNil(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var d Decision
+	if err := json.Unmarshal([]byte(s), &d); err != nil {
+		return nil, fmt.Errorf("decision of grant %s/%d: %w", callID, seq, err)
+	}
+	return &d, nil
 }
 
 func (r *RedisCredit) settingsKey(a contract.AccountRef) string {

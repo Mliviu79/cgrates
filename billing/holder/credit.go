@@ -88,6 +88,22 @@ type Call struct {
 	GrantHashes map[int]string `json:"grant_hashes,omitempty"`
 }
 
+// Decision is a grant's answer kept after its call is let go (CreditStore.DeleteCall): the content hash of the request
+// it answered and the reply.
+type Decision struct {
+	Hash  string              `json:"hash"`
+	Reply contract.GrantReply `json:"reply"`
+}
+
+// decisions are the call's grants' answers, by request sequence.
+func (call *Call) decisions() map[int]Decision {
+	out := make(map[int]Decision, len(call.Grants))
+	for seq, reply := range call.Grants {
+		out[seq] = Decision{Hash: call.GrantHashes[seq], Reply: reply}
+	}
+	return out
+}
+
 // Settings is what an account message sets for the credit states.
 type Settings struct {
 	Status        string            `json:"status"`
@@ -106,7 +122,11 @@ type Settings struct {
 type CreditStore interface {
 	Calls(ctx context.Context) ([]Call, error)
 	PutCall(ctx context.Context, c Call) error
-	DeleteCall(ctx context.Context, callID string) error
+	// DeleteCall lets a call go and keeps the decisions its grants were answered with (Decision) for keep (0: for
+	// good), in one write: a grant asked again after its call is gone gets the answer it got, not a new grant.
+	DeleteCall(ctx context.Context, c Call, keep time.Duration) error
+	// Decided reads the decision a grant of a call let go was answered with; nil for none.
+	Decided(ctx context.Context, a contract.AccountRef, callID string, seq int) (*Decision, error)
 	Settings(ctx context.Context, a contract.AccountRef) (*Settings, error)
 	PutSettings(ctx context.Context, a contract.AccountRef, s Settings) error
 	// Spent reads what was spent against a budget in one period.
@@ -504,7 +524,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 	if !ok {
 		return nil
 	}
-	if err := c.Store.DeleteCall(ctx, callID); err != nil {
+	if err := c.Store.DeleteCall(ctx, *a.calls[callID], c.Remember); err != nil {
 		return err
 	}
 	if err := c.countCall(ctx, ref, a, a.calls[callID]); err != nil {
@@ -618,7 +638,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 			// an answer that comes after all starts it again
 			if call.AnsweredAt.IsZero() && call.EndedAt.IsZero() && !call.SetupUntil.IsZero() &&
 				!now.Before(call.SetupUntil) {
-				if err := c.Store.DeleteCall(ctx, id); err != nil {
+				if err := c.Store.DeleteCall(ctx, *call, c.Remember); err != nil {
 					errs = append(errs, err)
 					continue
 				}
@@ -637,7 +657,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					errs = append(errs, err)
 					continue
 				}
-				if err := c.Store.DeleteCall(ctx, id); err != nil {
+				if err := c.Store.DeleteCall(ctx, *call, c.Remember); err != nil {
 					errs = append(errs, err)
 					continue
 				}

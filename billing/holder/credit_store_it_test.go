@@ -204,3 +204,39 @@ func TestRedisKeepsAnAccountsCallTime(t *testing.T) {
 		t.Fatalf("two calls: %+v (%v), want 2 of 60 s and 0.50 credits", got, err)
 	}
 }
+
+// TestRedisKeepsALetGoCallsDecisions: deleting a call keeps its grants' answers under its account, for keep.
+func TestRedisKeepsALetGoCallsDecisions(t *testing.T) {
+	ctx := t.Context()
+	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	store := &RedisCredit{Client: client, Prefix: "decided_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	reply := contract.GrantReply{V: 1, GrantID: "c1/0", GrantedSeconds: 60}
+	call := Call{CallID: "c1", Account: ref, Rate: 0.01, Grants: map[int]contract.GrantReply{0: reply},
+		GrantHashes: map[int]string{0: "h0"}}
+	if err := store.PutCall(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteCall(ctx, call, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := store.Calls(ctx); err != nil || len(calls) != 0 {
+		t.Fatalf("calls %v (%v), want none", calls, err)
+	}
+	d, err := store.Decided(ctx, ref, "c1", 0)
+	if err != nil || d == nil || d.Hash != "h0" || d.Reply != reply {
+		t.Fatalf("decision %+v (%v), want the grant's", d, err)
+	}
+	if d, err := store.Decided(ctx, contract.AccountRef{Tenant: "other", Account: "a"}, "c1", 0); err != nil || d != nil {
+		t.Fatalf("another tenant's call of the same id: %+v (%v), want none", d, err)
+	}
+	ttl, err := client.Do(ctx, client.B().Pttl().Key(store.decidedKey(ref, "c1")).Build()).AsInt64()
+	if err != nil || ttl <= 0 || ttl > time.Hour.Milliseconds() {
+		t.Fatalf("decisions kept for %d ms (%v), want at most an hour", ttl, err)
+	}
+}

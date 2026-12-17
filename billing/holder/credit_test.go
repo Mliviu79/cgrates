@@ -32,6 +32,8 @@ type fakeCreditStore struct {
 	seenFor []time.Duration
 	// callTime is how many answered calls of each account ended and their call time in all
 	callTime map[contract.AccountRef]CallStats
+	// decided are the decisions of calls let go, by tenant:account:call/seq
+	decided map[string]Decision
 }
 
 func newFakeCreditStore() *fakeCreditStore {
@@ -92,9 +94,23 @@ func (s *fakeCreditStore) PutCall(_ context.Context, c Call) error {
 	return nil
 }
 
-func (s *fakeCreditStore) DeleteCall(_ context.Context, id string) error {
-	delete(s.calls, id)
+func (s *fakeCreditStore) DeleteCall(_ context.Context, c Call, _ time.Duration) error {
+	for seq, d := range c.decisions() {
+		if s.decided == nil {
+			s.decided = map[string]Decision{}
+		}
+		s.decided[c.Account.Tenant+":"+c.Account.Account+":"+c.CallID+"/"+strconv.Itoa(seq)] = d
+	}
+	delete(s.calls, c.CallID)
 	return nil
+}
+
+func (s *fakeCreditStore) Decided(_ context.Context, a contract.AccountRef, callID string, seq int) (*Decision,
+	error) {
+	if d, ok := s.decided[a.Tenant+":"+a.Account+":"+callID+"/"+strconv.Itoa(seq)]; ok {
+		return &d, nil
+	}
+	return nil, nil
 }
 
 func (s *fakeCreditStore) Settings(_ context.Context, a contract.AccountRef) (*Settings, error) {
@@ -1023,5 +1039,28 @@ func TestACallIsHeldAtWhatItsAccountsCallsTake(t *testing.T) {
 	if r, err := f.credit.Grant(t.Context(), other, f.start.Add(100*time.Second)); err != nil ||
 		r.Refused != contract.RefusedInsufficientCredit {
 		t.Fatalf("second call's grant %+v (%v), want refused: the first call holds what is left", r, err)
+	}
+}
+
+// A grant asked again after its call was let go, its setup lapsed or its usage settled, gets the answer it got: not
+// a new grant. Other content under its sequence is refused.
+func TestAGrantAskedAgainAfterItsCallWasLetGoGetsItsAnswer(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 10, nil)
+	first, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || first.GrantedSeconds != 60 {
+		t.Fatalf("grant %+v (%v)", first, err)
+	}
+	f.at(testCreditConfig.SetupWindow.Seconds() + 1) // never answered: let go
+	if _, ok := f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "a"}].calls["g1"]; ok {
+		t.Fatal("the call is still held after its setup lapsed")
+	}
+	at := f.start.Add(testCreditConfig.SetupWindow + 2*time.Second)
+	if again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), at); err != nil || again != first {
+		t.Fatalf("late repeat %+v (%v), want the first answer %+v", again, err, first)
+	}
+	if r, err := f.credit.Grant(t.Context(), grantRequest(0, 30), at); !errors.Is(err, ErrGrantReused) ||
+		r.Refused != contract.RefusedInvalid {
+		t.Fatalf("late repeat with other content %+v (%v), want refused invalid", r, err)
 	}
 }

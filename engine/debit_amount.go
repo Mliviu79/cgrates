@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -153,15 +154,26 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		acc.GetDefaultMoneyBalance().SubtractValue(left)
 		acc.UnitCounters.addUnits(left, utils.MetaMonetary, cc, &Balance{Value: left})
 	}
-	// what each balance gave is told before the action triggers run, once, after the units are counted (a rated
-	// debit runs them per balance): they drop the balances expired by now, and a credit spendable at d.At that has
-	// expired since must still be told as spent
+	// what each balance gave is told before the action triggers run (they drop the balances expired by now, and a
+	// credit spendable at d.At that has expired since must still be told as spent)
 	summary := acc.AsAccountSummary()
 	summary.SetInitialValue(initial)
 	cc.AccountSummary = summary
-	acc.ExecuteActionTriggers(nil, fltrS)
 	if err := dm.setAccountsForRequest([]*Account{acc}, req, cc); err != nil {
 		return nil, err
+	}
+	// the triggers run once, after the units are counted (a rated debit runs them per balance), and only once the
+	// debit is stored with its money record: a trigger that fires stores the account itself, and before the write it
+	// would keep the debit without its record, which a replay of the charge would then take again
+	version, kept := acc.Version, acc.balanceCount()
+	acc.ExecuteActionTriggers(nil, fltrS)
+	// the triggers drop the balances expired by now; when no trigger stored the account, it is stored without them,
+	// as a rated debit stores it. The debit is already stored, so a failure here only leaves them for the next write.
+	if acc.Version == version && acc.balanceCount() < kept {
+		if err := dm.SetAccount(acc); err != nil {
+			utils.Logger.Warning(fmt.Sprintf("<%s> account %s keeps its expired balances: %v",
+				utils.RALService, accID, err))
+		}
 	}
 	// as a rated debit's balances do, once the debit is stored: to the thresholds and stats rals is connected to
 	initBal := make(map[string]float64, len(initial.BalanceSummaries))
@@ -191,4 +203,12 @@ func (dm *DataManager) anyMoneyRecord(keys []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// balanceCount is the number of balances the account holds, of every type.
+func (acc *Account) balanceCount() (n int) {
+	for _, bs := range acc.BalanceMap {
+		n += len(bs)
+	}
+	return n
 }

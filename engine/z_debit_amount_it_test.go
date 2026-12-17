@@ -222,7 +222,7 @@ func testDebitAmountTellsACreditExpiredSince(t *testing.T, backend string) {
 			t.Fatalf("run %d: summary tells taken %v, want 1 from the expired credit and 0.25 from main", run, taken)
 		}
 	}
-	if b := amountBalances(t, dmMoney); b["main"] != 9.75 {
-		t.Fatalf("balances %v, want main 9.75", b)
+	if b := amountBalances(t, dmMoney); b["main"] != 9.75 || len(b) != 1 {
+		t.Fatalf("balances %v, want main 9.75 and the expired credit dropped", b)
 	}
 }

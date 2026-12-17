@@ -55,6 +55,14 @@ func noAccount(v any) bool {
 	return strings.Contains(fmt.Sprint(v), utils.ErrAccountNotFound.Error())
 }
 
+// unspendable tells whether the engine's answer says the account cannot be spent from as it stands: disabled, or a
+// blocker balance in the way. Asking again changes nothing until an operator changes the account.
+func unspendable(v any) bool {
+	s := fmt.Sprint(v)
+	return strings.Contains(s, utils.ErrAccountDisabled.Error()) ||
+		strings.Contains(s, utils.ErrInsufficientCreditBalanceBlocker.Error())
+}
+
 // noPrice tells whether the engine's answer says the card has no rating plan for the line.
 func noPrice(v any) bool {
 	return strings.Contains(fmt.Sprint(v), utils.ErrRatingPlanNotFound.Error())
@@ -812,7 +820,7 @@ func debitAmount(ctx context.Context, eng Engine, tenant, account, key, category
 	switch {
 	case err != nil && noAccount(err):
 		return 0, nil, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
-	case err != nil && idReused(err):
+	case err != nil && (idReused(err) || unspendable(err)):
 		return 0, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	case err != nil:
 		return 0, nil, nil, err

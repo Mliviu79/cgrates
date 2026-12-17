@@ -105,7 +105,7 @@ func main() {
 		"run the rated record writer instead of the holder: keeps the published rated records in the StorDB (CGR_BILLING_ARCHIVE_URL)")
 	flag.StringVar(&c.outStream, "out-stream", "BILLING_OUT", "stream holding the holder's outcomes (billing.out.outcomes), read by the rated record writer")
 	flag.StringVar(&c.ratedConsumer, "rated-consumer", "rated-writer", "durable consumer of the rated record writer")
-	flag.IntVar(&c.ratedBatch, "rated-batch", 200, "most outcomes whose rated records one write takes")
+	flag.IntVar(&c.ratedBatch, "rated-batch", holder.DefaultRatedBatch, "most outcomes whose rated records one write takes")
 	flag.StringVar(&c.debugAddr, "debug-addr", "",
 		"address of a debug listener serving pprof and counters (Redis round trips, engine calls); empty: none")
 	flag.Parse()

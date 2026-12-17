@@ -37,7 +37,7 @@ type RatedWriter struct {
 	Pool       *pgxpool.Pool
 	Stream     jetstream.Stream
 	Consumer   string
-	Batch      int // most outcomes taken at once (default 200)
+	Batch      int // most outcomes taken at once (default DefaultRatedBatch)
 	BatchBytes int // most bytes per write (default Batch x 1.5 KB)
 	Log        *slog.Logger
 }
@@ -70,11 +70,15 @@ CREATE TABLE IF NOT EXISTS rated_rejected (
 );`)
 }
 
+// DefaultRatedBatch is how many outcomes one write takes unless set: a call's closing outcome holds many records, and
+// 25 kept the writer within 512Mi through the load and crash runs.
+const DefaultRatedBatch = 25
+
 // Run writes records until ctx ends.
 func (w *RatedWriter) Run(ctx context.Context) error {
 	batch := w.Batch
 	if batch <= 0 {
-		batch = 200
+		batch = DefaultRatedBatch
 	}
 	maxBytes := w.BatchBytes
 	if maxBytes <= 0 {

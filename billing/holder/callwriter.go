@@ -24,6 +24,10 @@ type callWriter struct {
 	pending map[string]callWrite // by call id
 	order   []string             // pending call ids, in the order first asked
 	busy    bool
+	// writing are the calls of the write under way
+	writing map[string]bool
+	// idle are closed once nothing is pending or under way (drain)
+	idle []chan struct{}
 	// failed are the calls whose last write failed: their state in the credit may be ahead of what is stored
 	failed map[string]bool
 }
@@ -41,7 +45,8 @@ type callPutter interface {
 }
 
 func newCallWriter(store CreditStore) *callWriter {
-	return &callWriter{store: store, pending: map[string]callWrite{}, failed: map[string]bool{}}
+	return &callWriter{store: store, pending: map[string]callWrite{}, writing: map[string]bool{},
+		failed: map[string]bool{}}
 }
 
 func (w *callWriter) put(ctx context.Context, c Call) error { return w.write(ctx, callWrite{call: c}) }
@@ -50,11 +55,32 @@ func (w *callWriter) delete(ctx context.Context, c Call, keep time.Duration) err
 	return w.write(ctx, callWrite{call: c, delete: true, keep: keep})
 }
 
-// unstored tells whether a call's last write failed: what the credit holds of it may not be stored.
+// unstored tells whether what the credit holds of a call may not be stored yet: its write is pending, under way or
+// failed. A decision asked again is answered only once it is stored, so it is written again (and waited for) first.
 func (w *callWriter) unstored(callID string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.failed[callID]
+	_, pending := w.pending[callID]
+	return pending || w.writing[callID] || w.failed[callID]
+}
+
+// drain waits until every write asked so far is stored or failed. One draining under the lock writes are enqueued
+// under (Credit.mu) sees no new ones start meanwhile.
+func (w *callWriter) drain(ctx context.Context) error {
+	w.mu.Lock()
+	if !w.busy {
+		w.mu.Unlock()
+		return nil
+	}
+	idle := make(chan struct{})
+	w.idle = append(w.idle, idle)
+	w.mu.Unlock()
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (w *callWriter) write(ctx context.Context, cw callWrite) error {
@@ -97,6 +123,10 @@ func (w *callWriter) run() {
 		w.mu.Lock()
 		if len(w.order) == 0 {
 			w.busy = false
+			for _, ch := range w.idle {
+				close(ch)
+			}
+			w.idle = nil
 			w.mu.Unlock()
 			return
 		}
@@ -107,11 +137,13 @@ func (w *callWriter) run() {
 		for i, id := range ids {
 			batch[i] = w.pending[id]
 			delete(w.pending, id)
+			w.writing[id] = true
 		}
 		w.mu.Unlock()
 		err := w.store1(batch)
 		w.mu.Lock()
 		for _, cw := range batch {
+			delete(w.writing, cw.call.CallID)
 			if err != nil {
 				w.failed[cw.call.CallID] = true
 			} else {

@@ -283,11 +283,15 @@ func (c *Credit) writes() *callWriter {
 	return c.writer
 }
 
-// Load reads the running calls back after a start.
+// Load reads the running calls back after a start. Calls written but not stored yet are waited for first: a grant
+// decided and still queued would otherwise be answered while the credit read back no longer holds it.
 func (c *Credit) Load(ctx context.Context) error {
 	c.mu.Lock()
 	c.changed()
 	defer c.mu.Unlock()
+	if err := c.writes().drain(ctx); err != nil {
+		return fmt.Errorf("wait for the calls being written: %w", err)
+	}
 	c.accounts = make(map[contract.AccountRef]*account)
 	c.calls = newCallIndex()
 	c.spent = make(map[string]spentEntry)
@@ -1020,9 +1024,10 @@ func (c *Credit) Settings(ctx context.Context, a contract.AccountRef) (*Settings
 }
 
 // PastLines implements SettingsReader from the calls the credit holds: a call that took a line (Authorize) is past
-// them when its line was a burst line; any other when the account has as many other calls under way as lines (every
-// call under way is held from its first grant or its answer, and Load reads them all at start).
-func (c *Credit) PastLines(_ context.Context, ref contract.AccountRef, callID string, lines int) (bool, error) {
+// them when its line was a burst line, whatever lines the account sets of its own (a parent's full lines put it on a
+// burst line too); any other when the account sets lines and has as many other calls under way (every call under way
+// is held from its first grant or its answer, and Load reads them all at start).
+func (c *Credit) PastLines(_ context.Context, ref contract.AccountRef, callID string, lines *int) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a := c.accounts[ref]
@@ -1032,13 +1037,16 @@ func (c *Credit) PastLines(_ context.Context, ref contract.AccountRef, callID st
 	if call, ok := a.calls[callID]; ok && len(call.Lines) != 0 {
 		return call.Burst, nil
 	}
+	if lines == nil {
+		return false, nil
+	}
 	n := 0
 	for id, call := range a.calls {
 		if id != callID && call.EndedAt.IsZero() {
 			n++
 		}
 	}
-	return n >= lines, nil
+	return n >= *lines, nil
 }
 
 // paidBy is the calls of other accounts whose wholesale part ref pays (payerOf).

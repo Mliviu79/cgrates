@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"sync/atomic"
 	"testing"
@@ -87,6 +88,45 @@ func TestAnOldEstimateAnswersWhileAskedAgain(t *testing.T) {
 	}
 }
 
+// A price the system of record stops giving is forgotten once asked again: the next grant asks for it and is refused,
+// rather than held at the old price.
+func TestAnEstimateNoLongerPricedIsForgotten(t *testing.T) {
+	var r rateCache
+	refuse := make(chan struct{})
+	price := func(context.Context) (*big.Rat, error) {
+		select {
+		case <-refuse:
+			return nil, fmt.Errorf("%w: no price", errRefused)
+		default:
+			return big.NewRat(1, 100), nil
+		}
+	}
+	now := time.Now()
+	if _, err := r.rate(t.Context(), "k", now, price); err != nil {
+		t.Fatal(err)
+	}
+	close(refuse)
+	if _, err := r.rate(t.Context(), "k", now.Add(EstimateFresh), price); err != nil { // asked again in the background
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r.mu.Lock()
+		_, kept := r.m["k"]
+		r.mu.Unlock()
+		if !kept {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a price no longer given is still kept")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := r.rate(t.Context(), "k", now.Add(EstimateFresh), price); !errors.Is(err, errRefused) {
+		t.Fatalf("next grant: %v, want refused", err)
+	}
+}
+
 // Whether a new call comes past its account's lines is counted from the calls the credit holds, not read from the
 // store: its own call, ended calls and other accounts' calls are not counted.
 func TestRunningCallsAreCountedFromTheCredit(t *testing.T) {
@@ -104,10 +144,10 @@ func TestRunningCallsAreCountedFromTheCredit(t *testing.T) {
 	f.credit.Store.(*fakeCreditStore).calls = map[string]Call{} // the store is not read
 	// one other call under way: c2 (c1 asks, c3 ended)
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
-	if past, err := f.credit.PastLines(t.Context(), ref, "c1", 1); err != nil || !past {
+	if past, err := f.credit.PastLines(t.Context(), ref, "c1", new(1)); err != nil || !past {
 		t.Fatalf("1 line: past %v (%v), want past", past, err)
 	}
-	if past, err := f.credit.PastLines(t.Context(), ref, "c1", 2); err != nil || past {
+	if past, err := f.credit.PastLines(t.Context(), ref, "c1", new(2)); err != nil || past {
 		t.Fatalf("2 lines: past %v (%v), want within", past, err)
 	}
 }
@@ -158,7 +198,7 @@ func TestACallRefusedItsFirstGrantIsLetGo(t *testing.T) {
 	if err := f.credit.Tick(t.Context(), f.start.Add(testCreditConfig.SetupWindow+time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if past, err := f.credit.PastLines(t.Context(), ref, "", 1); err != nil || past {
+	if past, err := f.credit.PastLines(t.Context(), ref, "", new(1)); err != nil || past {
 		t.Fatalf("past %v (%v) after the setup window, want no call under way", past, err)
 	}
 	if again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start.Add(testCreditConfig.SetupWindow+
@@ -178,7 +218,7 @@ func TestAnAnswerAppliedAgainKeepsTheCallEnded(t *testing.T) {
 	}
 	f.answer("c1", "platform", "a", "0.01")
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
-	if past, err := f.credit.PastLines(t.Context(), ref, "c2", 1); err != nil || past {
+	if past, err := f.credit.PastLines(t.Context(), ref, "c2", new(1)); err != nil || past {
 		t.Fatalf("past %v (%v): the ended call counts as under way again", past, err)
 	}
 }

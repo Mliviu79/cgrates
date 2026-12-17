@@ -125,17 +125,18 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 }
 
 // pastLines reports whether the call is one taken past its plan's lines: the line it took says so (Authorize), else
-// the account already has as many other calls under way as its concurrency allows. An account billing sets no
-// concurrency for has no burst.
+// the account already has as many other calls under way as its concurrency allows. A call that took no line on an
+// account billing sets no concurrency for has no burst.
 func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID string) (bool, error) {
 	s, err := st.Settings.Settings(ctx, ref)
 	if err != nil {
 		return false, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
-	if s == nil || s.Concurrency == nil {
-		return false, nil
+	var lines *int
+	if s != nil {
+		lines = s.Concurrency
 	}
-	past, err := st.Settings.PastLines(ctx, ref, callID, *s.Concurrency)
+	past, err := st.Settings.PastLines(ctx, ref, callID, lines)
 	if err != nil {
 		return false, fmt.Errorf("count the calls under way: %w", err)
 	}

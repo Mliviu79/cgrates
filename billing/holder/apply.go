@@ -197,8 +197,9 @@ type Limits interface {
 // SettingsReader reads an account's settings; nil when the holder has none.
 type SettingsReader interface {
 	Settings(ctx context.Context, a contract.AccountRef) (*Settings, error)
-	// PastLines tells whether the call comes past its account's lines: the account has lines other calls under way.
-	PastLines(ctx context.Context, a contract.AccountRef, callID string, lines int) (bool, error)
+	// PastLines tells whether the call comes past its account's lines: the line it took was a burst line, or, for a
+	// call that took none, the account sets lines (nil: none) and has as many other calls under way.
+	PastLines(ctx context.Context, a contract.AccountRef, callID string, lines *int) (bool, error)
 }
 
 // apply hands one decoded message to the engine. Applying a message again changes no money.

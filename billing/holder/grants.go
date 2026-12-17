@@ -90,7 +90,7 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 					fmt.Errorf("%w: grant %s/%d", ErrGrantReused, req.CallID, req.Seq)
 			}
 			d := grantDecision{reply: reply}
-			if c.writes().unstored(req.CallID) { // its write failed: stored before it is answered again
+			if c.writes().unstored(req.CallID) { // not stored yet (pending, under way or failed): stored before it is answered again
 				stored := *call
 				d.write = &stored
 			}

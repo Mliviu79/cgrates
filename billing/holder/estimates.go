@@ -4,6 +4,7 @@ package holder
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"sync"
 	"time"
@@ -36,13 +37,17 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 	price func(context.Context) (*big.Rat, error)) (*big.Rat, error) {
 	r.mu.Lock()
 	k, ok := r.m[key]
-	if ok && !k.asking && now.Sub(k.at) >= EstimateFresh {
-		k.asking = true
-		go r.ask(context.WithoutCancel(ctx), key, price)
+	var kept *big.Rat
+	if ok {
+		kept = k.rate // read under the lock: a background ask replaces it
+		if !k.asking && now.Sub(k.at) >= EstimateFresh {
+			k.asking = true
+			go r.ask(context.WithoutCancel(ctx), key, price)
+		}
 	}
 	r.mu.Unlock()
 	if ok {
-		return k.rate, nil
+		return kept, nil
 	}
 	rate, err := price(ctx)
 	if err != nil {
@@ -52,7 +57,9 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 	return rate, nil
 }
 
-// ask asks a kept price again; a failed ask keeps the old one, asked again by the next grant.
+// ask asks a kept price again. A price the system of record no longer gives (errRefused) is forgotten, so the next
+// grant asks for it and is refused as the system of record refuses it; any other failure keeps the old one, asked
+// again by the next grant.
 func (r *rateCache) ask(ctx context.Context, key string, price func(context.Context) (*big.Rat, error)) {
 	ctx, cancel := context.WithTimeout(ctx, estimateAsk)
 	defer cancel()
@@ -61,8 +68,11 @@ func (r *rateCache) ask(ctx context.Context, key string, price func(context.Cont
 	defer r.mu.Unlock()
 	k := r.m[key]
 	k.asking = false
-	if err == nil {
+	switch {
+	case err == nil:
 		k.rate, k.at = rate, time.Now()
+	case errors.Is(err, errRefused):
+		delete(r.m, key)
 	}
 }
 

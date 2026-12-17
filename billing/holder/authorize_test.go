@@ -287,6 +287,7 @@ func TestAnAuthorizationCutShortAtAnyStepEndsWithOneLineAndOneGrant(t *testing.T
 			store := step.store
 			store.CreditStore = f.credit.Store
 			f.credit.Store = &store
+			f.credit.writer = nil // writes go to the cut store
 			f.credit.Lines = &cutLines{fakeLines: fl, claim: step.claim}
 			if _, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60),
 				*now); !errors.Is(err, errCut) {
@@ -337,6 +338,100 @@ func TestAGrantWhoseWriteFailedStaysHeldUntilStored(t *testing.T) {
 	}
 	if _, ok := store.CreditStore.(*fakeCreditStore).calls["s1"]; !ok || f.credit.writes().unstored("s1") {
 		t.Fatal("answered again without being stored")
+	}
+}
+
+// slowStore holds each call write until open is closed.
+type slowStore struct {
+	CreditStore
+	open   chan struct{}
+	mu     sync.Mutex
+	stored map[string]int
+}
+
+func (s *slowStore) PutCall(ctx context.Context, c Call) error {
+	<-s.open
+	s.mu.Lock()
+	s.stored[c.CallID]++
+	s.mu.Unlock()
+	return s.CreditStore.PutCall(ctx, c)
+}
+
+// A grant asked again while its first write is still under way is answered only once that write, or a later one, is
+// stored: a repeat (typically sent because the store is slow) never gets credit that is not stored.
+func TestAGrantAskedAgainWhileItsWriteIsUnderWayWaitsForIt(t *testing.T) {
+	f, _, now := authorizeFixture(t, 0.6, 10)
+	store := &slowStore{CreditStore: f.credit.Store, open: make(chan struct{}), stored: map[string]int{}}
+	f.credit.Store = store
+	f.credit.writer = newCallWriter(store)
+	gaveUp, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := f.credit.Grant(gaveUp, authorizeRequest("s1", 60), *now); err == nil {
+		t.Fatal("answered while its write is held")
+	}
+	answered := make(chan contract.GrantReply, 1)
+	go func() {
+		r, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now)
+		if err != nil {
+			t.Error(err)
+		}
+		answered <- r
+	}()
+	select {
+	case r := <-answered:
+		t.Fatalf("asked again, answered %+v before its write was stored", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(store.open)
+	if r := <-answered; r.GrantedSeconds != 60 {
+		t.Fatalf("asked again %+v, want its 60 s", r)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.stored["s1"] == 0 {
+		t.Fatal("answered without being stored")
+	}
+}
+
+// Reading the calls back waits for a grant decided and still being written: read before it is stored, the credit
+// would forget a hold whose grant is then answered.
+func TestReadingTheCallsBackWaitsForTheirWrites(t *testing.T) {
+	f, _, now := authorizeFixture(t, 0.6, 10)
+	store := &slowStore{CreditStore: f.credit.Store, open: make(chan struct{}), stored: map[string]int{}}
+	f.credit.Store = store
+	f.credit.writer = newCallWriter(store)
+	granted := make(chan contract.GrantReply, 1)
+	go func() {
+		r, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now)
+		if err != nil {
+			t.Error(err)
+		}
+		granted <- r
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !f.credit.writes().unstored("s1") {
+		if time.Now().After(deadline) {
+			t.Fatal("the grant's write never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	loaded := make(chan error, 1)
+	go func() { loaded <- f.credit.Load(t.Context()) }()
+	select {
+	case err := <-loaded:
+		t.Fatalf("read back (%v) while a decided grant was not stored", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(store.open)
+	if err := <-loaded; err != nil {
+		t.Fatal(err)
+	}
+	if r := <-granted; r.GrantedSeconds != 60 {
+		t.Fatalf("granted %+v", r)
+	}
+	other, err := f.credit.Grant(t.Context(), authorizeRequest("s2", 60), *now)
+	if err != nil || other.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("another call after reading back %+v (%v): the hold was forgotten", other, err)
 	}
 }
 
@@ -393,8 +488,12 @@ func TestASessionOnABurstLineIsABurstCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for s, want := range map[string]bool{"s1": false, "s2": true} {
-		if past, err := f.credit.PastLines(t.Context(), ref, s, lines); err != nil || past != want {
+		if past, err := f.credit.PastLines(t.Context(), ref, s, &lines); err != nil || past != want {
 			t.Fatalf("%s past its lines: %v (%v), want %v", s, past, err, want)
+		}
+		// the line it took says burst even where the account sets no lines of its own (a parent's were full)
+		if past, err := f.credit.PastLines(t.Context(), ref, s, nil); err != nil || past != want {
+			t.Fatalf("%s past its lines with no lines of its own: %v (%v), want %v", s, past, err, want)
 		}
 	}
 }

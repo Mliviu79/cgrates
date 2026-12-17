@@ -441,7 +441,7 @@ func heldDebits(parts []heldPart) []contract.Debit {
 	out := make([]contract.Debit, 0, len(ds))
 	for _, d := range ds {
 		out = append(out, contract.Debit{Credit: d.credit, TopUps: d.credit == "",
-			Amount: contract.Decimal(strconv.FormatFloat(float64(d.billionths)/amountScale, 'f', MinRoundingDecimals,
+			Amount: contract.Decimal(strconv.FormatFloat(float64(d.billionths)/amountScale, 'f', RoundingDecimals,
 				64))})
 	}
 	return out

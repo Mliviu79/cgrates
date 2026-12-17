@@ -118,7 +118,7 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 		}
 		got = append(got, charges[0])
 	}
-	for i, want := range []string{"4.500000000", "1.000000000", "4.500000000"} {
+	for i, want := range []string{"4.500000", "1.000000", "4.500000"} {
 		if got[i].Cost != contract.Decimal(want) {
 			t.Errorf("line %d took %s, want %s", i, got[i].Cost, want)
 		}
@@ -127,7 +127,7 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 	if d := eng.debits(); len(d) != 3 || d[0].Amount != 4.5 || d[1].Amount != 1 || !reflect.DeepEqual(d[0], d[2]) {
 		t.Errorf("debits %+v, want 4.5, 1, then 4.5 again", d)
 	}
-	if got[1].Count != "1000" || got[1].Adjustment != "3.000000000" || got[0].Adjustment != "" ||
+	if got[1].Count != "1000" || got[1].Adjustment != "3.000000" || got[0].Adjustment != "" ||
 		got[2].Adjustment != "" {
 		t.Fatalf("charges %+v, want the second to keep its count and owe 3 back", got)
 	}
@@ -199,7 +199,7 @@ func TestAPackageLineWithinItsBlockTakesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"0.080000000", "0.000000000"}[i]; charges[0].Cost != contract.Decimal(want) {
+		if want := []string{"0.080000", "0.000000"}[i]; charges[0].Cost != contract.Decimal(want) {
 			t.Fatalf("line %d cost %s, want %s", i, charges[0].Cost, want)
 		}
 	}
@@ -280,15 +280,15 @@ func TestSplitLinesAddUpToOneLinesPrice(t *testing.T) {
 		t.Fatalf("provider cost of one line %s, of 60 lines %s, replayed %s: want 0.07 each",
 			wholeCost.FloatString(9), partsCost.FloatString(9), replayedCost.FloatString(9))
 	}
-	// at the ninth decimal: three lines of 2.1667 billionths each take 2, 2 and 3 billionths, the rounded total of
+	// at the sixth decimal: three lines of 2.1667 millionths each take 2, 2 and 3 millionths, the rounded total of
 	// their count (6.5 -> 7), where rounding each line would take 6
-	tiny, _ := split("60000000", []string{"1", "1", "1"}, false)
-	if tiny.Cmp(new(big.Rat).SetFrac64(7, amountScale)) != 0 {
-		t.Fatalf("three lines of one unit took %s, want the rounded total 0.000000007", tiny.FloatString(9))
+	tiny, _ := split("60000", []string{"1", "1", "1"}, false)
+	if tiny.Cmp(new(big.Rat).SetFrac64(7, 1_000_000)) != 0 {
+		t.Fatalf("three lines of one unit took %s, want the rounded total 0.000007", tiny.FloatString(9))
 	}
 	// a counted unit the call started is paid once, however its parts arrive: 0.4 + 0.4 + 0.4 seconds start two
 	tiny, _ = split("60", []string{"0.4", "0.4", "0.4"}, false)
-	if want := rat(t, "0.004333333"); tiny.Cmp(want) != 0 {
+	if want := rat(t, "0.004333"); tiny.Cmp(want) != 0 {
 		t.Fatalf("1.2 seconds in three lines took %s, want two started seconds %s", tiny.FloatString(9),
 			want.FloatString(9))
 	}

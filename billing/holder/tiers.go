@@ -30,7 +30,7 @@ import (
 //
 // What a charge accrued is kept by its key, so a replay charges the same amount whatever was counted since.
 
-// amountScale is the billionths in one money unit: amounts keep nine decimals (MinRoundingDecimals).
+// amountScale is the billionths in one money unit: amounts are counted in billionths and keep RoundingDecimals.
 const amountScale = 1_000_000_000
 
 // accrualKeepAfterCycle keeps a cycle's accumulation past the cycle's end for the lines that come late.
@@ -179,9 +179,9 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 	}
 	after := Accrued{Count: new(big.Rat).Add(before.Count, quantity), Amount: new(big.Rat).Add(before.Amount, amount)}
 	after.Amount.Sub(after.Amount, adjustment)
-	a := Accrual{Amount: amount.FloatString(MinRoundingDecimals), Hash: earlier.hash}
+	a := Accrual{Amount: amount.FloatString(RoundingDecimals), Hash: earlier.hash}
 	if adjustment.Sign() != 0 {
-		a.Adjustment = adjustment.FloatString(MinRoundingDecimals)
+		a.Adjustment = adjustment.FloatString(RoundingDecimals)
 	}
 	count = func(ctx context.Context) error {
 		if err := pr.st.Cards.Accrue(ctx, acc, key, stampKey(m), after, a, keep); err != nil {
@@ -407,8 +407,8 @@ func rounded(r *big.Rat) *big.Rat {
 	return new(big.Rat).SetFrac(q, roundingScale)
 }
 
-// roundingScale is 10^MinRoundingDecimals: rounded keeps amounts as whole counts of it. Read only.
-var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(MinRoundingDecimals), nil)
+// roundingScale is 10^RoundingDecimals: rounded keeps amounts as whole counts of it. Read only.
+var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(RoundingDecimals), nil)
 
 // amountBillionths is an amount of at most nine decimals in billionths of a money unit.
 func amountBillionths(amount *big.Rat) (int64, error) {
@@ -520,6 +520,6 @@ func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey, call string, to
 	}
 	return accrueScript.Exec(ctx, r.Client,
 		[]string{r.accruedKey(key), r.accrualKey(chargeKey), callKeysKey(r.Prefix, call)},
-		[]string{string(b), total.Count.FloatString(6), total.Amount.FloatString(MinRoundingDecimals),
+		[]string{string(b), total.Count.FloatString(6), total.Amount.FloatString(RoundingDecimals),
 			strconv.Itoa(int(keep.Seconds())), perCall}).Error()
 }

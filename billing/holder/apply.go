@@ -792,7 +792,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		return contract.Charge{}, err
 	}
 	if adjustment.Sign() != 0 {
-		c.Adjustment = contract.Decimal(adjustment.FloatString(MinRoundingDecimals))
+		c.Adjustment = contract.Decimal(adjustment.FloatString(RoundingDecimals))
 	}
 	pr.st.took(c)
 	return c, nil
@@ -942,7 +942,7 @@ func chargeOf(m *contract.Usage, to tenantAccount, key string, applied time.Time
 		Account: to.account, Resources: m.Resources, OccurredAt: m.OccurredAt, AppliedAt: applied, Role: m.Role,
 		Provider: m.Provider, Model: m.Model, Dimension: m.Dimension, Count: m.Count, KeyOwner: m.KeyOwner,
 		Billed: billed, Debits: debits,
-		Cost: contract.Decimal(strconv.FormatFloat(cost, 'f', MinRoundingDecimals, 64))}
+		Cost: contract.Decimal(strconv.FormatFloat(cost, 'f', RoundingDecimals, 64))}
 }
 
 // sortedSummaries is an account summary's balances in spending order: highest weight first, then by id.
@@ -972,7 +972,7 @@ func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
 			continue
 		}
 		d := contract.Debit{Amount: contract.Decimal(strconv.FormatFloat(b.Initial-b.Value, 'f',
-			MinRoundingDecimals, 64))}
+			RoundingDecimals, 64))}
 		switch {
 		case strings.HasPrefix(b.ID, creditPrefix):
 			d.Credit = strings.TrimPrefix(b.ID, creditPrefix)
@@ -1017,7 +1017,7 @@ func applyCredit(ctx context.Context, eng Engine, m *contract.Credit, at time.Ti
 	}
 	return &contract.Fill{V: contract.Version, Key: contract.FillKey(m.Tenant, m.CreditID), CreditID: m.CreditID,
 		Tenant: m.Tenant, Account: m.Account, At: at,
-		Amount: contract.Decimal(strconv.FormatFloat(filled, 'f', MinRoundingDecimals, 64))}, nil
+		Amount: contract.Decimal(strconv.FormatFloat(filled, 'f', RoundingDecimals, 64))}, nil
 }
 
 // applyWithdrawal takes a withdrawal back once per id from the top-ups' main balance, or from one credit's own
@@ -1126,9 +1126,11 @@ func idOf(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))[:20]
 }
 
-// MinRoundingDecimals is the fewest decimals the engine may keep: it rounds each counted unit's cost, and a token
-// can cost a few tenths of a millionth.
-const MinRoundingDecimals = 9
+// RoundingDecimals is the decimals amounts keep, and the engine with them (general.rounding_decimals). A line is
+// charged the change it makes to a running total rounded once, so a call differs from its exact price by half a
+// millionth at most per row however many lines it has; and the engine's float balances keep six decimals exactly up
+// to 2^31 credits (nine only up to 2^21).
+const RoundingDecimals = 6
 
 // ErrEngineUnanswered: the engine did not answer, as while it is still starting.
 var ErrEngineUnanswered = errors.New("engine did not answer")
@@ -1150,9 +1152,9 @@ func CheckEngine(ctx context.Context, eng Engine) error {
 	if err != nil {
 		return fmt.Errorf("engine rounding decimals: %w", err)
 	}
-	if decimals < MinRoundingDecimals {
-		return fmt.Errorf("engine keeps %d decimals, want at least %d (general.rounding_decimals)", decimals,
-			MinRoundingDecimals)
+	if decimals != RoundingDecimals {
+		return fmt.Errorf("engine keeps %d decimals, want %d (general.rounding_decimals)", decimals,
+			RoundingDecimals)
 	}
 	return nil
 }

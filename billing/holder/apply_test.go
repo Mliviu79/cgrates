@@ -173,7 +173,7 @@ func TestABilledLineIsOneDebitOfItsAmount(t *testing.T) {
 	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("debit %+v, want %+v", d, want)
 	}
-	if len(charges) != 1 || !charges[0].Billed || charges[0].Cost != "0.000375000" {
+	if len(charges) != 1 || !charges[0].Billed || charges[0].Cost != "0.000375" {
 		t.Fatalf("charges %+v, want the line billed at its amount", charges)
 	}
 	if slices.ContainsFunc(eng.calls, func(c call) bool { return strings.Contains(c.method, "RatingPlan") }) {
@@ -378,7 +378,7 @@ func TestResellerCustomerUsageChargesTheParentAtTheWholesaleCard(t *testing.T) {
 	}
 	if len(charges) != 2 || charges[0].Layer != contract.LayerOwn || charges[1].Layer != contract.LayerWholesale ||
 		charges[1].Account != "acc-acme" || charges[1].CardVersion != "wholesale-acme-2" ||
-		charges[0].Cost != "0.000600000" || charges[0].Key == charges[1].Key {
+		charges[0].Cost != "0.000600" || charges[0].Key == charges[1].Key {
 		t.Fatalf("charges %+v", charges)
 	}
 	// both layers priced by the holder at their own cards; per-minute billing takes no money for the line
@@ -554,7 +554,7 @@ func TestProviderCostIsTheBasePriceInEffect(t *testing.T) {
 	}
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	// 310 tokens at 0.60 per million
-	if charges[0].ProviderCost != "0.000186000" || charges[0].CostFrom == nil || !charges[0].CostFrom.Equal(from) {
+	if charges[0].ProviderCost != "0.000186" || charges[0].CostFrom == nil || !charges[0].CostFrom.Equal(from) {
 		t.Fatalf("charge %+v, want provider cost 0.000186000 from %v", charges[0], from)
 	}
 }
@@ -642,7 +642,7 @@ func TestProviderCostGoesOnTheWholesaleCharge(t *testing.T) {
 	if charges[0].ProviderCost != "" || charges[0].CostFrom != nil {
 		t.Fatalf("customer charge %+v carries our provider cost", charges[0])
 	}
-	if charges[1].ProviderCost != "0.000186000" || charges[1].CostFrom == nil {
+	if charges[1].ProviderCost != "0.000186" || charges[1].CostFrom == nil {
 		t.Fatalf("wholesale charge %+v, want provider cost 0.000186000", charges[1])
 	}
 }
@@ -675,8 +675,8 @@ func TestDebitsPastEveryCreditAreTheBalanceGoingBelowZero(t *testing.T) {
 		{ID: utils.MetaDefault, Type: utils.MetaMonetary, Initial: 0, Value: -0.05},
 	}}}
 	got := debitsOfSummary(ec.AccountSummary)
-	want := []contract.Debit{{Credit: "plan-1", Amount: "0.020000000"}, {TopUps: true, Amount: "0.010000000"},
-		{TopUps: true, Amount: "0.050000000"}}
+	want := []contract.Debit{{Credit: "plan-1", Amount: "0.020000"}, {TopUps: true, Amount: "0.010000"},
+		{TopUps: true, Amount: "0.050000"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("debits %+v, want %+v", got, want)
 	}
@@ -692,7 +692,7 @@ func TestACreditSaysWhatItFilledOfTheNegative(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &contract.Fill{V: contract.Version, Key: "fill:" + plan.Tenant + "/" + plan.CreditID, CreditID: plan.CreditID,
-		Tenant: plan.Tenant, Account: plan.Account, Amount: "0.012000000", At: at}
+		Tenant: plan.Tenant, Account: plan.Account, Amount: "0.012000", At: at}
 	if !reflect.DeepEqual(fill, want) {
 		t.Fatalf("fill %+v, want %+v", fill, want)
 	}

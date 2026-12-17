@@ -108,8 +108,8 @@ func TestRedisAccruesAChargeOnce(t *testing.T) {
 	if a, err := cards.Accrual(ctx, "k1"); err != nil || a != nil {
 		t.Fatalf("accrual before %+v (%v)", a, err)
 	}
-	total := Accrued{Count: rat(t, "1500.5"), Amount: rat(t, "0.000000123")}
-	first := Accrual{Amount: "0.000000123", Adjustment: "-0.5"}
+	total := Accrued{Count: rat(t, "1500.5"), Amount: rat(t, "0.000123")}
+	first := Accrual{Amount: "0.000123", Adjustment: "-0.5"}
 	if err := cards.Accrue(ctx, "acc", "k1", "call-1", total, first, time.Hour); err != nil {
 		t.Fatal(err)
 	}

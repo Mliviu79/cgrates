@@ -119,7 +119,7 @@ func TestARefusedTieredLineMovesNoTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(charges) != 1 || charges[0].Cost != "4.500000000" {
+	if len(charges) != 1 || charges[0].Cost != "4.500000" {
 		t.Fatalf("charges %+v: want 1500 at 3 per 1000 (4.5), as the first line of the cycle", charges)
 	}
 }
@@ -200,7 +200,7 @@ func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
 			t.Fatalf("request %d: %+v then %+v; the engine would not know it as a repeat", i, a, b)
 		}
 	}
-	if len(charges) != 1 || charges[0].Cost != "4.500000000" {
+	if len(charges) != 1 || charges[0].Cost != "4.500000" {
 		t.Fatalf("charges %+v, want 4.5 as the first line of the cycle", charges)
 	}
 	var counted []Accrued
@@ -215,7 +215,7 @@ func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
 	// the next line is priced on it: 2500 reach the second tier, all at 1 per 1000; the line pays its 1000 at 1 and the
 	// earlier 1500 are owed back what they paid above it (4.5 - 1.5)
 	next, err := apply(t.Context(), eng, s, usageLine(t, "c1/llm/text_in/2", "1000"))
-	if err != nil || len(next) != 1 || next[0].Cost != "1.000000000" || next[0].Adjustment != "3.000000000" {
+	if err != nil || len(next) != 1 || next[0].Cost != "1.000000" || next[0].Adjustment != "3.000000" {
 		t.Fatalf("next line %+v (%v): want cost 1 and adjustment 3", next, err)
 	}
 }

@@ -22,7 +22,7 @@ func TestRoundedMatchesTheDecimalStringItWasBuiltOn(t *testing.T) {
 		cases = append(cases, big.NewRat(num, den))
 	}
 	for _, r := range cases {
-		want, _ := new(big.Rat).SetString(r.FloatString(MinRoundingDecimals))
+		want, _ := new(big.Rat).SetString(r.FloatString(RoundingDecimals))
 		if got := rounded(r); got.Cmp(want) != 0 {
 			t.Fatalf("rounded(%s) = %s, want %s", r, got.FloatString(12), want.FloatString(12))
 		}

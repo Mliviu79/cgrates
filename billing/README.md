@@ -24,7 +24,7 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 ## Engine requirements
 
 - DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.
-- `general.rounding_decimals` at least 9: amounts keep nine decimals. The holder checks it at start.
+- `general.rounding_decimals` exactly 6: amounts keep six decimals, and float balances keep them exactly up to 2^31 credits. The holder checks it at start.
 - `APIerSv1.DebitAmount` (this fork): takes an amount the holder priced, once per charge key, from the account's
   monetary balances in spending order, below zero on the default balance, counting units and running the account's
   action triggers after the debit is stored (and again when the same charge is asked again, for a trigger a crash
@@ -117,7 +117,7 @@ amount under its charge key, the line's dimension its category, at the time the 
 answered from its money record. A charge that only prices (the tenant's own key, or a billing method under which the
 line takes no money) asks nothing of the engine; the holder makes its rated record.
 
-A line is charged the change it makes to a running total, rounded once to nine decimals, so a measured quantity costs
+A line is charged the change it makes to a running total, rounded once to six decimals, so a measured quantity costs
 the same however it is split into lines:
 
 - a unit row: over the call (per payer, row and whether its lines take money), each counted unit the call started at

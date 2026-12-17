@@ -5,6 +5,7 @@
 package holder
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -64,11 +65,12 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				{contract.SubjectUsage, "usage_seconds.json", 50}, // a carrier's seconds: no per-minute price on the card
 				{contract.SubjectUsage, "usage_rated.json", 50},
 				// the call's duration, 68 s, at the platform's 0.05 and the LLM's 0.08 per 60 s
-				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 68*0.05/60 - 68*0.08/60},
-				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 68*0.05/60 - 68*0.08/60}, // repeated
+				// the call's duration, to six decimals: 0.056667 and 0.090667
+				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 0.056667 - 0.090667},
+				{contract.SubjectUsage, "usage_call_seconds.json", 50 - 0.056667 - 0.090667}, // repeated
 				// per usage from now on: a later line of the call is taken at its usage price
 				{contract.SubjectAccount, "account_billing_method.json", 0},
-				{contract.SubjectUsage, "usage_tts.json", 50 - 68*0.05/60 - 68*0.08/60 - 312*0.15/1000},
+				{contract.SubjectUsage, "usage_tts.json", 50 - 0.056667 - 0.090667 - 312*0.15/1000},
 			}
 			for i, s := range steps {
 				m := msg(s.subject, s.fixture)
@@ -83,7 +85,7 @@ func TestEngineAppliesTheFixtures(t *testing.T) {
 				}
 				if s.fixture == "usage_rated.json" {
 					// 310 tokens at 1.20 per 1M on the card, at 0.60 per 1M at our cost
-					if c := charges[0]; c.Billed || c.Cost != "0.000372000" || c.ProviderCost != "0.000186000" || c.CostFrom == nil {
+					if c := charges[0]; c.Billed || c.Cost != "0.000372" || c.ProviderCost != "0.000186" || c.CostFrom == nil {
 						t.Fatalf("rated charge %+v", c)
 					}
 				}
@@ -276,7 +278,7 @@ func TestEngineLateLineSpendsWhatIsSpendableNow(t *testing.T) {
 		t.Fatalf("charges = %+v, want one", charges)
 	}
 	c := charges[0]
-	if want := []contract.Debit{{TopUps: true, Amount: "0.027200000"}}; !reflect.DeepEqual(c.Debits, want) {
+	if want := []contract.Debit{{TopUps: true, Amount: "0.027200"}}; !reflect.DeepEqual(c.Debits, want) {
 		t.Errorf("debits = %+v, want %+v", c.Debits, want)
 	}
 	if c.AppliedAt.Before(before) || !c.OccurredAt.Equal(usage.OccurredAt) {
@@ -331,8 +333,8 @@ func debitsInSpendOrder(t *testing.T, addr, codec string) {
 			continue
 		}
 		// the charge says what it took from which credit, in the order spent
-		want := []contract.Debit{{Credit: run + "plan", Amount: "0.004000000"},
-			{Credit: run + "promo", Amount: "0.012000000"}, {Credit: run + "later", Amount: "0.011200000"}}
+		want := []contract.Debit{{Credit: run + "plan", Amount: "0.004000"},
+			{Credit: run + "promo", Amount: "0.012000"}, {Credit: run + "later", Amount: "0.011200"}}
 		if len(charges) != 1 || !reflect.DeepEqual(charges[0].Debits, want) {
 			t.Errorf("charges %+v, want debits %+v", charges, want)
 		}
@@ -398,15 +400,15 @@ func TestEngineDebitsATieredLinesAmount(t *testing.T) {
 		&contract.Credit{V: 1, CreditID: run, Tenant: "r-acme", Account: acc, Amount: "10",
 			Source: contract.SourceTopUp},
 		line("1", "700"), // 700 at 0.3 per million: 0.00021
-		line("2", "700"), // 300 at 0.3, 400 at 0.123456: 0.00009 + 0.0000493824 = 0.000139382 (to nine decimals)
+		line("2", "700"), // 300 at 0.3, 400 at 0.123456: 0.00009 + 0.0000493824: the total 0.000349 (to six decimals)
 		line("2", "700"), // repeated: charged once
-		line("3", "0.5"), // the total moves from 0.000349382 to 0.000349444
+		line("3", "0.5"), // the total 0.000349444 rounds to 0.000349 still: nothing taken
 	} {
 		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
 			t.Fatalf("message %d: %v", i, err)
 		}
 	}
-	want := 10 - 0.000349444
+	want := 10 - 0.000349
 	if got := balanceIn(t, eng, "r-acme", acc); math.Abs(got-want) > 1e-12 {
 		t.Fatalf("balance %.12f, want %.12f", got, want)
 	}
@@ -453,10 +455,10 @@ func TestEngineTakesTheSameForAQuantityHoweverItIsSplit(t *testing.T) {
 		math.Abs(split-0.13) > 1e-12 {
 		t.Fatalf("one line took %.12f, 60 lines %.12f: want 0.13 each", one, split)
 	}
-	// 4 hours and a second: 31.202166667 credits to the billionth, in a few thousand engine steps
+	// 4 hours and a second: 31.202167 credits to the millionth, in a few thousand engine steps
 	start := time.Now()
-	if big := taken("big", []string{"14401"}); math.Abs(big-31.202166667) > 1e-12 {
-		t.Fatalf("a large line took %.12f, want 31.202166667", big)
+	if big := taken("big", []string{"14401"}); math.Abs(big-31.202167) > 1e-12 {
+		t.Fatalf("a large line took %.12f, want 31.202167", big)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("a large line took %v to rate", d)
@@ -554,5 +556,46 @@ func TestEngineTellsTheBalanceOnlyOfADebitMadeNow(t *testing.T) {
 	}
 	if m, ok := told(line("a")); !ok || m != nil {
 		t.Fatalf("line a again told %v (%v), want no balance told", m, ok)
+	}
+}
+
+// TestEngineKeepsALargeBalanceExact: amounts keep six decimals, so the engine's float balance stays exact far past
+// the 2^21 credits where nine decimals stopped being kept. At 2,000,000,000 credits an engine rounding to nine
+// decimals is 6 millionths off after these 300 debits; rounding to six it is exact.
+func TestEngineKeepsALargeBalanceExact(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	state := st(newFakeParents())
+	acc := "acc-large-" + run
+	state.Settings.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: acc}] =
+		Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+	for i, msg := range []any{
+		&contract.Account{V: 1, Tenant: "r-acme", Account: acc, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		&contract.Credit{V: 1, CreditID: run, Tenant: "r-acme", Account: acc, Amount: "2000000000.000106",
+			Source: contract.SourceTopUp},
+	} {
+		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	want := int64(2_000_000_000_000_106) // in millionths
+	for i := range 300 {
+		micros := int64(i%7 + 1)
+		key := run + "/" + strconv.Itoa(i)
+		if _, _, _, err := debitAmount(t.Context(), eng, "r-acme", acc, key, "text_in", float64(micros)/1e6,
+			time.Now(), func(Money) {}); err != nil {
+			t.Fatal(err)
+		}
+		want -= micros
+	}
+	got := balanceIn(t, eng, "r-acme", acc)
+	if s, w := strconv.FormatFloat(got, 'f', RoundingDecimals, 64),
+		fmt.Sprintf("%d.%06d", want/1_000_000, want%1_000_000); s != w {
+		t.Fatalf("after 300 debits: balance %s, want %s", s, w)
 	}
 }

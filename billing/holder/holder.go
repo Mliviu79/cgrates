@@ -538,16 +538,19 @@ func (h *Holder) forget() {
 }
 
 // grant answers a grant request. A call the credit holds already is granted at the rate it holds, and a repeat gets
-// the reply it got: neither is priced again. Only a call's first grant asks its cards (stampGrant).
+// the reply it got: neither is priced again. Only a call's first grant asks its cards (stampGrant): when the credit
+// does not hold the call when it is asked, even one it dropped meanwhile.
 func grant(ctx context.Context, eng Engine, st state, c *Credit, req *contract.GrantRequest,
 	now time.Time,
 ) (contract.GrantReply, error) {
-	if !c.Holds(contract.AccountRef{Tenant: req.Tenant, Account: req.Account}, req.CallID) {
-		if err := stampGrant(ctx, eng, st, req); errors.Is(err, errRefused) {
-			return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}, nil
-		} else if err != nil {
-			return contract.GrantReply{V: contract.Version}, err
-		}
+	reply, err := c.Grant(ctx, req, now)
+	if !errors.Is(err, errNotHeld) {
+		return reply, err
+	}
+	if err := stampGrant(ctx, eng, st, req); errors.Is(err, errRefused) {
+		return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}, nil
+	} else if err != nil {
+		return contract.GrantReply{V: contract.Version}, err
 	}
 	return c.Grant(ctx, req, now)
 }

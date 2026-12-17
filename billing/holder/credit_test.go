@@ -926,3 +926,34 @@ func TestExpiredCreditLeavesTheBalanceAtTheNextTick(t *testing.T) {
 		t.Fatalf("after the credit expired: %s, want exhausted", got)
 	}
 }
+
+// A grant asked again with its call and sequence gets the reply it got, but with other content it is refused, not
+// answered with a reply to another request.
+func TestAGrantAskedAgainWithOtherContentIsRefused(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 10, nil)
+	first, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || first.GrantedSeconds == 0 {
+		t.Fatalf("grant %+v (%v)", first, err)
+	}
+	if again, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start); err != nil || again != first {
+		t.Fatalf("repeat %+v (%v), want %+v", again, err, first)
+	}
+	other := grantRequest(0, 30)
+	r, err := f.credit.Grant(t.Context(), other, f.start)
+	if !errors.Is(err, ErrGrantReused) || r.Refused != contract.RefusedInvalid {
+		t.Fatalf("other content %+v (%v), want refused invalid with ErrGrantReused", r, err)
+	}
+}
+
+// A grant without a rate for a call the credit does not hold, one it let go of included, is told so: grant prices it
+// then, rather than failing on the missing rate.
+func TestAGrantForACallNotHeldAsksForItsPrice(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 10, nil)
+	req := grantRequest(0, 60)
+	req.Rate = ""
+	if _, err := f.credit.Grant(t.Context(), req, f.start); !errors.Is(err, errNotHeld) {
+		t.Fatalf("grant without a rate: %v, want errNotHeld", err)
+	}
+}

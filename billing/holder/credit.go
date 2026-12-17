@@ -77,6 +77,9 @@ type Call struct {
 	Counted bool `json:"counted,omitempty"`
 	// Grants are the replies already given, by request sequence, so a repeated request gets the same grant.
 	Grants map[int]contract.GrantReply `json:"grants,omitempty"`
+	// GrantHashes are the content hashes of the requests Grants answered (grantHash): a sequence asked again with
+	// other content is refused, not answered with the old reply.
+	GrantHashes map[int]string `json:"grant_hashes,omitempty"`
 }
 
 // Settings is what an account message sets for the credit states.
@@ -442,6 +445,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	}
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
+		call.GrantHashes = granted.GrantHashes
 		// the time it was granted runs from its answer, not from when it was asked for during setup
 		if span := granted.GrantedUntil.Sub(granted.GrantedFrom); granted.AnsweredAt.IsZero() && span > 0 &&
 			m.AnsweredAt.Add(span).After(call.GrantedUntil) {
@@ -597,7 +601,8 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 			}
 		}
 		if len(a.calls) == 0 {
-			if len(a.settings.Budgets) > 0 { // a new budget period may free it
+			// a new budget or limit period may free it
+			if len(a.settings.Budgets) > 0 || len(a.settings.Limits) > 0 {
 				due[ref] = true
 			}
 			continue

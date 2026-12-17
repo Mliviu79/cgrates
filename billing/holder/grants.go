@@ -4,6 +4,10 @@ package holder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -17,7 +21,8 @@ import (
 // Grant answers a request for call time. The time granted is held from the account until it is spent or released;
 // the call's usage lines settle what it really cost. A repeated request gets the reply it got before. A call the
 // credit holds already is granted at the rate it holds (stamped at its answer, else estimated at its first grant):
-// req.Rate is read only for a call it does not hold yet.
+// req.Rate is read only for a call it does not hold yet: without one such a call is refused with errNotHeld. A request
+// repeated with other content than its first is refused as invalid, with ErrGrantReused.
 func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time.Time) (contract.GrantReply, error) {
 	ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
 	c.mu.Lock()
@@ -27,13 +32,24 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		return contract.GrantReply{}, err
 	}
 	var rate float64
+	hash, err := grantHash(req)
+	if err != nil {
+		return contract.GrantReply{}, err
+	}
 	call, known := a.calls[req.CallID]
 	if known {
 		if reply, ok := call.Grants[req.Seq]; ok {
+			if was, ok := call.GrantHashes[req.Seq]; ok && was != hash {
+				return contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid},
+					fmt.Errorf("%w: grant %s/%d", ErrGrantReused, req.CallID, req.Seq)
+			}
 			return reply, nil
 		}
 		rate = call.Rate // the rate stamped on the call, or estimated at its first grant
 	} else {
+		if req.Rate == "" {
+			return contract.GrantReply{}, errNotHeld
+		}
 		if rate, err = strconv.ParseFloat(string(req.Rate), 64); err != nil {
 			return contract.GrantReply{}, fmt.Errorf("rate: %w", err)
 		}
@@ -121,6 +137,11 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		next.Grants[k] = v
 	}
 	next.Grants[req.Seq] = reply
+	next.GrantHashes = make(map[int]string, len(call.GrantHashes)+1)
+	for k, v := range call.GrantHashes {
+		next.GrantHashes[k] = v
+	}
+	next.GrantHashes[req.Seq] = hash
 	if err := c.Store.PutCall(ctx, next); err != nil {
 		return contract.GrantReply{}, err
 	}
@@ -167,16 +188,27 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	return c.refresh(ctx, ref, now)
 }
 
-// Holds reports whether the credit holds the call on the account: a grant for it needs no rate (see Grant).
-func (c *Credit) Holds(ref contract.AccountRef, callID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	a, ok := c.accounts[ref]
-	if !ok {
-		return false
+// errNotHeld is a grant asked without a rate for a call the credit does not hold: its cards price it first (grant).
+var errNotHeld = errors.New("call not held")
+
+// ErrGrantReused is a grant request asked again under the same call and sequence with other content.
+var ErrGrantReused = errors.New("grant asked again with other content")
+
+// grantHash is the content of a grant request as its caller asked it: the fields the holder fills in when it prices a
+// call (card version, rates) are not part of it.
+func grantHash(req *contract.GrantRequest) (string, error) {
+	b, err := json.Marshal(struct {
+		Tenant      string              `json:"tenant"`
+		Account     string              `json:"account"`
+		Resources   []contract.Resource `json:"resources,omitempty"`
+		Models      []string            `json:"models,omitempty"`
+		WantSeconds int                 `json:"want_seconds"`
+	}{req.Tenant, req.Account, req.Resources, req.Models, req.WantSeconds})
+	if err != nil {
+		return "", err
 	}
-	_, ok = a.calls[callID]
-	return ok
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // limitSeconds is the call time the account's call_seconds limits (per call, and of a day, week or cycle) still allow

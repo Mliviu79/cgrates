@@ -469,3 +469,29 @@ func TestCallTimeLimitCountsEveryCallsGrants(t *testing.T) {
 		t.Fatalf("third call %+v, want refused: the day's seconds are all granted", r)
 	}
 }
+
+// An account a day's call time limit exhausted is judged again when the day ends, though it has no call running.
+func TestAnIdleAccountsLimitIsJudgedAgainWhenItsPeriodEnds(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 1000
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, TimeZone: "UTC", Limits: []contract.Limit{
+			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: "100"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "old/call_seconds", CallID: "old",
+		Tenant: "platform", Account: "a", OccurredAt: f.start, Dimension: contract.DimensionCallSeconds,
+		Count: "100"}); err != nil {
+		t.Fatal(err)
+	}
+	f.at(1)
+	if got := f.state("platform.a"); got != StateExhausted {
+		t.Fatalf("day spent: state %s, want exhausted", got)
+	}
+	next := f.start.UTC().Truncate(24 * time.Hour).Add(24*time.Hour + time.Second)
+	f.at(next.Sub(f.start).Seconds())
+	if got := f.state("platform.a"); got == StateExhausted {
+		t.Fatal("still exhausted once the day ended")
+	}
+}

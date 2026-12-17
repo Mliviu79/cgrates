@@ -193,3 +193,27 @@ func TestAnAmountUpToTakesWhatThereIsAndNeverADebt(t *testing.T) {
 		t.Fatalf("the key as an ordinary debit: %v, want %v", err, utils.ErrIDReused)
 	}
 }
+
+// A blocker is the last balance an amount is taken from, also once it is empty: the debit is refused rather than
+// taken from the balances after it.
+func TestAnEmptyBlockerStopsAnAmount(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig()
+	idb, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := dm
+	t.Cleanup(func() { SetDataStorage(prev) })
+	SetDataStorage(NewDataManager(&memMoneyDB{InternalDB: idb, recs: map[string]*MoneyRecord{}}, cfg.CacheCfg(), nil))
+	Cache.Clear(nil)
+	if err := dm.SetAccount(&Account{ID: "cgrates.org:blocked",
+		BalanceMap: map[string]Balances{utils.MetaMonetary: {{Uuid: "b", ID: "b", Value: 0, Weight: 20, Blocker: true},
+			{Uuid: "topup", ID: utils.MetaDefault, Value: 5}}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "blocked", Key: "k", Category: "call", Amount: 1},
+		nil)
+	if !errors.Is(err, utils.ErrInsufficientCreditBalanceBlocker) {
+		t.Fatalf("an empty blocker: %v, want %v", err, utils.ErrInsufficientCreditBalanceBlocker)
+	}
+}

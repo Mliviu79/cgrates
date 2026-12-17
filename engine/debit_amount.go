@@ -134,14 +134,14 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		if left <= 0 {
 			break
 		}
-		if b.GetValue() <= 0 {
-			continue
+		if b.GetValue() > 0 {
+			take := min(left, b.GetValue())
+			b.SubtractValue(take)
+			acc.UnitCounters.addUnits(take, utils.MetaMonetary, cc, b)
+			left = utils.Round(left-take, globalRoundingDecimals, utils.MetaRoundingMiddle)
 		}
-		take := min(left, b.GetValue())
-		b.SubtractValue(take)
-		acc.UnitCounters.addUnits(take, utils.MetaMonetary, cc, b)
-		left = utils.Round(left-take, globalRoundingDecimals, utils.MetaRoundingMiddle)
-		if b.Blocker && left > 0 { // a blocker is the last balance spent, as in a rated debit
+		// a blocker is the last balance spent, as in a rated debit, also once it is empty
+		if b.Blocker && left > 0 {
 			return nil, utils.ErrInsufficientCreditBalanceBlocker
 		}
 	}

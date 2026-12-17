@@ -230,11 +230,12 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	}
 	defer rpc.Close()
 	rc, eng := rueidis.Client(redis), holder.Engine(rpc)
+	var out holder.Publisher = &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}
 	if c.debugAddr != "" {
 		if err := serveDebug(ctx, c.debugAddr, log); err != nil {
 			return fmt.Errorf("debug listener: %w", err)
 		}
-		rc, eng = countingRedis{redis}, countingEngine{rpc}
+		rc, eng, out = countingRedis{redis}, countingEngine{rpc}, countingPublisher{out}
 	}
 	// the engine beside the holder may still be starting: wait until it answers, then check it
 	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
@@ -267,7 +268,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Sheets:    &holder.NATSSheets{Conn: nc},
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
-			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
+			Out:   out},
 		Conn:         nc,
 		PublishRated: c.publishRated,
 		TickEvery:    c.tickEvery,

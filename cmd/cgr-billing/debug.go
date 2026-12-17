@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/holder"
 	"github.com/redis/rueidis"
 )
@@ -24,6 +25,10 @@ var (
 	engineCalls = expvar.NewInt("engine_calls")
 	redisByCmd  = expvar.NewMap("redis_round_trips_by_command") // a pipeline under its commands joined by +
 	engineByFn  = expvar.NewMap("engine_calls_by_method")
+	// time spent waiting, in microseconds, summed over every goroutine
+	redisWait   = expvar.NewInt("redis_wait_us")
+	engineWait  = expvar.NewMap("engine_wait_us_by_method")
+	chargedWait = expvar.NewInt("charged_wait_us") // publishing a message's charges and rated records until stored
 )
 
 // serveDebug serves pprof and expvar on addr until ctx ends. It is for operators measuring a holder, never exposed.
@@ -56,6 +61,7 @@ func (c countingRedis) Do(ctx context.Context, cmd rueidis.Completed) rueidis.Re
 	redisTrips.Add(1)
 	redisCmds.Add(1)
 	redisByCmd.Add(cmdName(cmd), 1)
+	defer waited(redisWait, time.Now())
 	return c.Client.Do(ctx, cmd)
 }
 
@@ -67,6 +73,7 @@ func (c countingRedis) DoMulti(ctx context.Context, multi ...rueidis.Completed) 
 		names[i] = cmdName(m)
 	}
 	redisByCmd.Add(strings.Join(names, "+"), 1)
+	defer waited(redisWait, time.Now())
 	return c.Client.DoMulti(ctx, multi...)
 }
 
@@ -94,5 +101,17 @@ type countingEngine struct{ holder.Engine }
 func (e countingEngine) Call(ctx context.Context, method string, args, reply any) error {
 	engineCalls.Add(1)
 	engineByFn.Add(method, 1)
+	start := time.Now()
+	defer func() { engineWait.Add(method, time.Since(start).Microseconds()) }()
 	return e.Engine.Call(ctx, method, args, reply)
 }
+
+// countingPublisher times the wait for a message's charges and rated records to be stored.
+type countingPublisher struct{ holder.Publisher }
+
+func (p countingPublisher) Charged(ctx context.Context, cs []contract.Charge, rated []holder.RatedRecord) error {
+	defer waited(chargedWait, time.Now())
+	return p.Publisher.Charged(ctx, cs, rated)
+}
+
+func waited(v *expvar.Int, start time.Time) { v.Add(time.Since(start).Microseconds()) }

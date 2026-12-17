@@ -89,3 +89,49 @@ func copyFile(t *testing.T, from, to string) {
 		t.Fatal(err)
 	}
 }
+
+// Writers and holders starting together on a new database each make their tables without failing on one another.
+func TestTablesMadeByManyAtOnceAreMadeOnce(t *testing.T) {
+	ctx := t.Context()
+	url := envOr("BILLING_ARCHIVE_URL", "postgres://postgres:pg@127.0.0.1:5433/postgres")
+	admin, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 5 {
+		name := "tables_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := pgxpool.ParseConfig(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ConnConfig.Database = name
+		cfg.MaxConns = 16
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := make(chan error, 16)
+		for i := range 16 {
+			go func() {
+				if i%2 == 0 {
+					errs <- PrepareRated(ctx, pool)
+				} else {
+					errs <- (&PostgresArchive{Pool: pool}).Prepare(ctx)
+				}
+			}()
+		}
+		for range 16 {
+			if err := <-errs; err != nil {
+				t.Errorf("round %d: %v", round, err)
+			}
+		}
+		pool.Close()
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = admin.Close(context.Background())
+}

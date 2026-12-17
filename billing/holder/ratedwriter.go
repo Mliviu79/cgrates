@@ -52,9 +52,9 @@ const ratedBillingFields = `(t.tenant, t.account, t.subject, t.category, t.desti
 	t.cost, t.answer_time, t.cost_details->'AccountSummary') IS DISTINCT FROM (c.tenant, c.account, c.subject,
 	c.category, c.destination, c.request_type, c.usage, c.cost, c.answer_time, c.cost_details->'AccountSummary')`
 
-// PrepareRated makes the writer's own tables beside cdrs.
+// PrepareRated makes the writer's own tables beside cdrs; writers starting together make them once.
 func PrepareRated(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, `
+	return prepareTables(ctx, pool, `
 CREATE TABLE IF NOT EXISTS rated_conflicts (
     cgrid       text NOT NULL,
     run_id      text NOT NULL,
@@ -68,7 +68,6 @@ CREATE TABLE IF NOT EXISTS rated_rejected (
     body        text NOT NULL,
     received_at timestamptz NOT NULL DEFAULT now()
 );`)
-	return err
 }
 
 // Run writes records until ctx ends.

@@ -50,13 +50,12 @@ type PostgresArchive struct {
 	Pool *pgxpool.Pool
 }
 
-// Prepare makes the table, unless it exists.
+// Prepare makes the table, unless it exists; holders starting together make it once.
 func (p *PostgresArchive) Prepare(ctx context.Context) error {
-	_, err := p.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS billing_calls (
+	return prepareTables(ctx, p.Pool, `CREATE TABLE IF NOT EXISTS billing_calls (
 		call        text PRIMARY KEY,
 		evidence    jsonb NOT NULL,
 		archived_at timestamptz NOT NULL)`)
-	return err
 }
 
 // Save implements CallArchive.

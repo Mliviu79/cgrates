@@ -54,3 +54,16 @@ func PrepareStorDB(ctx context.Context, pool *pgxpool.Pool, dir string) (bool, e
 	})
 	return made, err
 }
+
+// prepareTables runs ddl under the lock PrepareStorDB holds, so that processes starting together never make the same
+// table at once: CREATE ... IF NOT EXISTS is no guard against two at the same moment (one fails on the catalogue's
+// unique index).
+func prepareTables(ctx context.Context, pool *pgxpool.Pool, ddl string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('cgrates stordb'))`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, ddl)
+		return err
+	})
+}

@@ -40,6 +40,9 @@ type CreditConfig struct {
 	GrantWindow time.Duration
 	// Recovery is how much more than the low threshold an account needs to turn healthy again.
 	Recovery float64
+	// SetupWindow is how long a call granted before its answer holds its grants while it is not known answered: a
+	// call that rang out, or whose end was lost, gives them back then. Its granted time runs from its answer.
+	SetupWindow time.Duration
 	// SettleGrace is how long an ended call's estimated cost still counts, until its usage lines are charged.
 	SettleGrace time.Duration
 	// IdleRate is the per-second rate the low threshold assumes for an account with no call running and none seen
@@ -66,6 +69,9 @@ type Call struct {
 	// GrantedFrom is where the call's first grant began. Until the call is known answered, all it was granted from
 	// there is held: its answer may come later than it happened, and the time it ran is not known before.
 	GrantedFrom time.Time `json:"granted_from,omitzero"`
+	// SetupUntil is when a call granted before its answer stops holding its grants unless it is known answered by
+	// then (CreditConfig.SetupWindow); zero for a call first granted once answered.
+	SetupUntil time.Time `json:"setup_until,omitzero"`
 	// Counted is set once the call's duration line counted against its account's limits: its time no longer counts
 	// towards them as running time.
 	Counted bool `json:"counted,omitempty"`
@@ -436,6 +442,11 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	}
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
+		// the time it was granted runs from its answer, not from when it was asked for during setup
+		if span := granted.GrantedUntil.Sub(granted.GrantedFrom); granted.AnsweredAt.IsZero() && span > 0 &&
+			m.AnsweredAt.Add(span).After(call.GrantedUntil) {
+			call.GrantedUntil = m.AnsweredAt.Add(span)
+		}
 	}
 	if err := c.Store.PutCall(ctx, call); err != nil {
 		return err
@@ -592,6 +603,21 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 			continue
 		}
 		for id, call := range a.calls {
+			// a call granted during a setup that never answered holds nothing past it (aheadSeconds): forget it, and
+			// an answer that comes after all starts it again
+			if call.AnsweredAt.IsZero() && call.EndedAt.IsZero() && !call.SetupUntil.IsZero() &&
+				!now.Before(call.SetupUntil) {
+				if err := c.Store.DeleteCall(ctx, id); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				delete(a.calls, id)
+				c.calls.drop(id)
+				delete(c.kept, id)
+				delete(a.told, id)
+				delete(a.stopping, id)
+				continue
+			}
 			if !call.EndedAt.IsZero() && now.Sub(call.EndedAt) > c.Config.SettleGrace {
 				if err := c.countCall(ctx, ref, a, call); err != nil {
 					errs = append(errs, err)
@@ -804,10 +830,13 @@ func (call *Call) spentSeconds(from, now time.Time) float64 {
 
 // aheadSeconds is the call time the call's grants hold past what it spent, since from: the grants' time past now
 // once the call is known answered, and all of it from where its first grant began while it is not, whether or not
-// that time has passed. An ended call holds none.
+// that time has passed, until its setup ends (SetupUntil). An ended call holds none.
 func (call *Call) aheadSeconds(from, now time.Time) float64 {
 	if !call.EndedAt.IsZero() {
 		return 0
+	}
+	if call.AnsweredAt.IsZero() && !call.SetupUntil.IsZero() && !now.Before(call.SetupUntil) {
+		return 0 // never known answered within its setup: it rang out, or its end was lost
 	}
 	start := now
 	if call.AnsweredAt.IsZero() && !call.GrantedFrom.IsZero() {

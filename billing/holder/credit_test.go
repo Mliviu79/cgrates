@@ -15,7 +15,8 @@ import (
 	"github.com/cgrates/cgrates/billing/contract"
 )
 
-var testCreditConfig = CreditConfig{GrantWindow: time.Minute, Recovery: 1.5, SettleGrace: 2 * time.Minute}
+var testCreditConfig = CreditConfig{GrantWindow: time.Minute, Recovery: 1.5, SettleGrace: 2 * time.Minute,
+	SetupWindow: 2 * time.Minute}
 
 type fakeCreditStore struct {
 	calls    map[string]Call
@@ -734,7 +735,7 @@ func TestGrantedTimeIsHeldUntilTheCallIsKnownAnswered(t *testing.T) {
 	if err != nil || r.GrantedSeconds != 40 {
 		t.Fatalf("second call's grant 30 s later %+v (%v), want the 40 s the first call's grant leaves", r, err)
 	}
-	// the first call was answered a second after its grant: it may run to its grant's end, 59 s of the 60
+	// the first call was answered a second after its grant: the 60 s it was granted run from its answer
 	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "g1", Tenant: "platform",
 		Account: "a", CardVersion: "c", Rate: "0.01", AnsweredAt: f.start.Add(time.Second)}); err != nil {
 		t.Fatal(err)
@@ -742,8 +743,33 @@ func TestGrantedTimeIsHeldUntilTheCallIsKnownAnswered(t *testing.T) {
 	third := grantRequest(0, 100)
 	third.CallID = "g3"
 	r, err = f.credit.Grant(t.Context(), third, f.start.Add(31*time.Second))
-	if err != nil || r.GrantedSeconds != 1 {
-		t.Fatalf("third call's grant once the first is answered %+v (%v), want the 1 s its ringing left", r, err)
+	if err != nil || r.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("third call's grant once the first is answered %+v (%v), want none: the first call holds its 60 s "+
+			"from its answer, the second its 40", r, err)
+	}
+}
+
+// A call granted before its answer holds its grants for its setup only: one never known answered within the setup
+// window (it rang out, or its end was lost) gives them back. A call answered within it runs its granted time from its
+// answer.
+func TestAGrantHeldForASetupThatNeverAnsweredIsGivenBack(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 1, nil) // 100 s at 0.01/s
+	if r, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start); err != nil || r.GrantedSeconds != 60 {
+		t.Fatalf("ringing call's grant %+v (%v), want 60 s", r, err)
+	}
+	other := grantRequest(0, 100)
+	other.CallID = "g2"
+	setupEnd := f.start.Add(testCreditConfig.SetupWindow)
+	r, err := f.credit.Grant(t.Context(), other, setupEnd.Add(-time.Second))
+	if err != nil || r.GrantedSeconds != 40 {
+		t.Fatalf("grant within the first call's setup %+v (%v), want the 40 s it leaves", r, err)
+	}
+	third := grantRequest(0, 100)
+	third.CallID = "g3"
+	r, err = f.credit.Grant(t.Context(), third, setupEnd)
+	if err != nil || r.GrantedSeconds != 60 {
+		t.Fatalf("grant once the first call's setup ended %+v (%v), want the 60 s it held back", r, err)
 	}
 }
 

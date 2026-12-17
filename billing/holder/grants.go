@@ -111,6 +111,9 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 		next.GrantedUntil = reply.ValidUntil
 		if next.GrantedFrom.IsZero() {
 			next.GrantedFrom = from
+			if next.AnsweredAt.IsZero() {
+				next.SetupUntil = from.Add(c.Config.SetupWindow)
+			}
 		}
 	}
 	next.Grants = make(map[int]contract.GrantReply, len(call.Grants)+1)

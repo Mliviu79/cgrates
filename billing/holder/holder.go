@@ -66,8 +66,6 @@ type Holder struct {
 
 	// progress is the stream position applied, which credit decisions wait on (caughtUp).
 	progress progress
-	// loading lets one load of a sheet run at a time per sheet id.
-	loading keyedMutex
 	// applying keeps messages' applies and an archive sweep apart.
 	applying sync.RWMutex
 	// answering are the credit requests being answered, each on its own goroutine: one waiting for its trees never
@@ -412,8 +410,7 @@ func (h *Holder) engine() Engine {
 
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
-		Loading: &h.loading, Limits: h.Credit,
-		Log: h.Log, Now: time.Now}
+		Limits: h.Credit, Log: h.Log, Now: time.Now}
 }
 
 // credit tells the credit states what msg changed; charges are the charges applying it made.

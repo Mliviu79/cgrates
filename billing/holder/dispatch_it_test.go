@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
-	"github.com/cgrates/cgrates/engine"
-	"github.com/cgrates/cgrates/utils"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/redis/rueidis"
@@ -31,8 +29,7 @@ type accountGate struct {
 }
 
 func (e *accountGate) Call(ctx context.Context, method string, args, reply any) error {
-	if a, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent && e.closed.Load() &&
-		a.Event[utils.AccountField] == e.account {
+	if _, account, ok := chargeTo(method, args); ok && e.closed.Load() && account == e.account {
 		return errors.New("engine unreachable for this account")
 	}
 	return e.Engine.Call(ctx, method, args, reply)

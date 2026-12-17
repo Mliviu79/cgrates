@@ -6,6 +6,7 @@ package holder
 
 import (
 	"math"
+	"math/big"
 	"os"
 	"reflect"
 	"strconv"
@@ -554,5 +555,84 @@ func TestEngineTellsTheBalanceOnlyOfADebitMadeNow(t *testing.T) {
 	}
 	if m, ok := told(line("a")); !ok || m != nil {
 		t.Fatalf("line a again told %v (%v), want no balance told", m, ok)
+	}
+}
+
+// TestEngineNeverChargesAgainAChargeStartedByPlaces: a charge debited place by place before amount debits, whole or
+// only its first place (the holder stopped in between), is finished place by place when the line comes again: the
+// engine refuses its amount debit, so the account is charged the line's amount exactly once.
+func TestEngineNeverChargesAgainAChargeStartedByPlaces(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	state := st(newFakeParents())
+	acc := "acc-places-" + run
+	ref := contract.AccountRef{Tenant: "r-acme", Account: acc}
+	state.Settings.(*fakeCreditStore).settings[ref] = Settings{Status: contract.AccountActive,
+		BillingMethod: contract.MethodUsage}
+	state.Sheets.(*fakeSheets).prices["*/gpt-4o-mini"] = []contract.SheetRow{row("text_in", "1000000", "0.3")}
+	state.Cards.(*fakeCards).stamps[run] = Stamp{At: time.Now(), Card: "card-7"}
+	for i, msg := range []any{
+		&contract.Account{V: 1, Tenant: "r-acme", Account: acc, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		&contract.Credit{V: 1, CreditID: run, Tenant: "r-acme", Account: acc, Amount: "100",
+			Source: contract.SourceTopUp},
+	} {
+		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	line := func(n string) *contract.Usage {
+		l := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+		l.Account, l.CallID, l.LineID, l.Count = acc, run, run+"/"+n, "41250000" // 12.375: places 0 and 3
+		return l
+	}
+	sheet, err := sheetFor(t.Context(), eng, state, run, time.Now(), "r-acme", "card-7", "openai", "gpt-4o-mini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loadSheet(t.Context(), eng, "r-acme", sheet.id, sheet.sheet); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := amountParts(big.NewRat(12375, 1000))
+	if err != nil || len(parts) != 2 {
+		t.Fatalf("parts %+v (%v), want two places", parts, err)
+	}
+	applied, nothing := time.Now(), func(Money) {}
+	// line a: debited whole by places; line b: only its first place
+	a, b := line("a"), line("b")
+	if _, err := rateByPlaces(t.Context(), eng, a, parts, "r-acme", acc, sheet.id, a.LineID, applied, true,
+		nothing); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ratePart(t.Context(), eng, b, parts[0], "r-acme", acc, sheet.id, b.LineID, applied, true,
+		nothing); err != nil {
+		t.Fatal(err)
+	}
+	if got := balanceIn(t, eng, "r-acme", acc); math.Abs(got-(100-12.375-12)) > 1e-9 {
+		t.Fatalf("balance %v before the lines come again, want %v", got, 100-12.375-12)
+	}
+	for round := range 2 {
+		for _, l := range []*contract.Usage{line("a"), line("b")} {
+			charges, err := applyAsHolder(t, eng, state, l)
+			if err != nil || len(charges) != 1 || charges[0].Cost != "12.375000000" {
+				t.Fatalf("round %d line %s: charges %+v (%v), want 12.375", round, l.LineID, charges, err)
+			}
+		}
+		if got := balanceIn(t, eng, "r-acme", acc); math.Abs(got-(100-2*12.375)) > 1e-9 {
+			t.Fatalf("round %d: balance %v, want %v: each line charged once", round, got, 100-2*12.375)
+		}
+	}
+	// a line never charged by places is one amount debit, charged once however often it comes
+	for range 2 {
+		if _, err := applyAsHolder(t, eng, state, line("c")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := balanceIn(t, eng, "r-acme", acc); math.Abs(got-(100-3*12.375)) > 1e-9 {
+		t.Fatalf("balance %v, want %v", got, 100-3*12.375)
 	}
 }

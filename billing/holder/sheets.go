@@ -84,8 +84,8 @@ type priced struct {
 }
 
 // sheetFor returns the call's sheet of a model at a card. The first time a call needs it, it is asked of the system
-// of record as the prices stood at at (the call's answer), loaded into the engine and kept for the call's later lines.
-// An empty callID is an estimate (a grant before the answer): the sheet is loaded but kept for no call.
+// of record as the prices stood at at (the call's answer) and kept for the call's later lines. An empty callID is an
+// estimate (a grant before the answer): the sheet is kept for no call.
 func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card, provider,
 	model string) (priced, error) {
 	key := tenant + "/" + card + "/" + provider + "/" + model
@@ -117,7 +117,7 @@ func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.
 	if id == "" {
 		id = sheetID(tenant, s)
 	}
-	if err := keepSheet(ctx, eng, st, tenant, id, s); err != nil {
+	if err := keepSheet(ctx, st, id, s); err != nil {
 		return priced{}, err
 	}
 	if callID == "" { // an estimate: the call's price is fixed by its stamp, not here
@@ -133,20 +133,11 @@ func sheetFor(ctx context.Context, eng Engine, st state, callID string, at time.
 	return priced{id, s}, nil
 }
 
-// keepSheet loads a sheet's prices into the engine unless they are, then keeps the sheet: a kept sheet is loaded. A
-// sheet that several messages need at once is loaded by one of them; the others find it kept.
-func keepSheet(ctx context.Context, eng Engine, st state, tenant, id string, s *contract.Sheet) error {
+// keepSheet keeps a sheet unless it is kept. The engine prices nothing (amounts are debited exactly), so a sheet is
+// loaded into it as rating plans only when a charge started place by place, before amount debits, needs them
+// (rateByPlaces, loaded again on errNoPrice).
+func keepSheet(ctx context.Context, st state, id string, s *contract.Sheet) error {
 	if kept, err := st.Cards.Sheet(ctx, id); err != nil || kept != nil {
-		return err
-	}
-	if st.Loading != nil {
-		unlock := st.Loading.lock(id)
-		defer unlock()
-		if kept, err := st.Cards.Sheet(ctx, id); err != nil || kept != nil {
-			return err
-		}
-	}
-	if err := loadSheet(ctx, eng, tenant, id, s); err != nil {
 		return err
 	}
 	return st.Cards.PutSheet(ctx, id, s)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"reflect"
@@ -26,7 +27,8 @@ type call struct {
 	args   any
 }
 
-// fakeEngine records calls and answers CDRsV2.ProcessEvent with cost.
+// fakeEngine records calls, answers CDRsV2.ProcessEvent (a charge made place by place) with cost and
+// APIerSv1.DebitAmount with its amount, once per key, refusing an amount whose places it charged.
 type fakeEngine struct {
 	calls    []call
 	cost     any
@@ -34,17 +36,50 @@ type fakeEngine struct {
 	balances map[string]float64 // by tenant/account
 	// soon adds, by tenant/account, a credit expiring 30 seconds from the read
 	soon map[string]float64
-	// lost subjects answer ProcessEvent as rating plans the engine no longer has, until loaded again
-	lost map[string]bool
+	// loaded are the subjects whose rating profiles were set; lost ones answer ProcessEvent as rating plans the engine
+	// no longer has, until loaded again
+	loaded, lost map[string]bool
+	// planned has every sheet's rating plans loaded, as an engine that charged places before amount debits
+	planned bool
 	// filled is what each top-up answers it filled of a balance below zero
 	filled float64
 	// fresh answers each debit of these accounts (by tenant/account) as made now, with the account it left: its
 	// balance less 1, so a test sees which was used
 	fresh map[string]bool
+	// amounts are the amount debits made, by charge key; placed are the places debited, by CGRID
+	amounts map[string]engine.AmountDebited
+	placed  map[string]bool
 }
 
-// charges are the ProcessEvent calls: what the holder debited or rated, apart from provider-cost lookups.
+// charges are the ProcessEvent and DebitAmount calls: what the holder asked the engine to debit or rate.
 func (f *fakeEngine) charges() []call {
+	var out []call
+	for _, c := range f.calls {
+		if isCharge(c.method) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// isCharge tells whether a call asks the engine to debit or rate: an amount debit or a place's event.
+func isCharge(method string) bool {
+	return method == utils.APIerSv1DebitAmount || method == utils.CDRsV2ProcessEvent
+}
+
+// chargeTo is the tenant and account a charge request is for; ok is false for any other call.
+func chargeTo(method string, args any) (tenant, account string, ok bool) {
+	switch a := args.(type) {
+	case *v1.AttrDebitAmount:
+		return a.Tenant, a.Account, method == utils.APIerSv1DebitAmount
+	case *engine.ArgV1ProcessEvent:
+		return a.Tenant, fmt.Sprint(a.Event[utils.AccountField]), method == utils.CDRsV2ProcessEvent
+	}
+	return "", "", false
+}
+
+// places are the ProcessEvent calls: the places of charges made place by place.
+func (f *fakeEngine) places() []call {
 	var out []call
 	for _, c := range f.calls {
 		if c.method == utils.CDRsV2ProcessEvent {
@@ -54,12 +89,53 @@ func (f *fakeEngine) charges() []call {
 	return out
 }
 
+// debits are the DebitAmount calls' arguments.
+func (f *fakeEngine) debits() []*v1.AttrDebitAmount {
+	var out []*v1.AttrDebitAmount
+	for _, c := range f.calls {
+		if c.method == utils.APIerSv1DebitAmount {
+			out = append(out, c.args.(*v1.AttrDebitAmount))
+		}
+	}
+	return out
+}
+
+// debitAmount answers an amount debit: from its record when the key was debited, refused when one of its places
+// was, otherwise taken from the account's main balance (fresh: its balance less 1).
+func (f *fakeEngine) debitAmount(d *v1.AttrDebitAmount, r *engine.AmountDebited) error {
+	if kept, ok := f.amounts[d.Key]; ok {
+		*r = kept
+		r.Fresh = false
+		return nil
+	}
+	for _, p := range d.Places {
+		if f.placed[p] {
+			return utils.ErrChargedByPlaces
+		}
+	}
+	acc := d.Tenant + "/" + d.Account
+	after := f.balances[acc] - d.Amount
+	if f.fresh[acc] {
+		after = f.balances[acc] - 1
+	}
+	*r = engine.AmountDebited{Cost: d.Amount, Fresh: f.fresh[acc], AccountSummary: &engine.AccountSummary{
+		Tenant: d.Tenant, AccountID: d.Account, BalanceSummaries: engine.BalanceSummaries{{ID: mainBalance,
+			Type: utils.MetaMonetary, Initial: after + d.Amount, Value: after}}}}
+	if f.amounts == nil {
+		f.amounts = map[string]engine.AmountDebited{}
+	}
+	f.amounts[d.Key] = *r
+	return nil
+}
+
 func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) error {
 	f.calls = append(f.calls, call{method, args})
 	if f.err != nil {
 		return f.err
 	}
 	switch r := reply.(type) {
+	case *engine.AmountDebited:
+		return f.debitAmount(args.(*v1.AttrDebitAmount), r)
 	case *string:
 		*r = utils.OK
 	case *float64:
@@ -79,7 +155,7 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 		}
 	case *[]*utils.EventWithFlags:
 		ev := args.(*engine.ArgV1ProcessEvent).Event
-		if f.lost[fmt.Sprint(ev[utils.Subject])] {
+		if subject := fmt.Sprint(ev[utils.Subject]); !f.planned && !f.loaded[subject] || f.lost[subject] {
 			return utils.ErrRatingPlanNotFound
 		}
 		cost := f.cost
@@ -89,6 +165,12 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 		}
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.RunID: ev[utils.RunID], utils.Cost: cost}}}
 		tenant, account := fmt.Sprint(ev[utils.Tenant]), fmt.Sprint(ev[utils.AccountField])
+		if ev[utils.RequestType] == utils.MetaPostpaid {
+			if f.placed == nil {
+				f.placed = map[string]bool{}
+			}
+			f.placed[fmt.Sprint(ev[utils.CGRID])] = true
+		}
 		if f.fresh[tenant+"/"+account] && ev[utils.RequestType] == utils.MetaPostpaid {
 			(*r)[0].Event[engine.FreshBalance] = true
 			(*r)[0].Event[utils.CostDetails] = &engine.EventCost{AccountSummary: &engine.AccountSummary{Tenant: tenant,
@@ -98,14 +180,22 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 	}
 	if p, ok := args.(*utils.AttrSetRatingProfile); ok {
 		delete(f.lost, p.Subject)
+		if f.loaded == nil {
+			f.loaded = map[string]bool{}
+		}
+		f.loaded[p.Subject] = true
 	}
 	return nil
 }
 
-// ratedAmount is what the holder asked the engine to take: each place's steps.
+// ratedAmount is what the holder asked the engine to take: each amount, and each place's steps.
 func ratedAmount(calls []call) *big.Rat {
 	out := new(big.Rat)
 	for _, c := range calls {
+		if d, ok := c.args.(*v1.AttrDebitAmount); ok {
+			out.Add(out, big.NewRat(int64(math.Round(d.Amount*amountScale)), amountScale))
+			continue
+		}
 		ev := c.args.(*engine.ArgV1ProcessEvent).Event
 		out.Add(out, new(big.Rat).SetFrac64(int64(ev[utils.Usage].(time.Duration))*placeStep(fmt.Sprint(ev[utils.Category])),
 			amountScale))
@@ -136,55 +226,59 @@ func decodeFixture(t *testing.T, subject, name string) any {
 	return msg
 }
 
-// A line is rated and debited; whether its rated record is kept is the engine's cdrs.store_cdrs.
-func TestUsageIsRatedAndDebitedStoringAsTheEngineSays(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375}
-	if _, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
+// A billed line is one exact debit of its amount, keyed by its charge, in the line's dimension; the engine prices
+// nothing.
+func TestABilledLineIsOneDebitOfItsAmount(t *testing.T) {
+	eng := &fakeEngine{}
+	applied := time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)
+	s := stMethod(contract.MethodUsage)
+	s.Now = func() time.Time { return applied }
+	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := eng.charges(); len(got) != 1 {
-		t.Fatalf("calls = %+v, want one %s", eng.calls, utils.CDRsV2ProcessEvent)
+	if got := eng.charges(); len(got) != 1 || got[0].method != utils.APIerSv1DebitAmount {
+		t.Fatalf("calls = %+v, want one %s", eng.calls, utils.APIerSv1DebitAmount)
 	}
-	args := eng.charges()[0].args.(*engine.ArgV1ProcessEvent)
-	for _, flag := range []string{utils.MetaRALs, utils.MetaReprocess, "*chargers:false"} {
-		if !slices.Contains(args.Flags, flag) {
-			t.Errorf("flags %v lack %s", args.Flags, flag)
-		}
+	d := eng.debits()[0]
+	key := charges[0].Key
+	var places []string
+	for _, p := range []string{"6"} { // 1250 at 0.30 per million: 375 millionths, all at the sixth place
+		places = append(places, lineCGRID(key+"#"+p))
 	}
-	if slices.ContainsFunc(args.Flags, func(f string) bool { return strings.HasPrefix(f, utils.MetaStore) }) {
-		t.Errorf("flags %v say whether to store", args.Flags)
+	want := &v1.AttrDebitAmount{Tenant: "r-acme", Account: "acc-1", Key: key, Category: "text_in", Amount: 0.000375,
+		At: applied, Places: places}
+	if !reflect.DeepEqual(d, want) {
+		t.Fatalf("debit %+v, want %+v", d, want)
 	}
-	ev := args.Event
-	want := map[string]any{
-		utils.CGRID:        utils.Sha1("01JF8Z5Q3T/llm/text_in#6"),
-		utils.RunID:        utils.MetaDefault,
-		utils.RequestType:  utils.MetaPostpaid,
-		utils.ToR:          utils.MetaGeneric,
-		utils.AccountField: "acc-1",
-		utils.Subject:      sheetSubject(sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))),
-		utils.Category:     "text_in#6",
-		utils.Usage:        375 * time.Nanosecond, // 1250 at 0.30 per million: 375 millionths
+	if len(charges) != 1 || !charges[0].Billed || charges[0].Cost != "0.000375000" {
+		t.Fatalf("charges %+v, want the line billed at its amount", charges)
 	}
-	for k, v := range want {
-		if ev[k] != v {
-			t.Errorf("%s = %v, want %v", k, ev[k], v)
-		}
+	if slices.ContainsFunc(eng.calls, func(c call) bool { return strings.Contains(c.method, "RatingPlan") }) {
+		t.Fatalf("calls %+v load rating plans, want none: the engine prices nothing", eng.calls)
 	}
 }
 
+// A line that is only priced (the tenant's own key) asks nothing of the engine: the holder priced it.
 func TestTenantKeyUsageIsOnlyRated(t *testing.T) {
-	eng := &fakeEngine{cost: 0.0468}
-	if _, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json")); err != nil {
+	eng := &fakeEngine{}
+	charges, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage_tenant_key.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := eng.charges()[0].args.(*engine.ArgV1ProcessEvent).Event[utils.RequestType]; got != utils.MetaRated {
-		t.Fatalf("RequestType = %v, want %s", got, utils.MetaRated)
+	if len(eng.charges()) != 0 {
+		t.Fatalf("calls %+v, want none for a line only priced", eng.charges())
+	}
+	if len(charges) != 1 || charges[0].Billed {
+		t.Fatalf("charges %+v, want one not billed", charges)
 	}
 }
 
+// A charge started place by place, before amount debits, is finished that way; a place the engine cannot rate fails
+// the line.
 func TestUnratedUsageFails(t *testing.T) {
-	eng := &fakeEngine{cost: -1.0}
-	_, err := apply(t.Context(), eng, st(newFakeParents()), decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	eng := &fakeEngine{cost: -1.0, placed: map[string]bool{utils.Sha1("01JF8Z5Q3T/llm/text_in#6"): true}}
+	_, err := apply(t.Context(), eng, stMethod(contract.MethodUsage), decodeFixture(t, contract.SubjectUsage, "usage.json"))
 	if !errors.Is(err, errRating) {
 		t.Fatalf("apply error = %v, want errRating", err)
 	}
@@ -280,18 +374,36 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 	if !reflect.DeepEqual(asked, []string{"/platform", "openai/gpt-4o-mini"}) {
 		t.Fatalf("asked for %v, want the seller's own per-minute prices, then the model once", asked)
 	}
+	// the engine prices nothing: no rating plans are loaded for amount debits
+	if slices.ContainsFunc(eng.calls, func(c call) bool {
+		return strings.Contains(c.method, "RatingPlan") ||
+			strings.Contains(c.method, "RatingProfile")
+	}) {
+		t.Fatalf("calls %+v load the sheet into the engine, want none", eng.calls)
+	}
+}
+
+// A charge started place by place loads its sheet into the engine, one rating plan per price in each of its four
+// places, and finishes there.
+func TestAChargeStartedByPlacesLoadsItsSheet(t *testing.T) {
+	eng := &fakeEngine{cost: 0.000375, placed: map[string]bool{utils.Sha1("01JF8Z5Q3T/llm/text_in#6"): true}}
+	s := stMethod(contract.MethodUsage)
+	charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json"))
+	if err != nil || len(charges) != 1 || !charges[0].Billed {
+		t.Fatalf("charges %+v (%v), want the line billed by places", charges, err)
+	}
 	var profiles []*utils.AttrSetRatingProfile
 	for _, c := range eng.calls {
 		if p, ok := c.args.(*utils.AttrSetRatingProfile); ok {
 			profiles = append(profiles, p)
 		}
 	}
-	// the seller's own three prices, then the model's three, each in its four places
-	if len(profiles) != 24 {
-		t.Fatalf("%d rating profiles, want 24", len(profiles))
+	// the model's three prices, each in its four places
+	if len(profiles) != 12 {
+		t.Fatalf("%d rating profiles, want 12", len(profiles))
 	}
 	id := sheetID("r-acme", mustSheet(t, "card-7", "openai", "gpt-4o-mini"))
-	if p := profiles[12]; p.Subject != sheetSubject(id) || p.Category != "text_in#0" || p.Tenant != "r-acme" {
+	if p := profiles[0]; p.Subject != sheetSubject(id) || p.Category != "text_in#0" || p.Tenant != "r-acme" {
 		t.Fatalf("rating profile %+v", p)
 	}
 	var rates []float64
@@ -307,11 +419,15 @@ func TestACallsModelIsPricedOnceFromItsSheet(t *testing.T) {
 	if want := []float64{1, 1e-3, 1e-6, 1e-9}; !reflect.DeepEqual(rates[:4], want) {
 		t.Fatalf("a row's rates %v, want its places %v", rates[:4], want)
 	}
+	if got := eng.charges(); got[0].method != utils.APIerSv1DebitAmount || got[len(got)-1].method != utils.CDRsV2ProcessEvent {
+		t.Fatalf("charges %+v, want the amount refused, then the place", got)
+	}
 }
 
-// A sheet the engine lost is loaded again and the line charged.
+// A sheet the engine lost is loaded again and a charge started by places charged.
 func TestALostSheetIsLoadedAgain(t *testing.T) {
-	eng := &fakeEngine{cost: 0.000375}
+	eng := &fakeEngine{cost: 0.000375, placed: map[string]bool{utils.Sha1("01JF8Z5Q3T/llm/text_in#6"): true,
+		utils.Sha1("01JF8Z5Q3T/llm/text_out#6"): true}}
 	s := stMethod(contract.MethodUsage)
 	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage.json")); err != nil {
 		t.Fatal(err)
@@ -413,24 +529,13 @@ func TestResellerCustomerUsageChargesTheParentAtTheWholesaleCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(charges) != 2 || charges[0].Layer != contract.LayerOwn || charges[1].Layer != contract.LayerWholesale ||
-		charges[1].Account != "acc-acme" || charges[1].CardVersion != "wholesale-acme-2" || charges[0].Cost != "0.100000000" ||
-		charges[0].Key == charges[1].Key {
+		charges[1].Account != "acc-acme" || charges[1].CardVersion != "wholesale-acme-2" ||
+		charges[0].Cost != "0.000600000" || charges[0].Key == charges[1].Key {
 		t.Fatalf("charges %+v", charges)
 	}
-	evs := eng.charges()
-	if len(evs) != 2 {
-		t.Fatalf("%d charges in %+v, want 2", len(evs), eng.calls)
-	}
-	own, parent := evs[0].args.(*engine.ArgV1ProcessEvent), evs[1].args.(*engine.ArgV1ProcessEvent)
-	if own.Tenant != "r-acme" || own.Event[utils.AccountField] != "cust-9" || own.Event[utils.Subject] != sheetSubject(sheetID("r-acme", mustSheet(t, "acme-card-3", "openai", "gpt-4o-mini"))) {
-		t.Errorf("own charge = %s %v %v", own.Tenant, own.Event[utils.AccountField], own.Event[utils.Subject])
-	}
-	if parent.Tenant != "platform" || parent.Event[utils.AccountField] != "acc-acme" ||
-		parent.Event[utils.Subject] != sheetSubject(sheetID("platform", mustSheet(t, "wholesale-acme-2", "openai", "gpt-4o-mini"))) {
-		t.Errorf("parent charge = %s %v %v", parent.Tenant, parent.Event[utils.AccountField], parent.Event[utils.Subject])
-	}
-	if own.Event[utils.CGRID] == parent.Event[utils.CGRID] {
-		t.Error("both charges have one key")
+	// both layers priced by the holder at their own cards; per-minute billing takes no money for the line
+	if evs := eng.charges(); len(evs) != 0 {
+		t.Fatalf("engine asked %+v, want nothing for lines only priced", evs)
 	}
 }
 
@@ -497,14 +602,8 @@ func TestBillingMethodDecidesWhatTakesMoney(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantType := utils.MetaRated
-			if tc.wantBilled {
-				wantType = utils.MetaPostpaid
-			}
-			ev := eng.charges()[0].args.(*engine.ArgV1ProcessEvent).Event
-			if ev[utils.RequestType] != wantType || charges[0].Billed != tc.wantBilled {
-				t.Fatalf("request type %v, billed %v; want %s, %v", ev[utils.RequestType], charges[0].Billed,
-					wantType, tc.wantBilled)
+			if debits := len(eng.debits()); (debits == 1) != tc.wantBilled || charges[0].Billed != tc.wantBilled {
+				t.Fatalf("%d debits, billed %v; want billed %v", debits, charges[0].Billed, tc.wantBilled)
 			}
 		})
 	}
@@ -713,7 +812,7 @@ func TestALineOfAnUnknownAccountIsRefused(t *testing.T) {
 type noAccountEngine struct{ fakeEngine }
 
 func (e *noAccountEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if method == utils.CDRsV2ProcessEvent {
+	if isCharge(method) {
 		return utils.ErrAccountNotFound
 	}
 	return e.fakeEngine.Call(ctx, method, args, reply)

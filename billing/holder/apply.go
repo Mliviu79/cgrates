@@ -80,8 +80,6 @@ type state struct {
 	Cards Cards
 	// Sheets asks what a card charges for a model.
 	Sheets Sheets
-	// Loading lets one load of a sheet into the engine run at a time per sheet id; nil does not coordinate loads.
-	Loading *keyedMutex
 	// Limits tells how much of a line was past its metric's limits; nil charges nothing past them.
 	Limits Limits
 	// Log tells of the usage that moved no money because no card prices it; nil logs nothing.
@@ -766,8 +764,100 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	return c, nil
 }
 
-// rate debits a line's amount at a sheet in the engine, place by place (amountParts), when billed; otherwise it is
-// only rated. A line that adds nothing asks nothing of the engine. Each place is an event of its own (key#place), so
+// rate takes a line's amount for a payer. A billed line is one exact debit in the engine (APIerSv1.DebitAmount),
+// keyed by the charge, whatever its size; a line that is only priced asks nothing of the engine: the holder priced it.
+// Each makes its rated record here (when the engine eng is a ratedEngine). A charge that was started place by place,
+// before amount debits, is finished that way (rateByPlaces): the engine refuses its amount debit while a money record
+// of one of its places exists, so no charge is ever taken twice across the change.
+// The debit judges which credits are spendable at applied, when the line is applied, never when the usage happened:
+// a late line spends what is spendable now, never a credit whose period has closed.
+// debited is told what the debit left the account with (nil when it did not tell: answered from its record).
+func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
+	key string, applied time.Time, bill bool, debited func(Money)) (contract.Charge, error) {
+	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
+	var billionths int64
+	for _, part := range parts {
+		billionths += part.steps * stepOf(part.place)
+	}
+	amount := float64(billionths) / amountScale
+	to := tenantAccount{tenant, account}
+	if !billed || billionths == 0 {
+		c := chargeOf(m, to, key, applied, billed, amount, nil)
+		keepRecord(eng, m, c, sheetID, nil)
+		return c, nil
+	}
+	places := make([]string, len(parts))
+	for i, part := range parts {
+		places[i] = lineCGRID(key + "#" + part.place)
+	}
+	var out engine.AmountDebited
+	err := eng.Call(ctx, utils.APIerSv1DebitAmount, &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key,
+		Category: m.Dimension, Amount: amount, At: applied, Places: places}, &out)
+	switch {
+	case err != nil && strings.Contains(err.Error(), utils.ErrChargedByPlaces.Error()):
+		return rateByPlaces(ctx, eng, m, parts, tenant, account, sheetID, key, applied, bill, debited)
+	case err != nil && noAccount(err):
+		return contract.Charge{}, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
+	case err != nil && idReused(err):
+		return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+	case err != nil:
+		return contract.Charge{}, err
+	}
+	debits := debitsOfSummary(out.AccountSummary)
+	if out.Fresh {
+		debited(moneyOfSummary(out.AccountSummary, tenant, account))
+	} else {
+		debited(nil)
+	}
+	c := chargeOf(m, to, key, applied, true, out.Cost, debits)
+	c.EvidenceMissing = out.Cost > 0 && len(debits) == 0
+	keepRecord(eng, m, c, sheetID, out.AccountSummary)
+	return c, nil
+}
+
+// stepOf is a place's step in billionths of a money unit.
+func stepOf(place string) int64 {
+	for _, p := range amountPlaces {
+		if p.name == place {
+			return p.step
+		}
+	}
+	return 0
+}
+
+// keepRecord makes a charge's rated record, as the engine's rated event of it would read, and keeps it with the
+// message's records when the holder publishes them (eng a ratedEngine). Its usage is the amount in billionths, its
+// cost details the cost and, for a debit, the account before and after it.
+func keepRecord(eng Engine, m *contract.Usage, c contract.Charge, sheetID string, summary *engine.AccountSummary) {
+	r, ok := eng.(*ratedEngine)
+	if !ok {
+		return
+	}
+	cost, _ := strconv.ParseFloat(string(c.Cost), 64)
+	reqType := utils.MetaRated
+	if c.Billed {
+		reqType = utils.MetaPostpaid
+	}
+	cgrID := lineCGRID(c.Key)
+	usage := time.Duration(math.Round(cost * amountScale))
+	ev := map[string]any{
+		utils.CGRID: cgrID, utils.RunID: utils.MetaDefault, utils.OriginID: c.Key, utils.OriginHost: "billing",
+		utils.ToR: utils.MetaGeneric, utils.RequestType: reqType, utils.Tenant: c.Tenant,
+		utils.AccountField: c.Account, utils.Subject: sheetSubject(sheetID), utils.Category: m.Dimension,
+		utils.Destination: utils.MetaAny, utils.SetupTime: c.AppliedAt, utils.AnswerTime: c.AppliedAt,
+		utils.Usage: usage, utils.Cost: cost, utils.CostSource: "billing",
+		utils.CostDetails: &engine.EventCost{CGRID: cgrID, RunID: utils.MetaDefault, StartTime: c.AppliedAt,
+			Usage: &usage, Cost: &cost, AccountSummary: summary},
+	}
+	data, err := json.Marshal(ev)
+	if err != nil { // a map of plain values always encodes
+		return
+	}
+	r.keep([]contract.RatedRecord{{ID: cgrID + "/" + utils.MetaDefault, Data: data}})
+}
+
+// rateByPlaces debits a line's amount at a sheet in the engine, place by place (amountParts): the format of the
+// charges made before amount debits, which a charge started that way finishes in. A line that adds nothing asks nothing of the engine. Each place is an event of its own (key#place), so
 // a replay is answered from the account's money records place by place.
 // The engine judges which credits are spendable at the event's time, so the event is at applied, when the line is
 // applied, never when the usage happened: a late line spends what is spendable now (the current credits, the
@@ -777,7 +867,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 // A billed place with a cost and no debits was answered from a money record that keeps no evidence: the charge
 // says so (EvidenceMissing).
 // debited is told, for each place debited, what the debit left the account with (nil when it did not tell).
-func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
+func rateByPlaces(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
 	key string, applied time.Time, bill bool, debited func(Money)) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	var total float64
@@ -910,12 +1000,20 @@ func moneyOf(ev map[string]any, tenant, account string) Money {
 		return nil
 	}
 	var ec engine.EventCost
-	if err := json.Unmarshal(raw, &ec); err != nil || ec.AccountSummary == nil ||
-		ec.AccountSummary.Tenant != tenant || ec.AccountSummary.AccountID != account {
+	if err := json.Unmarshal(raw, &ec); err != nil {
+		return nil
+	}
+	return moneyOfSummary(ec.AccountSummary, tenant, account)
+}
+
+// moneyOfSummary is the account's money as an account summary tells it after a debit, nil when it is not the
+// account's.
+func moneyOfSummary(as *engine.AccountSummary, tenant, account string) Money {
+	if as == nil || as.Tenant != tenant || as.AccountID != account {
 		return nil
 	}
 	money := Money{}
-	for _, b := range ec.AccountSummary.BalanceSummaries {
+	for _, b := range as.BalanceSummaries {
 		if b.Type == utils.MetaMonetary {
 			money = append(money, MoneyBalance{Value: b.Value, Expires: b.Expires})
 		}
@@ -950,10 +1048,16 @@ func debitsOf(details any) ([]contract.Debit, error) {
 	if err := json.Unmarshal(raw, &ec); err != nil {
 		return nil, err
 	}
-	if ec.AccountSummary == nil {
-		return nil, nil
+	return debitsOfSummary(ec.AccountSummary), nil
+}
+
+// debitsOfSummary is what a debit took from each monetary balance, from its account summary: each balance's value
+// before less after, in spending order (weight, then id).
+func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
+	if as == nil {
+		return nil
 	}
-	summaries := slices.Clone(ec.AccountSummary.BalanceSummaries)
+	summaries := slices.Clone(as.BalanceSummaries)
 	slices.SortStableFunc(summaries, func(a, b *engine.BalanceSummary) int {
 		if c := cmp.Compare(b.Weight, a.Weight); c != 0 {
 			return c
@@ -977,7 +1081,7 @@ func debitsOf(details any) ([]contract.Debit, error) {
 		}
 		out = append(out, d)
 	}
-	return out, nil
+	return out
 }
 
 // applyCredit adds a credit once per id, first filling the account's balance below zero (the engine fills its

@@ -59,7 +59,7 @@ type flakyEngine struct {
 }
 
 func (f *flakyEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if f.failures > 0 && method == utils.CDRsV2ProcessEvent {
+	if f.failures > 0 && isCharge(method) {
 		f.failures--
 		f.calls = append(f.calls, call{method, args})
 		return errors.New("engine down")
@@ -88,16 +88,13 @@ func readFixture(t *testing.T, name string) []byte {
 func TestHandleRetriesUntilAppliedThenAdvances(t *testing.T) {
 	eng := &flakyEngine{fakeEngine: fakeEngine{cost: 0.1}, failures: 2}
 	pos := &fakePositions{applied: 6}
-	if err := newTestHolder(eng, pos).handle(t.Context(), 6, 7, contract.SubjectUsage,
-		readFixture(t, "usage.json")); err != nil {
+	h := newTestHolder(eng, pos)
+	h.Credit.Store.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
+		Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+	if err := h.handle(t.Context(), 6, 7, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
 		t.Fatal(err)
 	}
-	charges := 0
-	for _, c := range eng.calls {
-		if c.method == utils.CDRsV2ProcessEvent {
-			charges++
-		}
-	}
+	charges := len(eng.charges())
 	if charges != 3 || pos.applied != 7 {
 		t.Fatalf("%d charge attempts, applied %d; want 3 and 7", charges, pos.applied)
 	}
@@ -248,7 +245,7 @@ func TestALineRefreshesThePayersItCharged(t *testing.T) {
 	}
 }
 
-// With PublishRated, the engine's rated records of a message go out with its charges, one per charging request.
+// With PublishRated, the rated records of a message go out with its charges, one per charge.
 func TestHandlePublishesTheRatedRecordsWithTheCharges(t *testing.T) {
 	eng := &fakeEngine{cost: 0.1}
 	pos := &fakePositions{}
@@ -258,15 +255,8 @@ func TestHandlePublishesTheRatedRecordsWithTheCharges(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := h.Credit.Out.(*fakePublisher)
-	requests := 0
-	for _, c := range eng.calls {
-		if c.method == utils.CDRsV2ProcessEvent {
-			requests++
-		}
-	}
-	if len(pub.charges) == 0 || len(pub.rated) != requests {
-		t.Fatalf("%d charges, %d rated records for %d charging requests; want one record per request",
-			len(pub.charges), len(pub.rated), requests)
+	if len(pub.charges) == 0 || len(pub.rated) != len(pub.charges) {
+		t.Fatalf("%d charges, %d rated records; want one record per charge", len(pub.charges), len(pub.rated))
 	}
 	for _, r := range pub.rated {
 		if !strings.HasSuffix(r.ID, "/"+utils.MetaDefault) || !strings.Contains(string(r.Data), `"Cost"`) {

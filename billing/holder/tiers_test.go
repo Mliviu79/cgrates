@@ -5,6 +5,7 @@ package holder
 import (
 	"errors"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -122,9 +123,9 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 			t.Errorf("line %d took %s, want %s", i, got[i].Cost, want)
 		}
 	}
-	// 4.5 in whole units and thousandths, 1 in whole units, the replay as the first
-	if n := len(eng.charges()); n != 5 {
-		t.Errorf("%d places rated, want 5", n)
+	// one exact debit per line, the replay asking the first one again
+	if d := eng.debits(); len(d) != 3 || d[0].Amount != 4.5 || d[1].Amount != 1 || !reflect.DeepEqual(d[0], d[2]) {
+		t.Errorf("debits %+v, want 4.5, 1, then 4.5 again", d)
 	}
 	if got[1].Count != "1000" || got[1].Adjustment != "3.000000000" || got[0].Adjustment != "" ||
 		got[2].Adjustment != "" {
@@ -175,7 +176,7 @@ func TestALineSentAgainChangedIsRefused(t *testing.T) {
 		}
 	}
 	if n := len(eng.charges()); n != rated {
-		t.Errorf("%d places rated after the changed lines, want %d", n, rated)
+		t.Errorf("%d charges asked after the changed lines, want %d", n, rated)
 	}
 	for key, a := range s.Cards.(*fakeCards).accrued {
 		if !strings.Contains(key, "/cost/") && a.Count.Cmp(rat(t, "1500")) != 0 {
@@ -203,7 +204,7 @@ func TestAPackageLineWithinItsBlockTakesNothing(t *testing.T) {
 		}
 	}
 	if n := len(eng.charges()); n != 1 {
-		t.Fatalf("%d lines rated, want only the one starting a block", n)
+		t.Fatalf("%d lines debited, want only the one starting a block", n)
 	}
 }
 

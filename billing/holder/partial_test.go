@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,7 @@ type parentlessEngine struct {
 }
 
 func (e *parentlessEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent && ev.Tenant == e.tenant &&
-		ev.Event[utils.AccountField] == e.account {
+	if tenant, account, ok := chargeTo(method, args); ok && tenant == e.tenant && account == e.account {
 		e.calls = append(e.calls, call{method, args})
 		return utils.ErrAccountNotFound
 	}
@@ -174,12 +174,14 @@ func (e *placeRefusingEngine) Call(ctx context.Context, method string, args, rep
 	return e.fakeEngine.Call(ctx, method, args, reply)
 }
 
-// A charge is debited place by place; one refused after an earlier place was taken leaves that place's money taken:
-// the charge of what was taken is kept (published as partially applied), its tier is not counted, and the outcome is
-// kept: a replay reports the same without asking the engine.
+// A charge started place by place (before amount debits) finishes so; one refused after an earlier place was taken
+// leaves that place's money taken: the charge of what was taken is kept (published as partially applied), its tier
+// is not counted, and the outcome is kept: a replay reports the same without asking the engine.
 func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 	s := tieredState(t, contract.AccumulateCycle)
-	eng := &placeRefusingEngine{place: "3"} // 4.5 is 4 whole units (place 0), then 500 thousandths (place 3)
+	// 4.5 is 4 whole units (place 0), then 500 thousandths (place 3); place 0 was charged before amount debits
+	eng := &placeRefusingEngine{place: "3"}
+	eng.placed, eng.planned = map[string]bool{lineCGRID("c1/llm/text_in/1#0"): true}, true
 	for run := range 2 {
 		var taken []contract.Charge
 		s.Taken = &taken
@@ -192,7 +194,7 @@ func TestAPlaceRefusedAfterAnEarlierPlaceKeepsWhatWasTaken(t *testing.T) {
 		if len(taken) != 1 || taken[0].Key != "c1/llm/text_in/1" || !taken[0].Billed || !taken[0].Partial {
 			t.Fatalf("run %d: taken %+v: want the line's charge of its first place", run, taken)
 		}
-		places := eng.charges()
+		places := eng.places()
 		if run == 1 { // the outcome was kept: the replay asks the engine nothing and reports the same
 			if len(places) != 0 {
 				t.Fatalf("replay asked the engine %d times, want none", len(places))
@@ -235,7 +237,7 @@ func (a *accrueFailsOnce) Accrue(ctx context.Context, key, chargeKey, call strin
 }
 
 // A line whose money was taken and whose tier was not yet counted (the holder stopped in between) is applied again
-// on replay: it asks the engine the same requests, so the engine answers them from their money records and takes
+// on replay: it asks the engine the same request, so the engine answers it from its money record and takes
 // nothing more, and its tier is counted exactly once, at the same amount.
 func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
 	s := tieredState(t, contract.AccumulateCycle)
@@ -257,13 +259,8 @@ func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
 		t.Fatalf("requests %d then %d, want the same", len(firstRequests), len(replay))
 	}
 	for i := range replay {
-		a, b := firstRequests[i].args.(*engine.ArgV1ProcessEvent), replay[i].args.(*engine.ArgV1ProcessEvent)
-		for _, f := range []string{utils.CGRID, utils.OriginID, utils.Usage, utils.Subject, utils.Category,
-			utils.AnswerTime} {
-			if a.Event[f] != b.Event[f] {
-				t.Fatalf("request %d field %s: %v then %v; the engine would not know it as a repeat", i, f,
-					a.Event[f], b.Event[f])
-			}
+		if a, b := firstRequests[i].args, replay[i].args; !reflect.DeepEqual(a, b) {
+			t.Fatalf("request %d: %+v then %+v; the engine would not know it as a repeat", i, a, b)
 		}
 	}
 	if len(charges) != 1 || charges[0].Cost != "4.500000000" {
@@ -286,27 +283,13 @@ func TestALineTakenButNotCountedIsCountedOnceOnReplay(t *testing.T) {
 	}
 }
 
-// unpricedParentEngine has no rating plan for one account's charges: its card lacks the line's row in the engine.
-type unpricedParentEngine struct {
-	fakeEngine
-	tenant, account string
-}
-
-func (e *unpricedParentEngine) Call(ctx context.Context, method string, args, reply any) error {
-	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok && method == utils.CDRsV2ProcessEvent && ev.Tenant == e.tenant &&
-		ev.Event[utils.AccountField] == e.account {
-		e.calls = append(e.calls, call{method, args})
-		return utils.ErrRatingPlanNotFound
-	}
-	return e.fakeEngine.Call(ctx, method, args, reply)
-}
-
 // A line charged to the child whose parent's card then has no price for it keeps the child's charge: it is published,
 // and the line is told unpriced for the parent. Money taken is never dropped as unpriced.
 func TestAParentWithNoPriceKeepsTheChildsCharge(t *testing.T) {
-	eng := &unpricedParentEngine{fakeEngine: fakeEngine{cost: 0.1}, tenant: "platform", account: "acc-acme"}
+	eng := &fakeEngine{}
 	pos := &fakePositions{}
 	h, data := linkedHolder(t, eng, pos)
+	h.Sheets.(*fakeSheets).unpriced["wholesale-acme-2/gpt-4o-mini|text_in"] = true
 	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +331,7 @@ func TestARefusedParentIsNeverChargedByTheSameLineLater(t *testing.T) {
 	}
 	parentAsks := 0
 	for _, c := range eng.charges() {
-		if c.args.(*engine.ArgV1ProcessEvent).Tenant == "platform" {
+		if tenant, _, _ := chargeTo(c.method, c.args); tenant == "platform" {
 			parentAsks++
 		}
 	}
@@ -383,6 +366,7 @@ func TestARefusalAfterOnlyRatingIsAPlainRefusal(t *testing.T) {
 func TestAPartlyTakenChargeAppliedAgainKeepsItsRatedRecord(t *testing.T) {
 	s := tieredState(t, contract.AccumulateCycle)
 	refusing := &placeRefusingEngine{place: "3"}
+	refusing.placed, refusing.planned = map[string]bool{lineCGRID("c1/llm/text_in/1#0"): true}, true
 	for run := range 2 {
 		var taken []contract.Charge
 		s.Taken = &taken

@@ -59,9 +59,12 @@ profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
 # CPU while the holder works through the backlog: per process (cores) and the whole box (vmstat)
 ticks(){ for n in "bin/cgr-billing -nats" "bin/cgr-billing -write-rated" "bin/cgr-engine" redis-server nats-server postgres; do
   t=0; for p in $(pgrep -f "$n"); do t=$((t + $(awk '{print $14 + $15}' /proc/$p/stat 2>/dev/null || echo 0))); done; echo -n "$t "; done; }
+rport=6379; [ "${HOSTNET:-0}" = 1 ] && rport=26379 # inside the container: its own port, or the host's
+rstats(){ docker exec cgrtp-redis redis-cli -p "$rport" info commandstats; }
+rstats > "$out/redis-before.txt"
 cpu0=$(ticks); t0=$(date +%s.%N); (vmstat 1 > "$out/vmstat.log" &)
 ./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
-cpu1=$(ticks); t1=$(date +%s.%N); pkill -f "vmstat 1"
+cpu1=$(ticks); t1=$(date +%s.%N); pkill -f "vmstat 1"; rstats > "$out/redis-after.txt"
 python3 - "$cpu0" "$cpu1" "$t0" "$t1" <<'PY' > "$out/cpu.txt"
 import sys, os
 a=list(map(int,sys.argv[1].split())); b=list(map(int,sys.argv[2].split())); s=float(sys.argv[4])-float(sys.argv[3])

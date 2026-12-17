@@ -70,7 +70,7 @@ func debit(key string, amount float64, places ...string) AmountDebit {
 func testDebitAmountSpendsInOrderThenGoesNegative(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
 	amountAccount(t, dmMoney)
-	got, err := DebitAmount(debit("c1/l1", 2.5))
+	got, err := DebitAmount(debit("c1/l1", 2.5), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,12 +88,20 @@ func testDebitAmountSpendsInOrderThenGoesNegative(t *testing.T, backend string) 
 	if !mapsEqual(taken, map[string]float64{"main": 0, "credit_c": 1.5, "credit_p": 1, "credit_old": 0}) {
 		t.Fatalf("summary tells taken %v", taken)
 	}
-	if _, err := DebitAmount(debit("c1/l2", 11.000001)); err != nil {
+	if _, err := DebitAmount(debit("c1/l2", 11.000001), nil); err != nil {
 		t.Fatal(err)
 	}
 	want = map[string]float64{"main": 0, "credit_c": 0, "credit_p": 0, "credit_old": 5, utils.MetaDefault: -0.500001}
 	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
 		t.Fatalf("balances %v, want %v", b, want)
+	}
+	// an amount finer than the engine's rounding is told as the cost it took: none
+	fine, err := DebitAmount(debit("c1/l3", 0.0000001), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := amountBalances(t, dmMoney); fine.Cost != 0 || !mapsEqual(b, want) {
+		t.Fatalf("finer amount: cost %v, balances %v; want cost 0 and balances %v", fine.Cost, b, want)
 	}
 }
 
@@ -114,14 +122,14 @@ func mapsEqual(a, b map[string]float64) bool {
 func testDebitAmountRepeatIsAnsweredFromItsRecord(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
 	amountAccount(t, dmMoney)
-	first, err := DebitAmount(debit("c1/l1", 1.25))
+	first, err := DebitAmount(debit("c1/l1", 1.25), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DebitAmount(debit("c1/l2", 1)); err != nil {
+	if _, err := DebitAmount(debit("c1/l2", 1), nil); err != nil {
 		t.Fatal(err)
 	}
-	again, err := DebitAmount(debit("c1/l1", 1.25))
+	again, err := DebitAmount(debit("c1/l1", 1.25), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +146,7 @@ func testDebitAmountRepeatIsAnsweredFromItsRecord(t *testing.T, backend string) 
 	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
 		t.Fatalf("balances %v, want %v (2.25 taken once)", b, want)
 	}
-	if _, err := DebitAmount(debit("c1/l1", 1.5)); !errors.Is(err, utils.ErrIDReused) {
+	if _, err := DebitAmount(debit("c1/l1", 1.5), nil); !errors.Is(err, utils.ErrIDReused) {
 		t.Fatalf("the key with another amount: %v, want %v", err, utils.ErrIDReused)
 	}
 }
@@ -158,28 +166,28 @@ func testDebitAmountChargeByPlacesIsNotTakenAgain(t *testing.T, backend string) 
 		t.Fatal(err)
 	}
 	before := amountBalances(t, dmMoney)
-	if _, err := DebitAmount(debit("c1/l1", 1.5, "cgrid-of-place-0", "cgrid-of-place-3")); !errors.Is(err,
+	if _, err := DebitAmount(debit("c1/l1", 1.5, "cgrid-of-place-0", "cgrid-of-place-3"), nil); !errors.Is(err,
 		utils.ErrChargedByPlaces) {
 		t.Fatalf("debit = %v, want %v", err, utils.ErrChargedByPlaces)
 	}
 	if b := amountBalances(t, dmMoney); !mapsEqual(b, before) {
 		t.Fatalf("balances %v, want unchanged %v", b, before)
 	}
-	if _, err := DebitAmount(debit("c1/l2", 1.5, "cgrid-of-other-place-0")); err != nil {
+	if _, err := DebitAmount(debit("c1/l2", 1.5, "cgrid-of-other-place-0"), nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func testDebitAmountRefusesWhatItCannotSpend(t *testing.T, backend string) {
 	_, dmMoney := newMoneyDM(t, backend)
-	if _, err := DebitAmount(debit("c1/l1", 1)); !errors.Is(err, utils.ErrAccountNotFound) {
+	if _, err := DebitAmount(debit("c1/l1", 1), nil); !errors.Is(err, utils.ErrAccountNotFound) {
 		t.Fatalf("missing account: %v", err)
 	}
 	if err := dmMoney.SetAccount(&Account{ID: "cgrates.org:1001", Disabled: true, BalanceMap: map[string]Balances{
 		utils.MetaMonetary: {&Balance{Uuid: "u", ID: "main", Value: 3}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DebitAmount(debit("c1/l1", 1)); !errors.Is(err, utils.ErrAccountDisabled) {
+	if _, err := DebitAmount(debit("c1/l1", 1), nil); !errors.Is(err, utils.ErrAccountDisabled) {
 		t.Fatalf("disabled account: %v", err)
 	}
 }

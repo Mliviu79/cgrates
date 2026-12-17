@@ -46,9 +46,11 @@ type AmountDebited struct {
 // record and is answered from it, and a repeat of the key with another account, category or amount is refused
 // (utils.ErrIDReused). It refuses a missing account (utils.ErrAccountNotFound), a disabled one
 // (utils.ErrAccountDisabled) and an account with shared balances, which it does not spend (utils.ErrNotImplemented).
-// Unlike a rated debit it runs no action triggers and publishes the account to no stats or thresholds.
+// As a rated debit does, it counts what each balance gave in the account's unit counters and runs the account's
+// action triggers, which drops the balances expired by now (rals.remove_expired); unlike one it publishes the account
+// to no stats or thresholds. fltrS is what the triggers' filters are checked with.
 // d.APIOpts may fence the write (utils.OptsMoneyFence). It needs a DataDB that stores money records.
-func DebitAmount(d AmountDebit) (*AmountDebited, error) {
+func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	if d.Key == utils.EmptyString || d.Account == utils.EmptyString {
 		return nil, utils.NewErrMandatoryIeMissing("Key", utils.AccountField)
 	}
@@ -70,7 +72,7 @@ func DebitAmount(d AmountDebit) (*AmountDebited, error) {
 	for i := 0; ; i++ {
 		err = guardian.Guardian.Guard(func() error {
 			var errDebit error
-			out, errDebit = debitAmountLocked(accID, d, req)
+			out, errDebit = debitAmountLocked(accID, d, req, fltrS)
 			return errDebit
 		}, config.CgrConfig().GeneralCfg().LockingTimeout, utils.AccountPrefix+accID)
 		if err == nil || err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
@@ -86,7 +88,7 @@ func placeRecordKey(tenant, account, cgrID string) string {
 		time.Duration(0).String())
 }
 
-func debitAmountLocked(accID string, d AmountDebit, req moneyRequest) (*AmountDebited, error) {
+func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS) (*AmountDebited, error) {
 	if rec, err := dm.GetMoneyRecord(req.Key); err == nil {
 		if err := rec.sameRequest(req); err != nil {
 			return nil, err
@@ -123,7 +125,11 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest) (*AmountDe
 		return nil, utils.ErrAccountDisabled
 	}
 	initial := acc.AsAccountSummary()
-	left := utils.Round(d.Amount, globalRoundingDecimals, utils.MetaRoundingMiddle)
+	// what is taken, and told as the cost, is the amount at the engine's rounding: a finer amount never records a
+	// cost that moved no money
+	amount := utils.Round(d.Amount, globalRoundingDecimals, utils.MetaRoundingMiddle)
+	cc := &CallCost{Category: d.Category, Tenant: d.Tenant, Account: d.Account, Subject: d.Account, Cost: amount}
+	left := amount
 	for _, b := range acc.getBalancesForPrefix(utils.MetaAny, d.Category, utils.MetaMonetary, "", d.At) {
 		if len(b.SharedGroups) != 0 {
 			return nil, utils.ErrNotImplemented
@@ -136,6 +142,7 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest) (*AmountDe
 		}
 		take := min(left, b.GetValue())
 		b.SubtractValue(take)
+		acc.countUnits(take, utils.MetaMonetary, cc, b, fltrS)
 		left = utils.Round(left-take, globalRoundingDecimals, utils.MetaRoundingMiddle)
 		if b.Blocker && left > 0 { // a blocker is the last balance spent, as in a rated debit
 			return nil, utils.ErrInsufficientCreditBalanceBlocker
@@ -143,15 +150,16 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest) (*AmountDe
 	}
 	if left > 0 {
 		acc.GetDefaultMoneyBalance().SubtractValue(left)
+		acc.countUnits(left, utils.MetaMonetary, cc, &Balance{Value: left}, fltrS)
 	}
+	acc.ExecuteActionTriggers(nil, fltrS)
 	summary := acc.AsAccountSummary()
 	summary.SetInitialValue(initial)
-	cc := &CallCost{Category: d.Category, Tenant: d.Tenant, Account: d.Account, Subject: d.Account,
-		Cost: d.Amount, AccountSummary: summary}
+	cc.AccountSummary = summary
 	if err := dm.setAccountsForRequest([]*Account{acc}, req, cc); err != nil {
 		return nil, err
 	}
-	return &AmountDebited{Cost: d.Amount, AccountSummary: summary, Fresh: true}, nil
+	return &AmountDebited{Cost: amount, AccountSummary: summary, Fresh: true}, nil
 }
 
 // moneyRecordsReader is implemented by a DataDB that tells in one request whether any of several money records is

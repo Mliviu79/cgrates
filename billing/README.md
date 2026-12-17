@@ -25,12 +25,16 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 
 - DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.
 - `general.rounding_decimals` at least 9: amounts keep nine decimals. The holder checks it at start.
-- `rals.max_increments` at least 1000: the engine keeps one record per step it rates, and the holder rates at most
-  999 steps per place below whole money units (see "Amounts" below), plus one per whole unit.
-- StorDB on Postgres with `cdrs.store_cdrs` true keeps each rated line (a CDR per place of its amount) in the
-  engine's own database. The DataDB's money records, not the stored CDRs, decide what was charged: a CDR kept from
-  before a Redis crash is brought up to date by the replay, and a CDR that fails to store refunds nothing (the retry
-  is answered from the money record). Upstream refunds in both cases, which on Redis + Postgres loses the charge.
+- `APIerSv1.DebitAmount` (this fork): takes an amount the holder priced, once per charge key, from the account's
+  monetary balances in spending order, below zero on the default balance, counting units and running the account's
+  action triggers as a rated debit does. It refuses an amount whose charge has a money record of a decimal place
+  (`CHARGED_BY_PLACES`, see "Amounts").
+- `rals.max_increments` at least 1000, for charges finished place by place (see "Amounts"): the engine keeps one
+  record per step it rates, at most 999 steps per place below whole money units, plus one per whole unit.
+- The engine stores no CDR of an amount debit: the rated records are the holder's (`-publish-rated` and the rated
+  record writer, see "Charge feed"). The DataDB's money records, not stored CDRs, decide what was charged: a CDR that
+  fails to store refunds nothing (the retry is answered from the money record). Upstream refunds, which on Redis +
+  Postgres loses the charge.
 - Money records are keyed by the request's id and hold the hash of its content: the same request again is answered
   from its record, and a request that reuses an id with other content is refused (`ID_REUSED`), neither charged
   again nor answered as the first. A debit's or refund's id is its account, method, session run (CgrID, RunID) and
@@ -93,12 +97,12 @@ The holder holds no price cards. When a call first needs the prices of a model a
 provider and model, or its rate estimate), the holder asks the system of record on `billing.prices.sheet`
 (request/reply, `contract.SheetRequest` -> `contract.Sheet`) for that one model as the prices stood when the call was
 answered, so a call keeps the prices it started with. A sheet lists the card's price per dimension and the provider's
-base cost per dimension. The holder loads the prices into the engine as one rating plan per dimension under the
-subject `sheet/<id>`, where the id is made from everything the sheet holds, keeps the sheet (`<prefix>sheet:<id>`)
+base cost per dimension. The holder keeps the sheet (`<prefix>sheet:<id>`, the id made from everything it holds)
 and records which sheet the call uses (`<prefix>sheets:<call id>`, kept as long as the call's lines). Calls whose
-models cost the same share one loaded sheet. A dimension a sheet does not price moves no money and publishes a `usage_unpriced` notice (line, provider, model,
+models cost the same share one sheet. The engine prices nothing, so a sheet is loaded into it (one rating plan per
+dimension and place under the subject `sheet/<id>`) only when a charge started place by place needs it. A dimension a sheet does not price moves no money and publishes a `usage_unpriced` notice (line, provider, model,
 dimension, reason) after the message is applied, so the gap is seen instead of silently free. No answer is retried;
-an answer naming an error (an unknown card) refuses the line. A sheet the engine lost is loaded again.
+an answer naming an error (an unknown card) refuses the line.
 
 ## Whose account a call is charged to
 
@@ -109,11 +113,17 @@ checks no producer credential of its own. Call and line ids reach the holder alr
 
 ## Amounts: what each line takes
 
-The holder decides what a line costs; the engine only takes it. Every row of a sheet is loaded as four amount plans,
-one per place of an amount (whole money units, thousandths, millionths, billionths: categories `<dimension>#0`, `#3`,
-`#6`, `#9`), where one engine usage unit is one step of the place. A line's amount is debited place by place, each an
-event of its own (`<charge key>#<place>`), so the money records answer a replay place by place and a line of any size
-takes a few thousand engine records at most.
+The holder decides what a line costs; the engine only takes it. A billed charge is one `APIerSv1.DebitAmount` of its
+amount under its charge key, the line's dimension its category, at the time the line was first applied; a replay is
+answered from its money record. A charge that only prices (the tenant's own key, or a billing method under which the
+line takes no money) asks nothing of the engine; the holder makes its rated record.
+
+Before amount debits a charge was debited place by place (whole money units, thousandths, millionths, billionths:
+categories `<dimension>#0`, `#3`, `#6`, `#9`, each an event `<charge key>#<place>` rated at a plan where one usage
+unit is one step of the place). The amount debit names those places' CGRIDs; the engine refuses it while a money
+record of any of them exists, and the holder finishes such a charge place by place, so a charge started that way,
+whole or in part, is never taken twice. The places check costs one Redis EXISTS per amount debit and can be dropped
+once the money records of place charges have expired (`redisMoneyRecordTTL`).
 
 A line is charged the change it makes to a running total, rounded once to nine decimals, so a measured quantity costs
 the same however it is split into lines:

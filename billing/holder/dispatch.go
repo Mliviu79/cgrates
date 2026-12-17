@@ -90,8 +90,19 @@ func (d *dispatch) err() error {
 }
 
 // submit hands a message to the worker of its trees, or applies it alone when it is a barrier. It waits while the
-// window is full.
+// window is full. Once the dispatch stopped, its error is why (a worker's, as a position moved back), never the
+// cancellation it caused.
 func (d *dispatch) submit(j job) error {
+	if err := d.hand(j); err != nil {
+		if cause := d.err(); cause != nil {
+			return cause
+		}
+		return err
+	}
+	return nil
+}
+
+func (d *dispatch) hand(j job) error {
 	var trees []string
 	if err := d.h.retry(d.ctx, d.h.Log, "find the payers of a message", func(ctx context.Context) error {
 		var err error

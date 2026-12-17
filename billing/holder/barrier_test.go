@@ -3,7 +3,9 @@
 package holder
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -74,5 +76,33 @@ func TestTwoBarriersNamingTheSameTreesInOppositeOrderBothApply(t *testing.T) {
 	}
 	if len(pos.refused) != 0 {
 		t.Fatalf("refused: %+v", pos.refused)
+	}
+}
+
+// failingParents cannot read any parent.
+type failingParents struct{ fakeParents }
+
+func (failingParents) Parent(context.Context, string, string) (*contract.AccountRef, error) {
+	return nil, errors.New("redis unreachable")
+}
+
+// A dispatch a worker stopped because the position moved back reports that from the reading, whatever the reading
+// was doing, so the holder reads the stream again rather than ending as if asked to.
+func TestAStoppedDispatchReportsWhyItStopped(t *testing.T) {
+	h := newTestHolder(&fakeEngine{}, &fakePositions{})
+	h.Parents = failingParents{newFakeParents()}
+	d := h.newDispatch(t.Context(), 0)
+	defer d.stop()
+	data, err := json.Marshal(contract.Credit{V: contract.Version, CreditID: "c1", Tenant: "t", Account: "a",
+		Amount: "1", Source: "topup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond) // while the reading retries the parent's read
+		d.cancel(ErrPositionMoved)
+	}()
+	if err := d.submit(job{seq: 1, subject: contract.SubjectCredit, data: data}); !errors.Is(err, ErrPositionMoved) {
+		t.Fatalf("submit = %v, want %v", err, ErrPositionMoved)
 	}
 }

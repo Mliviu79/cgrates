@@ -212,10 +212,12 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 	if reply.Refused == "" && len(o.lines) != 0 {
 		next.Lines, next.LeaseUntil = o.lines, o.linesUntil
 	}
+	c.prepTake(a, call, &next, known, now)
 	// held now, stored before it is answered: a decision made meanwhile counts it held, and one whose write fails
 	// stays held (unstored) until a write of the call stores it, so no credit counts free that was granted
 	*call = next
 	a.calls[req.CallID] = call
+	a.fresh[req.CallID] = true
 	c.calls.put(ref, call)
 	return grantDecision{reply: reply, write: &next, refreshed: c.refresh(ctx, ref, now)}, nil
 }
@@ -234,6 +236,7 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 		return fmt.Errorf("%w: grant %s is not of call %s", contract.ErrInvalid, rep.GrantID, rep.CallID)
 	}
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	ref, _, call, ok := c.callOf(rep.CallID)
 	if !ok {
@@ -301,4 +304,27 @@ func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *a
 		return math.MaxInt, nil
 	}
 	return int(math.Floor(left)), nil
+}
+
+// prepTake changes what evaluate found of a call's account, and of the parent that pays its wholesale part, by what
+// a grant changed of the call, so the next decision reads them without going over every call again. Under c.mu.
+func (c *Credit) prepTake(a *account, was, next *Call, known bool, now time.Time) {
+	var wasEstimate, wasHeld line
+	if known {
+		wasEstimate, wasHeld = c.estimateLine(a, was, now), was.heldLine(now)
+	}
+	started := !known && next.EndedAt.IsZero()
+	if p := c.live(a, now); p != nil {
+		p.change(now, wasEstimate, c.estimateLine(a, next, now), keysOf(next.Resources), started, callRate(a, next))
+	}
+	payer := payerOf(a, next)
+	if payer == nil || next.WholesaleRate <= 0 {
+		return
+	}
+	if p := c.live(c.accounts[*payer], now); p != nil {
+		w := next.WholesaleRate
+		held := next.heldLine(now)
+		p.change(now, line{v: w * wasHeld.v, s: w * wasHeld.s}, line{v: w * held.v, s: w * held.s, end: held.end},
+			nil, started, w)
+	}
 }

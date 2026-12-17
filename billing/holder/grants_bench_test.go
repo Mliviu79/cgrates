@@ -38,15 +38,27 @@ func BenchmarkGrantDecision(b *testing.B) {
 						_ = f.credit.OnAccount(b.Context(), &contract.Account{V: 1, Tenant: "platform",
 							Account: name, Status: contract.AccountActive, Parent: p})
 					}
-					r := &contract.GrantRequest{V: 1, CallID: "k" + strconv.Itoa(i), Tenant: "platform",
+					r := &contract.GrantRequest{V: 1, CallID: callName(i, 0), Tenant: "platform",
 						Account: name, CardVersion: "c", Rate: "0.01", WholesaleRate: "0.005", WantSeconds: 60}
 					if _, err := f.credit.Grant(b.Context(), r, f.start); err != nil {
 						b.Fatal(err)
 					}
 				}
-				for i := 0; b.Loop(); i++ { // each call asks its next grant in turn
-					req := &contract.GrantRequest{V: 1, CallID: "k" + strconv.Itoa(i%n), Seq: i/n + 1,
-						Tenant: "platform", Account: acc(i % n), CardVersion: "c", Rate: "0.01",
+				// each call asks its next grant in turn; after 60 grants (an hour of 60 s grants) it ends and another
+				// takes its place, outside the time measured
+				for i := 0; b.Loop(); i++ {
+					round, k := i/n, i%n
+					if round > 0 && round%60 == 0 {
+						b.StopTimer()
+						_ = f.credit.OnEnded(b.Context(), &contract.CallEnded{V: 1, CallID: callName(k, round/60-1),
+							EndedAt: f.start, Tenant: "platform", Account: acc(k)})
+						if k == n-1 {
+							_ = f.credit.Tick(b.Context(), f.start)
+						}
+						b.StartTimer()
+					}
+					req := &contract.GrantRequest{V: 1, CallID: callName(k, round/60), Seq: round % 60,
+						Tenant: "platform", Account: acc(k), CardVersion: "c", Rate: "0.01",
 						WholesaleRate: "0.005", WantSeconds: 60}
 					if _, err := f.credit.Grant(b.Context(), req, f.start); err != nil {
 						b.Fatal(err)
@@ -55,4 +67,8 @@ func BenchmarkGrantDecision(b *testing.B) {
 			})
 		}
 	}
+}
+
+func callName(k, generation int) string {
+	return "k" + strconv.Itoa(k) + "g" + strconv.Itoa(generation)
 }

@@ -38,6 +38,8 @@ const DefaultSettleGrace = 24 * time.Hour
 
 // CreditConfig sets how the credit states are derived.
 type CreditConfig struct {
+	// Horizon is how long what evaluate found of an account stands while nothing changes (DefaultHorizon when 0).
+	Horizon time.Duration
 	// GrantWindow is the call time one grant covers for an account with no answered call ended yet; an account with
 	// such calls is granted its average call length instead. An account is low when what it has left would not cover
 	// one more of its grants for each of its running calls and one new call.
@@ -210,6 +212,8 @@ type account struct {
 	// lines is the parent's lines last pushed with the entitlement.
 	lines *contract.ParentLines
 	calls map[string]*Call
+	// prep is what evaluate last found of the account (prepared)
+	prep *prepared
 	// stopping holds the running calls the account's state stops, with the reason and when the stop was last sent:
 	// a call a grant still covers is stopped once its grant runs out, and the stop is sent again every StopAgain
 	// until the call ends or the state recovers (Tick), as a command may be lost on its way.
@@ -217,6 +221,12 @@ type account struct {
 	// told is the state each running call was last told by a command: a call never told runs as admitted (healthy),
 	// or on grants when it asked for one.
 	told map[string]string
+	// toldAll is set once every running call was told for toldState and toldCamps; fresh holds the calls known or
+	// changed since: while the state stays, only they can need a command (tell).
+	toldAll   bool
+	toldState string
+	toldCamps map[string]string
+	fresh     map[string]bool
 	// limitOut is set while the account's call_seconds limits of a day, week or cycle are spent (Max plus Burst):
 	// its state is exhausted for them, not for its credit.
 	limitOut bool
@@ -255,6 +265,8 @@ type Credit struct {
 	kept map[string]map[contract.AccountRef]map[string]float64
 	// writer writes the calls, grouped (callWriter)
 	writer *callWriter
+	// prepGen counts the credit's changes: what evaluate found stands while it is the same (changed)
+	prepGen uint64
 }
 
 // writes is the credit's call writer. Under c.mu.
@@ -268,6 +280,7 @@ func (c *Credit) writes() *callWriter {
 // Load reads the running calls back after a start.
 func (c *Credit) Load(ctx context.Context) error {
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	c.accounts = make(map[contract.AccountRef]*account)
 	c.calls = newCallIndex()
@@ -283,6 +296,7 @@ func (c *Credit) Load(ctx context.Context) error {
 			return err
 		}
 		a.calls[calls[i].CallID] = &calls[i]
+		a.fresh[calls[i].CallID] = true
 		c.calls.put(calls[i].Account, &calls[i])
 	}
 	return nil
@@ -294,7 +308,7 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 		return a, nil
 	}
 	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]stopOrder{},
-		told: map[string]string{}, limitStopped: map[string]bool{}}
+		told: map[string]string{}, limitStopped: map[string]bool{}, fresh: map[string]bool{}}
 	settings, err := c.Store.Settings(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -371,6 +385,7 @@ func (c *Credit) moneyOf(ctx context.Context, ref contract.AccountRef, debited D
 		}
 		if !wasDebited {
 			c.mu.Lock()
+			c.changed()
 			a, ok := c.accounts[ref]
 			var last Money
 			if ok && a.loaded {
@@ -440,6 +455,7 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 		return err
 	}
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -464,6 +480,7 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef, debited D
 		return err
 	}
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -489,6 +506,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		}
 	}
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -512,6 +530,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		return err
 	}
 	a.calls[call.CallID] = &call
+	a.fresh[call.CallID] = true
 	c.calls.put(ref, &call)
 	return c.refresh(ctx, ref, time.Now())
 }
@@ -520,8 +539,9 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 // SettleGrace at most.
 func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
-	ref, _, call, ok := c.callOf(m.CallID)
+	ref, a, call, ok := c.callOf(m.CallID)
 	if !ok {
 		return nil // never answered, or already settled
 	}
@@ -531,6 +551,7 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 		return err
 	}
 	*call = ended
+	a.fresh[m.CallID] = true
 	delete(c.kept, m.CallID) // its holds were let go: what they kept is back in the balance
 	return c.refresh(ctx, ref, time.Now())
 }
@@ -549,6 +570,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return err
 	}
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	ref, a, _, ok := c.callOf(callID)
 	if !ok {
@@ -561,6 +583,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return err
 	}
 	delete(a.calls, callID)
+	delete(a.told, callID)
 	c.calls.drop(callID)
 	delete(c.kept, callID)
 	c.takeMoney(a, money)
@@ -574,6 +597,7 @@ func (c *Credit) OnHeld(left map[heldOf]int64) {
 		return
 	}
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	if c.kept == nil {
 		c.kept = make(map[string]map[contract.AccountRef]map[string]float64)
@@ -644,6 +668,7 @@ func (c *Credit) callOf(callID string) (contract.AccountRef, *account, *Call, bo
 // with budgets into their next budget period.
 func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	c.mu.Lock()
+	c.changed()
 	defer c.mu.Unlock()
 	var errs []error
 	c.pruneSpent(now)
@@ -728,69 +753,227 @@ type scope struct {
 // calls belonging to it. It also returns what the credits alone have left.
 func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (scope,
 	map[string]scope, float64, error) {
-	var acct scope
-	var held, kept float64
-	camp := map[string]*scope{}
-	campHeld := map[string]float64{}
+	p := c.live(a, now)
+	if p == nil {
+		var err error
+		if p, err = c.prepare(ctx, ref, a, now); err != nil {
+			return scope{}, nil, 0, err
+		}
+		a.prep = p
+	}
+	acct, camps, credit := p.at(a, now)
+	return acct, camps, credit, nil
+}
+
+// line is a time function's piece: its value at a time, how much it grows a second from there, and until when.
+type line struct {
+	v, s float64
+	end  time.Time // zero: for good
+}
+
+func (l line) plus(o line) line {
+	return line{v: l.v + o.v, s: l.s + o.s, end: earliest(l.end, o.end)}
+}
+
+// at is the line's value at t, from its value at from.
+func (l line) at(from, t time.Time) float64 { return l.v + l.s*t.Sub(from).Seconds() }
+
+func earliest(a, b time.Time) time.Time {
+	switch {
+	case a.IsZero():
+		return b
+	case b.IsZero() || a.Before(b):
+		return a
+	}
+	return b
+}
+
+// heldLine is heldSeconds as a line from now: what a call holds grows once its grants run out (answered), drops when
+// an unanswered call's setup ends, and stays once it ended.
+func (call *Call) heldLine(now time.Time) line {
+	h := call.heldSeconds(now)
+	switch {
+	case !call.EndedAt.IsZero():
+		return line{v: h}
+	case call.AnsweredAt.IsZero():
+		if !call.SetupUntil.IsZero() && !now.Before(call.SetupUntil) {
+			return line{v: h}
+		}
+		if call.GrantedFrom.IsZero() { // held from now: shrinks until its grants' end
+			if now.Before(call.GrantedUntil) {
+				return line{v: h, s: -1, end: earliest(call.GrantedUntil, call.SetupUntil)}
+			}
+			return line{v: h, end: call.SetupUntil}
+		}
+		return line{v: h, end: call.SetupUntil}
+	case now.Before(call.GrantedUntil):
+		return line{v: h, end: call.GrantedUntil}
+	}
+	return line{v: h, s: 1}
+}
+
+// estimateLine is estimate as a line from now: the larger of the call's rate on its held seconds and its call rate
+// on them less what its charges took, until the two cross.
+func (c *Credit) estimateLine(a *account, call *Call, now time.Time) line {
+	h := call.heldLine(now)
+	low := line{v: call.Rate * h.v, s: call.Rate * h.s, end: h.end}
+	rate := callRate(a, call)
+	high := line{v: rate*h.v - c.took[call.CallID], s: rate * h.s, end: h.end}
+	l := low
+	if high.v > low.v || high.v == low.v && high.s > low.s {
+		l = high
+	}
+	if ds := high.s - low.s; ds != 0 {
+		if cross := (low.v - high.v) / ds; cross > 0 {
+			l.end = earliest(l.end, now.Add(time.Duration(cross*float64(time.Second))))
+		}
+	}
+	return l
+}
+
+// prepared is what evaluate found of an account, as lines in time, kept until anything changes (Credit.changed),
+// one of its lines bends or the horizon ends: a decision reads it at its own time rather than going over every call
+// again, and a grant changes it by what it changed of its call (Credit.prepTake).
+type prepared struct {
+	gen         uint64
+	from, until time.Time
+	held        line // the calls' estimates, and the wholesale part of the calls the account pays for
+	running     float64
+	maxRate     float64
+	kept        float64
+	uses        []budgetUse
+	limitOut    bool
+	camps       map[string]*campPrep
+}
+
+type campPrep struct {
+	held    line
+	running float64
+	maxRate float64
+	uses    []budgetUse
+}
+
+// at is the account's scope, its budgeted resources' and what its credits alone have left, at t.
+func (p *prepared) at(a *account, t time.Time) (scope, map[string]scope, float64) {
+	held := p.held.at(p.from, t)
+	credit := a.balance + p.kept - held
+	left := within(p.uses, held)
+	acct := scope{avail: min(credit, left), lowAvail: min(credit-a.soon, left), running: p.running, maxRate: p.maxRate}
+	if p.limitOut {
+		acct.avail, acct.lowAvail = min(acct.avail, 0), min(acct.lowAvail, 0)
+	}
+	out := make(map[string]scope, len(p.camps))
+	for id, cp := range p.camps {
+		l := within(cp.uses, cp.held.at(p.from, t))
+		out[id] = scope{avail: min(acct.avail, l), lowAvail: min(acct.lowAvail, l), running: cp.running,
+			maxRate: cp.maxRate}
+	}
+	return acct, out, credit
+}
+
+// change counts a call's estimate changing from was to next (both lines from now), within resources, and one call
+// more running when started.
+func (p *prepared) change(now time.Time, was, next line, resources []string, started bool, rate float64) {
+	d := line{v: (next.v - next.s*now.Sub(p.from).Seconds()) - (was.v - was.s*now.Sub(p.from).Seconds()),
+		s: next.s - was.s}
+	p.held = p.held.plus(d)
+	p.until = earliest(p.until, next.end)
+	if started {
+		p.running++
+	}
+	p.maxRate = max(p.maxRate, rate)
+	for _, id := range resources {
+		cp, ok := p.camps[id]
+		if !ok {
+			continue
+		}
+		cp.held = cp.held.plus(d)
+		if started {
+			cp.running++
+		}
+		cp.maxRate = max(cp.maxRate, rate)
+	}
+}
+
+// DefaultHorizon is how long what evaluate found of an account stands at most while nothing changes.
+const DefaultHorizon = time.Second
+
+func (c *Credit) horizon() time.Duration {
+	if c.Config.Horizon > 0 {
+		return c.Config.Horizon
+	}
+	return DefaultHorizon
+}
+
+// changed says the credit's state changed: what evaluate found of every account is worked out again when next asked.
+// Under c.mu.
+func (c *Credit) changed() { c.prepGen++ }
+
+// live is what evaluate found of an account while it stands, else nil.
+func (c *Credit) live(a *account, now time.Time) *prepared {
+	if a == nil || a.prep == nil || a.prep.gen != c.prepGen || now.Before(a.prep.from) || !now.Before(a.prep.until) {
+		return nil
+	}
+	return a.prep
+}
+
+// prepare works out what evaluate needs of an account from every call: its credits less its calls' estimated cost
+// and the call time its grants hold (for a parent, also its children's calls at their wholesale rate), its account
+// budgets, and each budgeted resource's calls and budgets.
+func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (*prepared,
+	error) {
+	p := &prepared{gen: c.prepGen, from: now, until: now.Add(c.horizon()), camps: map[string]*campPrep{}}
 	for _, id := range resourcesOf(a) {
-		camp[id] = &scope{}
+		p.camps[id] = &campPrep{}
 	}
 	for _, call := range a.calls {
-		h := c.estimate(a, call, now)
-		held += h
-		kept += c.keptFor(call.CallID, ref)
+		l := c.estimateLine(a, call, now)
+		p.held = p.held.plus(l)
+		p.kept += c.keptFor(call.CallID, ref)
 		running := 0.0
 		if call.EndedAt.IsZero() {
 			running = 1
 		}
-		acct.running += running
-		acct.maxRate = max(acct.maxRate, callRate(a, call))
+		p.running += running
+		p.maxRate = max(p.maxRate, callRate(a, call))
 		for _, id := range keysOf(call.Resources) {
-			if s, ok := camp[id]; ok {
-				s.running += running
-				s.maxRate = max(s.maxRate, callRate(a, call))
-				campHeld[id] += h
+			if cp, ok := p.camps[id]; ok {
+				cp.running += running
+				cp.maxRate = max(cp.maxRate, callRate(a, call))
+				cp.held = cp.held.plus(l)
 			}
 		}
 	}
 	for _, call := range c.paidBy(ref) {
 		if call.EndedAt.IsZero() {
-			acct.running++
+			p.running++
 		}
-		held += call.WholesaleRate * call.heldSeconds(now)
-		kept += c.keptFor(call.CallID, ref)
-		acct.maxRate = max(acct.maxRate, call.WholesaleRate)
+		h := call.heldLine(now)
+		p.held = p.held.plus(line{v: call.WholesaleRate * h.v, s: call.WholesaleRate * h.s, end: h.end})
+		p.kept += c.keptFor(call.CallID, ref)
+		p.maxRate = max(p.maxRate, call.WholesaleRate)
 	}
-	// credits the calls' holds set aside are still the account's until a line spends them: it is judged as if each
-	// line were debited on its own
-	credit := a.balance + kept - held
-	accountUses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", now)
-	if err != nil {
-		return scope{}, nil, 0, err
+	p.until = earliest(p.until, p.held.end)
+	var err error
+	if p.uses, err = c.budgets(ctx, ref, a, contract.ScopeAccount, "", now); err != nil {
+		return nil, err
 	}
-	left := within(accountUses, held)
-	acct.avail = min(credit, left)
-	acct.lowAvail = min(credit-a.soon, left)
 	seconds, limited, err := c.callSecondsLeft(ctx, ref, a, now, false)
 	if err != nil {
-		return scope{}, nil, 0, err
+		return nil, err
 	}
 	a.limitOut = limited && seconds <= 0
-	if a.limitOut { // the plan's call time is spent: exhausted whatever the credit
-		acct.avail, acct.lowAvail = min(acct.avail, 0), min(acct.lowAvail, 0)
+	p.limitOut = a.limitOut
+	if limited { // call time limits count running calls' time as it passes: worked out again each time
+		p.until = now
 	}
-	out := make(map[string]scope, len(camp))
-	for id, s := range camp {
-		uses, err := c.budgets(ctx, ref, a, contract.ScopeResource, id, now)
-		if err != nil {
-			return scope{}, nil, 0, err
+	for id, cp := range p.camps {
+		if cp.uses, err = c.budgets(ctx, ref, a, contract.ScopeResource, id, now); err != nil {
+			return nil, err
 		}
-		left := within(uses, campHeld[id])
-		s.avail = min(acct.avail, left)
-		s.lowAvail = min(acct.lowAvail, left)
-		out[id] = *s
+		p.until = earliest(p.until, cp.held.end)
 	}
-	return acct, out, credit, nil
+	return p, nil
 }
 
 // paidBy is the calls of other accounts whose wholesale part ref pays (payerOf).
@@ -1150,10 +1333,10 @@ func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[s
 		}
 		return out
 	}
-	for id, call := range a.calls {
+	one := func(id string, call *Call) {
 		if !call.EndedAt.IsZero() {
 			delete(a.told, id)
-			continue
+			return
 		}
 		after := effective(call.Resources)
 		if after != StateExhausted {
@@ -1167,7 +1350,7 @@ func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[s
 			}
 		}
 		if after == before {
-			continue
+			return
 		}
 		a.told[id] = after
 		switch {
@@ -1194,6 +1377,22 @@ func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[s
 			errs = append(errs, c.Out.Command(ctx, call.Account, id, CmdGrantRequired, "credit_low"))
 		}
 	}
+	// while the state the calls were all told stays, only calls known or changed since can need a command
+	if a.toldAll && state == a.toldState && maps.Equal(camps, a.toldCamps) {
+		for id := range a.fresh {
+			if call, ok := a.calls[id]; ok {
+				one(id, call)
+			} else {
+				delete(a.told, id)
+			}
+		}
+	} else {
+		for id, call := range a.calls {
+			one(id, call)
+		}
+	}
+	a.toldAll, a.toldState, a.toldCamps = true, state, camps
+	clear(a.fresh)
 	return errors.Join(errs...)
 }
 

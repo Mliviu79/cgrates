@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -54,11 +55,11 @@ type AmountDebited struct {
 // thresholds and stats rals is connected to, as a rated debit does. fltrS is what the triggers' filters are checked with.
 // d.APIOpts may fence the write (utils.OptsMoneyFence). It needs a DataDB that stores money records.
 func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
-	if d.Key == utils.EmptyString || d.Account == utils.EmptyString {
-		return nil, utils.NewErrMandatoryIeMissing("Key", utils.AccountField)
+	if d.Key == utils.EmptyString || d.Account == utils.EmptyString || d.Tenant == utils.EmptyString || d.At.IsZero() {
+		return nil, utils.NewErrMandatoryIeMissing("Key", utils.AccountField, utils.Tenant, "At")
 	}
-	if d.Amount < 0 {
-		return nil, utils.NewErrMandatoryIeMissing("Amount")
+	if err := checkAmount("Amount", d.Amount, true); err != nil {
+		return nil, err
 	}
 	fence, err := moneyFenceOf(d.APIOpts)
 	if err != nil {
@@ -82,6 +83,25 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 			return out, err
 		}
 	}
+}
+
+// checkAmount refuses an amount that is not a finite number of zero or more, and with whole, one that is not a whole
+// number of the balances' smallest unit (general rounding_decimals): the balance would round it (Balance.SetValue)
+// and the money record would hold another amount than the account moved. A whole amount's shortest form (its money
+// record hash) is then its one canonical form.
+func checkAmount(name string, amount float64, whole bool) error {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
+		return fmt.Errorf("%w: %s %v is not a finite amount of zero or more", utils.ErrInvalidAmount, name, amount)
+	}
+	if !whole {
+		return nil
+	}
+	decimals := config.CgrConfig().GeneralCfg().RoundingDecimals
+	if exact, err := strconv.ParseFloat(strconv.FormatFloat(amount, 'f', decimals, 64), 64); err != nil ||
+		exact != amount {
+		return fmt.Errorf("%w: %s %v has more than %d decimals", utils.ErrInvalidAmount, name, amount, decimals)
+	}
+	return nil
 }
 
 // amountContent is what a debit's money record hash covers: a repeat of the key with any of it other is refused.

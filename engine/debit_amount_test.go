@@ -2,7 +2,9 @@ package engine
 
 import (
 	"errors"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/cgrates/cgrates/config"
 	"github.com/cgrates/cgrates/utils"
@@ -51,7 +53,7 @@ func TestAnAmountWhoseWriteFailsLeavesTheAccountAsItWas(t *testing.T) {
 	if err := dm.SetAccount(acc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "low", Key: "k", Category: "call",
+	if _, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "low", Key: "k", Category: "call", At: time.Now(),
 		Amount: 7}, nil); err == nil {
 		t.Fatal("debit stored although its write failed")
 	}
@@ -113,7 +115,7 @@ func TestAnAmountAskedAgainRunsTheTriggersItsCrashLeftUnrun(t *testing.T) {
 		BalanceMap: map[string]Balances{utils.MetaMonetary: {{Uuid: "m", ID: "m", Value: 10}}}}); err != nil {
 		t.Fatal(err)
 	}
-	d := AmountDebit{Tenant: "cgrates.org", Account: "low", Key: "k", Category: "call", Amount: 7}
+	d := AmountDebit{Tenant: "cgrates.org", Account: "low", Key: "k", Category: "call", Amount: 7, At: time.Now()}
 	if _, err := DebitAmount(d, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +170,7 @@ func TestAnAmountUpToTakesWhatThereIsAndNeverADebt(t *testing.T) {
 			{Uuid: "topup", ID: utils.MetaDefault, Value: 0.03}}}}); err != nil {
 		t.Fatal(err)
 	}
-	d := AmountDebit{Tenant: "cgrates.org", Account: "hold", Key: "hold/c/1", Category: "hold", Amount: 0.1, UpTo: true}
+	d := AmountDebit{Tenant: "cgrates.org", Account: "hold", Key: "hold/c/1", Category: "hold", Amount: 0.1, UpTo: true, At: time.Now()}
 	got, err := DebitAmount(d, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -211,9 +213,30 @@ func TestAnEmptyBlockerStopsAnAmount(t *testing.T) {
 			{Uuid: "topup", ID: utils.MetaDefault, Value: 5}}}}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "blocked", Key: "k", Category: "call", Amount: 1},
+	_, err = DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "blocked", Key: "k", Category: "call", Amount: 1, At: time.Now()},
 		nil)
 	if !errors.Is(err, utils.ErrInsufficientCreditBalanceBlocker) {
 		t.Fatalf("an empty blocker: %v, want %v", err, utils.ErrInsufficientCreditBalanceBlocker)
+	}
+}
+
+// An amount the balances cannot keep exactly is refused, never rounded: not finite, below zero, or finer than the
+// balances' smallest unit (general rounding_decimals).
+func TestAnAmountTheBalancesCannotKeepIsRefused(t *testing.T) {
+	decimals := config.CgrConfig().GeneralCfg().RoundingDecimals
+	finer := 1 / math.Pow10(decimals+1)
+	for _, amount := range []float64{math.NaN(), math.Inf(1), -0.5, finer} {
+		if err := checkAmount("Amount", amount, true); !errors.Is(err, utils.ErrInvalidAmount) {
+			t.Errorf("amount %v: %v, want %v", amount, err, utils.ErrInvalidAmount)
+		}
+	}
+	for _, amount := range []float64{0, 0.5, 1 / math.Pow10(decimals), 1234 + 3/math.Pow10(decimals), 2e9} {
+		if err := checkAmount("Amount", amount, true); err != nil {
+			t.Errorf("amount %v: %v", amount, err)
+		}
+	}
+	if _, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: "low", Key: "nan", Amount: math.NaN(),
+		At: time.Now()}, nil); !errors.Is(err, utils.ErrInvalidAmount) {
+		t.Errorf("debit of NaN: %v, want %v", err, utils.ErrInvalidAmount)
 	}
 }

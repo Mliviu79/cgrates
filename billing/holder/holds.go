@@ -341,7 +341,7 @@ func takeHeld(ctx context.Context, eng Engine, st state, m *contract.Usage, bill
 			Key: "hold/" + m.CallID + "/" + m.Dimension + "/" + strconv.Itoa(next), Category: m.Dimension,
 			Amount: float64(max(st.HoldAmount, billionths)) / amountScale, UpTo: true, At: applied},
 			&out); err != nil {
-			if noAccount(err) || unspendable(err) {
+			if noAccount(err) || unspendable(err) || invalidAmount(err) {
 				return nil, 0, fmt.Errorf("%w: hold part %d of call %s: account %s/%s: %v", errRefused, next,
 					m.CallID, tenant, account, err)
 			}

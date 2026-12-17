@@ -77,6 +77,12 @@ func idReused(v any) bool {
 	return strings.Contains(s, utils.ErrIDReused.Error()) || strings.Contains(s, utils.ErrMoneyRecordAltered.Error())
 }
 
+// invalidAmount tells whether the engine refused an amount it cannot keep exactly (not finite, below zero, or finer
+// than its balances' smallest unit): asked again, it is refused again.
+func invalidAmount(v any) bool {
+	return strings.Contains(fmt.Sprint(v), utils.ErrInvalidAmount.Error())
+}
+
 // state is what the holder keeps beside the engine's money.
 type state struct {
 	Parents Parents
@@ -840,7 +846,7 @@ func debitAmount(ctx context.Context, eng Engine, tenant, account, key, category
 	switch {
 	case err != nil && noAccount(err):
 		return 0, nil, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
-	case err != nil && (idReused(err) || unspendable(err)):
+	case err != nil && (idReused(err) || unspendable(err) || invalidAmount(err)):
 		return 0, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	case err != nil:
 		return 0, nil, nil, err

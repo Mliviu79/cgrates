@@ -87,6 +87,41 @@ func (r *RedisCredit) DeleteCall(ctx context.Context, c Call, keep time.Duration
 	return nil
 }
 
+func (r *RedisCredit) authorizationKey(a contract.AccountRef, session string, seq int) string {
+	return r.Prefix + "authz:" + a.Tenant + ":" + a.Account + ":" + session + ":" + strconv.Itoa(seq)
+}
+
+// Authorization implements CreditStore: kept under Prefix+"authz:"+tenant+":"+account+":"+session+":"+seq.
+func (r *RedisCredit) Authorization(ctx context.Context, a contract.AccountRef, session string, seq int) (
+	*Authorization, error) {
+	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.authorizationKey(a, session, seq)).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var z Authorization
+	if err := json.Unmarshal([]byte(s), &z); err != nil {
+		return nil, fmt.Errorf("authorization %s/%d: %w", session, seq, err)
+	}
+	return &z, nil
+}
+
+// PutAuthorization implements CreditStore.
+func (r *RedisCredit) PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
+	z Authorization, keep time.Duration) error {
+	b, err := json.Marshal(z)
+	if err != nil {
+		return err
+	}
+	set := r.Client.B().Set().Key(r.authorizationKey(a, session, seq)).Value(string(b))
+	if keep > 0 {
+		return r.Client.Do(ctx, set.Px(keep).Build()).Error()
+	}
+	return r.Client.Do(ctx, set.Build()).Error()
+}
+
 // Decided implements CreditStore.
 func (r *RedisCredit) Decided(ctx context.Context, a contract.AccountRef, callID string, seq int) (*Decision, error) {
 	s, err := r.Client.Do(ctx, r.Client.B().Hget().Key(r.decidedKey(a, callID)).Field(strconv.Itoa(seq)).Build()).

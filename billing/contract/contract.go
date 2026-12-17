@@ -903,7 +903,26 @@ const (
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
 	// RefusedLimit: a reservation's quantity, or a grant's call time, is past a limit's Max plus its Burst.
 	RefusedLimit = "limit_exhausted"
+	// RefusedLines: the account, or a parent it runs within, has no line left (Authorize).
+	RefusedLines = "lines_exhausted"
+	// RefusedLinesUnconfigured: the account or a parent was never given lines (Authorize); logged by billing.
+	RefusedLinesUnconfigured = "lines_unconfigured"
+	// RefusedExpired: an authorization left pending past its setup window (Authorize asked again).
+	RefusedExpired = "expired"
 )
+
+// SubjectAuthorize is request/reply, answered by the active holder only: a session (a GrantRequest's CallID) asks to
+// start, holding a line of its account and of each parent and its first grant of credit, or neither. The key is
+// (tenant, account, CallID, Seq) with the content: the same key and content get the first answer, other content is
+// refused.
+const SubjectAuthorize = "billing.authorize"
+
+// AuthorizeReply is a session's authorization: its grant, and until when its line is held while it does not start
+// (SetupUntil). Refused says why it was not authorized; no line and no credit are then held.
+type AuthorizeReply struct {
+	GrantReply
+	SetupUntil time.Time `json:"setup_until,omitzero"`
+}
 
 // GrantRequest asks for call time on an account in the low state; the key is (CallID, Seq).
 type GrantRequest struct {

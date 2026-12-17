@@ -436,6 +436,10 @@ var (
 	grants, _ = telemetry.Meter().Int64Counter("billing.holder.grants",
 		metric.WithDescription("Grant requests, by result: granted, refused or unanswered."),
 		metric.WithUnit("{request}"))
+	// authorizeds counts Authorize requests by result: authorized, refused or unanswered.
+	authorizeds, _ = telemetry.Meter().Int64Counter("billing.holder.authorizations",
+		metric.WithDescription("Authorize requests, by result: authorized, refused or unanswered."),
+		metric.WithUnit("{request}"))
 	// unsettled counts the answered calls let go before their duration line was charged (CreditConfig.SettleGrace).
 	unsettled, _ = telemetry.Meter().Int64Counter("billing.holder.calls.unsettled",
 		metric.WithDescription("Answered calls whose estimate stopped counting before their duration line was charged."),
@@ -457,12 +461,21 @@ func (h *Holder) state() state {
 		Accumulations: &h.accumulations}
 }
 
+// lines logs what renewing or letting go of a session's lines failed with: a renewal failed leaves the lines to
+// lapse at the end of their lease, a release failed at the end of their lease, so applying the message goes on.
+func (h *Holder) lines(ctx context.Context, what, callID string, err error) {
+	if err != nil {
+		h.Log.WarnContext(ctx, "session lines not "+what, "call", callID, "error", err)
+	}
+}
+
 // credit tells the credit states what msg changed; charges are the charges applying it made.
 // debited is what the message's debits left accounts with (state.Money); nil reads every balance from the engine.
 func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge, debited Debited) error {
 	switch m := msg.(type) {
 	case *contract.Usage:
-		if m.Dimension == contract.DimensionCallSeconds {
+		if m.Dimension == contract.DimensionCallSeconds { // the call is over: its lines go, its estimate settles
+			h.lines(ctx, "let go", m.CallID, h.Credit.Finish(ctx, m.CallID))
 			if err := h.Credit.OnSettled(ctx, m.CallID, debited); err != nil {
 				return err
 			}
@@ -475,6 +488,9 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 			if c.Billed && c.LineID == m.LineID && !slices.Contains(refs, ref) {
 				refs = append(refs, ref)
 			}
+		}
+		if m.CallID != "" && m.Dimension != contract.DimensionCallSeconds { // a sign of the session
+			h.lines(ctx, "renew", m.CallID, h.Credit.Renew(ctx, m.CallID, time.Now()))
 		}
 		for i, ref := range refs {
 			known := debited
@@ -496,8 +512,12 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 	case *contract.Account:
 		return h.Credit.OnAccount(ctx, m)
 	case *contract.CallAnswered:
-		return h.Credit.OnAnswered(ctx, m)
+		if err := h.Credit.OnAnswered(ctx, m); err != nil {
+			return err
+		}
+		h.lines(ctx, "renew", m.CallID, h.Credit.Renew(ctx, m.CallID, time.Now())) // its session lease starts
 	case *contract.CallEnded:
+		h.lines(ctx, "let go", m.CallID, h.Credit.Finish(ctx, m.CallID))
 		if err := h.Credit.OnEnded(ctx, m); err != nil {
 			return err
 		}
@@ -592,6 +612,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		if err == nil && reply.Refused == "" {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 			reply, err = grant(callCtx, h.Engine, h.state(), h.Credit, req, time.Now())
+			if err == nil && reply.Refused == "" { // a sign of the session
+				h.lines(ctx, "renew", req.CallID, h.Credit.Renew(callCtx, req.CallID, time.Now()))
+			}
 			cancel()
 		}
 		if err != nil {
@@ -611,6 +634,42 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	}))
 	if err != nil {
 		return nil, fmt.Errorf("answer grants: %w", err)
+	}
+	authorizations, err := h.Conn.Subscribe(contract.SubjectAuthorize, apart(func(m *nats.Msg) {
+		ctx, span := telemetry.Received(ctx, "authorize", m.Header)
+		defer span.End()
+		reply := contract.AuthorizeReply{GrantReply: contract.GrantReply{V: contract.Version}}
+		req, err := contract.DecodeGrantRequest(m.Data)
+		if err != nil {
+			h.Log.WarnContext(ctx, "authorize request refused", "error", err)
+			reply.Refused, err = contract.RefusedInvalid, nil
+		}
+		if err == nil && reply.Refused == "" {
+			if h.Credit.Lines == nil {
+				reply.Refused, err = contract.RefusedLinesUnconfigured, errors.New("lines are not counted by this holder")
+			} else {
+				callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+				reply, err = authorize(callCtx, h.Engine, h.state(), h.Credit, req, time.Now())
+				cancel()
+			}
+		}
+		if err != nil {
+			telemetry.Fail(span, err)
+			h.Log.ErrorContext(ctx, "authorize request failed", "error", err)
+			if reply.Refused == "" {
+				authorizeds.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "unanswered")))
+				return // no answer: the caller asks again, and the authorization carries on
+			}
+		}
+		result := "authorized"
+		if reply.Refused != "" {
+			result = "refused"
+		}
+		authorizeds.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+		h.respond(m, reply)
+	}))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("answer authorizations: %w", err), grantSub.Unsubscribe())
 	}
 	reports, err := h.Conn.Subscribe(contract.SubjectGrantReport, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "grant report", m.Header)
@@ -634,7 +693,8 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
 	}))
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grantSub.Unsubscribe())
+		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grantSub.Unsubscribe(),
+			authorizations.Unsubscribe())
 	}
 	reserves, err := h.Conn.Subscribe(contract.SubjectReserve, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "reserve", m.Header)
@@ -656,7 +716,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	}))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer reservations: %w", err), grantSub.Unsubscribe(),
-			reports.Unsubscribe())
+			authorizations.Unsubscribe(), reports.Unsubscribe())
 	}
 	releases, err := h.Conn.Subscribe(contract.SubjectRelease, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "release", m.Header)
@@ -678,9 +738,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	}))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer releases: %w", err), grantSub.Unsubscribe(),
-			reports.Unsubscribe(), reserves.Unsubscribe())
+			authorizations.Unsubscribe(), reports.Unsubscribe(), reserves.Unsubscribe())
 	}
-	return []*nats.Subscription{grantSub, reports, reserves, releases}, nil
+	return []*nats.Subscription{grantSub, authorizations, reports, reserves, releases}, nil
 }
 
 func (h *Holder) respond(m *nats.Msg, body any) {

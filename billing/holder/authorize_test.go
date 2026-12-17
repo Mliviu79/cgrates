@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package holder
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/cgrates/cgrates/billing/contract"
+)
+
+// fakeLines counts lines as EngineLines does: a claim is taken only when every account of its chain has room, and a
+// session claiming again holds its line once.
+type fakeLines struct {
+	limits map[contract.AccountRef]int
+	held   map[contract.AccountRef]map[string]time.Time // session -> until
+	now    func() time.Time
+	claims int
+}
+
+func newFakeLines(now func() time.Time) *fakeLines {
+	return &fakeLines{limits: map[contract.AccountRef]int{}, held: map[contract.AccountRef]map[string]time.Time{},
+		now: now}
+}
+
+func (l *fakeLines) Set(_ context.Context, a contract.AccountRef, lines *int) error {
+	l.limits[a] = -1
+	if lines != nil {
+		l.limits[a] = *lines
+	}
+	return nil
+}
+
+func (l *fakeLines) inUse(a contract.AccountRef, except string) int {
+	n := 0
+	for s, until := range l.held[a] {
+		if s != except && until.After(l.now()) {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *fakeLines) Claim(_ context.Context, chain []contract.AccountRef, session string, ttl time.Duration) error {
+	l.claims++
+	for _, a := range chain {
+		limit, ok := l.limits[a]
+		if !ok {
+			return errLinesUnconfigured
+		}
+		if limit >= 0 && l.inUse(a, session)+1 > limit {
+			return errLinesFull
+		}
+	}
+	for _, a := range chain {
+		if l.held[a] == nil {
+			l.held[a] = map[string]time.Time{}
+		}
+		l.held[a][session] = l.now().Add(ttl)
+	}
+	return nil
+}
+
+func (l *fakeLines) Release(_ context.Context, chain []contract.AccountRef, session string) error {
+	for _, a := range chain {
+		delete(l.held[a], session)
+	}
+	return nil
+}
+
+func authorizeFixture(t *testing.T, balance float64, lines int) (*creditFixture, *fakeLines, *time.Time) {
+	t.Helper()
+	f := newCreditFixture(t)
+	now := f.start
+	fl := newFakeLines(func() time.Time { return now })
+	f.credit.Lines = fl
+	f.credit.Config.SessionLease = 10 * time.Minute
+	f.eng.balances["platform/a"] = balance
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Concurrency: &lines}); err != nil {
+		t.Fatal(err)
+	}
+	return f, fl, &now
+}
+
+func authorizeRequest(session string, want int) *contract.GrantRequest {
+	r := grantRequest(0, want)
+	r.CallID = session
+	return r
+}
+
+// An authorized session holds a line until its setup ends and its first grant; asked again it gets the same answer
+// and holds no second line. Past the account's lines a session is refused and holds no credit.
+func TestAuthorizeHoldsALineAndAGrantOrNeither(t *testing.T) {
+	f, fl, now := authorizeFixture(t, 10, 1)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	first, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now)
+	if err != nil || first.Refused != "" || first.GrantedSeconds != 60 ||
+		!first.SetupUntil.Equal(now.Add(testCreditConfig.SetupWindow)) {
+		t.Fatalf("authorize %+v (%v), want 60 s and the line until the setup ends", first, err)
+	}
+	if fl.inUse(ref, "") != 1 {
+		t.Fatalf("%d lines held, want 1", fl.inUse(ref, ""))
+	}
+	again, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now)
+	if err != nil || again != first || fl.claims != 1 {
+		t.Fatalf("asked again %+v (%v), %d claims: want the first answer and no second claim", again, err, fl.claims)
+	}
+	if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 30), *now); !errors.Is(err,
+		ErrGrantReused) || r.Refused != contract.RefusedInvalid {
+		t.Fatalf("other content %+v (%v), want refused invalid", r, err)
+	}
+	full, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s2", 60), *now)
+	if err != nil || full.Refused != contract.RefusedLines {
+		t.Fatalf("a second session on one line %+v (%v), want %s", full, err, contract.RefusedLines)
+	}
+	if _, ok := f.credit.accounts[ref].calls["s2"]; ok {
+		t.Fatal("a session refused a line holds credit")
+	}
+}
+
+// A session refused credit gives its line back; one whose account's parent was never given lines is refused.
+func TestAuthorizeRefusedCreditGivesTheLineBack(t *testing.T) {
+	f, fl, now := authorizeFixture(t, 0, 3)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now)
+	if err != nil || r.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("no credit %+v (%v), want %s", r, err, contract.RefusedInsufficientCredit)
+	}
+	if fl.inUse(ref, "") != 0 {
+		t.Fatal("a session refused credit still holds its line")
+	}
+	f.parents[ref] = contract.AccountRef{Tenant: "platform", Account: "never-set"}
+	f.eng.balances["platform/a"] = 10
+	r, err = authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s2", 60), *now)
+	if !errors.Is(err, errLinesUnconfigured) || r.Refused != contract.RefusedLinesUnconfigured {
+		t.Fatalf("parent without lines %+v (%v), want %s", r, err, contract.RefusedLinesUnconfigured)
+	}
+}
+
+// An authorization a crash left pending is carried on by the request asked again within its setup window; past it,
+// the request is told it expired and nothing is held.
+func TestAPendingAuthorizationIsCarriedOnOrExpires(t *testing.T) {
+	f, fl, now := authorizeFixture(t, 10, 2)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	for _, s := range []string{"s1", "s2"} {
+		h, _ := grantHash(authorizeRequest(s, 60))
+		if err := f.credit.Store.PutAuthorization(t.Context(), ref, s, 0, Authorization{Hash: h,
+			State: authorizationPending, At: *now}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), now.Add(time.Second))
+	if err != nil || r.Refused != "" || r.GrantedSeconds != 60 {
+		t.Fatalf("carried on %+v (%v), want authorized", r, err)
+	}
+	late := now.Add(testCreditConfig.SetupWindow)
+	*now = late
+	r, err = authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s2", 60), late)
+	if err != nil || r.Refused != contract.RefusedExpired {
+		t.Fatalf("pending past its setup %+v (%v), want %s", r, err, contract.RefusedExpired)
+	}
+	if _, held := fl.held[ref]["s2"]; held {
+		t.Fatal("an expired authorization holds a line")
+	}
+}
+
+// A started session's lines are held for its lease from its answer, renewed by signs of it once half is left, and
+// let go when it ends.
+func TestASessionsLinesFollowItsLease(t *testing.T) {
+	f, fl, now := authorizeFixture(t, 10, 1)
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now); err != nil ||
+		r.Refused != "" {
+		t.Fatalf("authorize %+v (%v)", r, err)
+	}
+	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "s1", Tenant: "platform",
+		Account: "a", CardVersion: "c", Rate: "0.01", AnsweredAt: *now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.Renew(t.Context(), "s1", *now); err != nil {
+		t.Fatal(err)
+	}
+	if until := fl.held[ref]["s1"]; !until.Equal(now.Add(10 * time.Minute)) {
+		t.Fatalf("line held until %v once answered, want the session lease from the answer", until)
+	}
+	claims := fl.claims
+	if err := f.credit.Renew(t.Context(), "s1", now.Add(time.Minute)); err != nil || fl.claims != claims {
+		t.Fatalf("renewed with most of the lease left (%v, %d claims)", err, fl.claims-claims)
+	}
+	start := *now
+	*now = start.Add(6 * time.Minute)
+	if err := f.credit.Renew(t.Context(), "s1", *now); err != nil {
+		t.Fatal(err)
+	}
+	if until := fl.held[ref]["s1"]; !until.Equal(start.Add(16 * time.Minute)) {
+		t.Fatalf("line held until %v, want renewed from the sign past half its lease", until)
+	}
+	if err := f.credit.Finish(t.Context(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if fl.inUse(ref, "") != 0 {
+		t.Fatal("an ended session still holds its line")
+	}
+}

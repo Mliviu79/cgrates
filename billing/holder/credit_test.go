@@ -34,6 +34,8 @@ type fakeCreditStore struct {
 	callTime map[contract.AccountRef]CallStats
 	// decided are the decisions of calls let go, by tenant:account:call/seq
 	decided map[string]Decision
+	// authorizations are the sessions' authorizations, by tenant:account:session/seq
+	authorizations map[string]Authorization
 }
 
 func newFakeCreditStore() *fakeCreditStore {
@@ -102,6 +104,23 @@ func (s *fakeCreditStore) DeleteCall(_ context.Context, c Call, _ time.Duration)
 		s.decided[c.Account.Tenant+":"+c.Account.Account+":"+c.CallID+"/"+strconv.Itoa(seq)] = d
 	}
 	delete(s.calls, c.CallID)
+	return nil
+}
+
+func (s *fakeCreditStore) Authorization(_ context.Context, a contract.AccountRef, session string, seq int) (
+	*Authorization, error) {
+	if z, ok := s.authorizations[a.Tenant+":"+a.Account+":"+session+"/"+strconv.Itoa(seq)]; ok {
+		return &z, nil
+	}
+	return nil, nil
+}
+
+func (s *fakeCreditStore) PutAuthorization(_ context.Context, a contract.AccountRef, session string, seq int,
+	z Authorization, _ time.Duration) error {
+	if s.authorizations == nil {
+		s.authorizations = map[string]Authorization{}
+	}
+	s.authorizations[a.Tenant+":"+a.Account+":"+session+"/"+strconv.Itoa(seq)] = z
 	return nil
 }
 

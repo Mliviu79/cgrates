@@ -34,6 +34,7 @@ type config struct {
 	redisDB                                       int
 	callTimeout, maxBackoff                       time.Duration
 	replayHorizon, retentionMargin                time.Duration
+	countLines                                    bool
 	hold                                          float64
 	accountLanes                                  bool
 	workers, window                               int
@@ -87,6 +88,10 @@ func main() {
 	flag.DurationVar(&c.credit.SetupWindow, "setup-window", 2*time.Minute,
 		"how long a call granted before its answer holds its grants while it is not known answered")
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
+	flag.DurationVar(&c.credit.SessionLease, "session-lease", 10*time.Minute,
+		"how long a started session holds its lines without a sign of it (its answer, a grant, a usage line)")
+	flag.BoolVar(&c.countLines, "count-lines", false,
+		"count accounts' lines in the engine's ResourceS and answer billing.authorize (the engine must run ResourceS)")
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", holder.DefaultSettleGrace, "longest an ended call's estimated cost counts while its duration line is not charged")
 	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")
 	flag.DurationVar(&c.tickEvery, "tick", time.Second, "how often running calls are checked against their credit")
@@ -291,6 +296,10 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		holds = &holder.RedisHolds{Client: rc, Prefix: c.prefix,
 			Keep: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin)}
 	}
+	var lines holder.Lines
+	if c.countLines {
+		lines = &holder.EngineLines{Engine: eng}
+	}
 	h := &holder.Holder{
 		Fence:      fence,
 		Stream:     stream,
@@ -305,7 +314,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
 			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix},
-			Out:      out},
+			Out:      out, Lines: lines},
 		Conn:         nc,
 		PublishRated: c.publishRated,
 		TickEvery:    c.tickEvery,

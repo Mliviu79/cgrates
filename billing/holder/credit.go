@@ -47,6 +47,9 @@ type CreditConfig struct {
 	// SetupWindow is how long a call granted before its answer holds its grants while it is not known answered: a
 	// call that rang out, or whose end was lost, gives them back then. Its granted time runs from its answer.
 	SetupWindow time.Duration
+	// SessionLease is how long a started session holds its lines without a sign of it (its answer, a grant, a usage
+	// line): a consumer that stops without ending it gives them back then.
+	SessionLease time.Duration
 	// SettleGrace is the longest an answered call's estimated cost counts after it ended while its duration line is not
 	// charged yet (OnSettled): a backlog of usage never frees credit the calls took. A call let go unsettled is counted
 	// (billing.holder.calls.unsettled). A call that ended unanswered holds nothing and is let go at once.
@@ -83,6 +86,10 @@ type Call struct {
 	Counted bool `json:"counted,omitempty"`
 	// Grants are the replies already given, by request sequence, so a repeated request gets the same grant.
 	Grants map[int]contract.GrantReply `json:"grants,omitempty"`
+	// Lines are the accounts whose lines the call holds (Authorize): its account first, then each parent.
+	Lines []contract.AccountRef `json:"lines,omitempty"`
+	// LeaseUntil is until when its lines are held (CreditConfig.SessionLease, renewed by signs of the call).
+	LeaseUntil time.Time `json:"lease_until,omitzero"`
 	// GrantHashes are the content hashes of the requests Grants answered (grantHash): a sequence asked again with
 	// other content is refused, not answered with the old reply.
 	GrantHashes map[int]string `json:"grant_hashes,omitempty"`
@@ -127,6 +134,11 @@ type CreditStore interface {
 	DeleteCall(ctx context.Context, c Call, keep time.Duration) error
 	// Decided reads the decision a grant of a call let go was answered with; nil for none.
 	Decided(ctx context.Context, a contract.AccountRef, callID string, seq int) (*Decision, error)
+	// Authorization reads a session's authorization (Authorize) by its key; nil for none.
+	Authorization(ctx context.Context, a contract.AccountRef, session string, seq int) (*Authorization, error)
+	// PutAuthorization keeps a session's authorization for keep (0: for good).
+	PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int, z Authorization,
+		keep time.Duration) error
 	Settings(ctx context.Context, a contract.AccountRef) (*Settings, error)
 	PutSettings(ctx context.Context, a contract.AccountRef, s Settings) error
 	// Spent reads what was spent against a budget in one period.
@@ -221,6 +233,8 @@ type Credit struct {
 	Store   CreditStore
 	Parents Parents
 	Out     Publisher
+	// Lines counts the lines of accounts and their parents: given from account messages, claimed by Authorize.
+	Lines Lines
 	// Stamps gives each call's stamp, for the parent stamped on it; without it a call's parent is its account's
 	// parent when the call is first seen.
 	Stamps interface {
@@ -400,6 +414,11 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	if err := c.Store.PutSettings(ctx, ref, s); err != nil {
 		return err
 	}
+	if c.Lines != nil {
+		if err := c.Lines.Set(ctx, ref, m.Concurrency); err != nil {
+			return err
+		}
+	}
 	// parent and balance are read before the credit is locked, as in OnMoney: an account message is applied by its
 	// tree's worker alone, so nothing else changes them in between.
 	parent, err := c.Parents.Parent(ctx, ref.Tenant, ref.Account)
@@ -472,6 +491,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
 		call.GrantHashes = granted.GrantHashes
+		call.Lines, call.LeaseUntil = granted.Lines, granted.LeaseUntil
 		// the time it was granted runs from its answer, not from when it was asked for during setup
 		if span := granted.GrantedUntil.Sub(granted.GrantedFrom); granted.AnsweredAt.IsZero() && span > 0 &&
 			m.AnsweredAt.Add(span).After(call.GrantedUntil) {

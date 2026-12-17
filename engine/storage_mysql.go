@@ -66,7 +66,10 @@ func AppendToMysqlDSNOpts(opts map[string]string) string {
 func (msqlS *MySQLStorage) SetVersions(vrs Versions, overwrite bool) (err error) {
 	tx := msqlS.db.Begin()
 	if overwrite {
-		tx.Table(utils.TBLVersions).Delete(nil)
+		if err = tx.Table(utils.TBLVersions).Delete(nil).Error; err != nil {
+			tx.Rollback()
+			return
+		}
 	}
 	for key, val := range vrs {
 		vrModel := &TBLVersion{Item: key, Version: val}
@@ -78,8 +81,7 @@ func (msqlS *MySQLStorage) SetVersions(vrs Versions, overwrite bool) (err error)
 			}
 		}
 	}
-	tx.Commit()
-	return
+	return tx.Commit().Error
 }
 
 func (msqlS *MySQLStorage) extraFieldsExistsQry(field string) string {

@@ -69,7 +69,10 @@ type PostgresStorage struct {
 func (poS *PostgresStorage) SetVersions(vrs Versions, overwrite bool) (err error) {
 	tx := poS.db.Begin()
 	if overwrite {
-		tx.Table(utils.TBLVersions).Delete(nil)
+		if err = tx.Table(utils.TBLVersions).Delete(nil).Error; err != nil {
+			tx.Rollback()
+			return
+		}
 	}
 	for key, val := range vrs {
 		vrModel := &TBLVersion{Item: key, Version: val}
@@ -85,8 +88,7 @@ func (poS *PostgresStorage) SetVersions(vrs Versions, overwrite bool) (err error
 			return
 		}
 	}
-	tx.Commit()
-	return
+	return tx.Commit().Error
 }
 
 func (poS *PostgresStorage) extraFieldsExistsQry(field string) string {

@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"syscall"
@@ -33,6 +34,7 @@ type config struct {
 	redisDB                                       int
 	callTimeout, maxBackoff, grantWait            time.Duration
 	replayHorizon, retentionMargin                time.Duration
+	hold                                          float64
 	workers, window                               int
 	entitleBucket                                 string
 	credit                                        holder.CreditConfig
@@ -72,6 +74,8 @@ func main() {
 		"how long after the stream's own retention a message can come back to be applied (restored backups, kept refusals applied by hand); added to it")
 	flag.DurationVar(&c.retentionMargin, "retention-margin", holder.DefaultRetentionMargin,
 		"room added to the stream retention and replay horizon before the engine may forget a money record or the holder a counted line")
+	flag.Float64Var(&c.hold, "hold", 0,
+		"least money a call holds ahead of its billed lines at once (0: each billed line is its own debit)")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.DurationVar(&c.grantWait, "grant-wait", holder.DefaultGrantWait,
@@ -278,15 +282,22 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them
 	fence := &holder.Fence{Client: rc, Key: c.prefix + "fence"}
 	cards := &holder.RedisCards{Client: rc, Prefix: c.prefix}
+	var holds holder.Holds
+	if c.hold > 0 {
+		holds = &holder.RedisHolds{Client: rc, Prefix: c.prefix,
+			Keep: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin)}
+	}
 	h := &holder.Holder{
-		Fence:     fence,
-		Stream:    stream,
-		Engine:    eng,
-		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix, Fence: fence},
-		Parents:   parents,
-		Calls:     &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
-		Cards:     cards,
-		Sheets:    &holder.NATSSheets{Conn: nc},
+		Fence:      fence,
+		Stream:     stream,
+		Engine:     eng,
+		Positions:  &holder.RedisPositions{Client: rc, Prefix: c.prefix, Fence: fence},
+		Parents:    parents,
+		Calls:      &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
+		Cards:      cards,
+		Sheets:     &holder.NATSSheets{Conn: nc},
+		Holds:      holds,
+		HoldAmount: int64(math.Round(c.hold * 1e9)),
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
 			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix},

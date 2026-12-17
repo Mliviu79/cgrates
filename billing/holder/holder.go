@@ -37,7 +37,11 @@ type Holder struct {
 	Cards Cards
 	// Sheets asks the system of record what a card charges for a model.
 	Sheets Sheets
-	Credit *Credit
+	// Holds keeps the money calls hold ahead of use, in parts of at least HoldAmount billionths (holds.go); nil
+	// debits each billed line on its own.
+	Holds      Holds
+	HoldAmount int64
+	Credit     *Credit
 	// Conn answers grant requests while this holder holds the lease.
 	Conn *nats.Conn
 	// TickEvery is how often running calls are checked against their accounts' credit.
@@ -443,7 +447,7 @@ func (h *Holder) engine() Engine {
 
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
-		Limits: h.Credit, Log: h.Log, Now: time.Now}
+		Limits: h.Credit, Log: h.Log, Now: time.Now, Holds: h.Holds, HoldAmount: h.HoldAmount}
 }
 
 // credit tells the credit states what msg changed; charges are the charges applying it made.

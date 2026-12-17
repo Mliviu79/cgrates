@@ -101,6 +101,10 @@ type state struct {
 	// its debits did not leave it known (answered from an earlier request's money record): the credit then reads the
 	// balance from the engine. nil keeps none.
 	Money Debited
+	// Holds keeps the money calls hold ahead of use; nil debits each billed line on its own. HoldAmount is the least
+	// a call holds at once, in billionths.
+	Holds      Holds
+	HoldAmount int64
 }
 
 // debited records what a debit left an account with: known, or nil when the debit did not tell.
@@ -217,11 +221,21 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 
 // endCall stamps a call that ended unanswered at its earliest waiting line and applies its lines; a later line takes
 // that stamp, or makes it if none came before. A call that ended answered but whose answer has not come keeps its
-// lines waiting for it.
+// lines waiting for it. Either way the call's holds are let go and what they kept refunded: a line after that is
+// debited on its own.
 func endCall(ctx context.Context, eng Engine, st state, m *contract.CallEnded) ([]contract.Charge, error) {
 	if m.Answered {
-		return nil, nil
+		return nil, releaseHolds(ctx, eng, st, m.CallID)
 	}
+	charges, err := endUnanswered(ctx, eng, st, m)
+	if err != nil {
+		return nil, err
+	}
+	return charges, releaseHolds(ctx, eng, st, m.CallID)
+}
+
+// endUnanswered applies the lines of a call that ended unanswered (endCall).
+func endUnanswered(ctx context.Context, eng Engine, st state, m *contract.CallEnded) ([]contract.Charge, error) {
 	if err := st.Calls.EndUnanswered(ctx, m.CallID); err != nil {
 		return nil, fmt.Errorf("record the end of call %s: %w", m.CallID, err)
 	}
@@ -717,7 +731,12 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	}
 	ref := contract.AccountRef{Tenant: p.tenant, Account: p.account}
 	debited := func(known Money) { pr.st.debited(ref, known) }
-	c, err := rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
+	var c contract.Charge
+	if pr.st.Holds != nil && m.CallID != "" && bill && m.KeyOwner == contract.KeyOwnerSeller && billionths > 0 {
+		c, err = rateHeld(ctx, pr.eng, pr.st, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, debited)
+	} else {
+		c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
+	}
 	c.CardVersion = p.card
 	c.Layer = p.layer
 	if err != nil && errors.Is(err, errRefused) {
@@ -773,27 +792,37 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, 
 		keepRecord(eng, m, c, sheetID, nil)
 		return c, nil
 	}
-	var out engine.AmountDebited
-	err := eng.Call(ctx, utils.APIerSv1DebitAmount, &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key,
-		Category: m.Dimension, Amount: amount, At: applied}, &out)
-	switch {
-	case err != nil && noAccount(err):
-		return contract.Charge{}, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
-	case err != nil && idReused(err):
-		return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
-	case err != nil:
+	cost, debits, summary, err := debitAmount(ctx, eng, tenant, account, key, m.Dimension, amount, applied, debited)
+	if err != nil {
 		return contract.Charge{}, err
 	}
-	debits := debitsOfSummary(out.AccountSummary)
+	c := chargeOf(m, to, key, applied, true, cost, debits)
+	c.EvidenceMissing = !debitsAddUpTo(debits, c.Cost)
+	keepRecord(eng, m, c, sheetID, summary)
+	return c, nil
+}
+
+// debitAmount takes amount from the account once per key (APIerSv1.DebitAmount) and returns what it cost, what it
+// took from each balance and the account summary; debited is told what it left the account with.
+func debitAmount(ctx context.Context, eng Engine, tenant, account, key, category string, amount float64,
+	applied time.Time, debited func(Money)) (float64, []contract.Debit, *engine.AccountSummary, error) {
+	var out engine.AmountDebited
+	err := eng.Call(ctx, utils.APIerSv1DebitAmount, &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key,
+		Category: category, Amount: amount, At: applied}, &out)
+	switch {
+	case err != nil && noAccount(err):
+		return 0, nil, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)
+	case err != nil && idReused(err):
+		return 0, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+	case err != nil:
+		return 0, nil, nil, err
+	}
 	if out.Fresh {
 		debited(moneyOfSummary(out.AccountSummary, tenant, account))
 	} else {
 		debited(nil)
 	}
-	c := chargeOf(m, to, key, applied, true, out.Cost, debits)
-	c.EvidenceMissing = !debitsAddUpTo(debits, c.Cost)
-	keepRecord(eng, m, c, sheetID, out.AccountSummary)
-	return c, nil
+	return out.Cost, debitsOfSummary(out.AccountSummary), out.AccountSummary, nil
 }
 
 // debitsAddUpTo tells whether a charge's debits add up to its cost: evidence of all it took, not of part of it. Each
@@ -894,9 +923,8 @@ func chargeOf(m *contract.Usage, to tenantAccount, key string, applied time.Time
 		Cost: contract.Decimal(strconv.FormatFloat(cost, 'f', MinRoundingDecimals, 64))}
 }
 
-// debitsOfSummary is what a debit took from each monetary balance, from its account summary: each balance's value
-// before less after, in spending order (weight, then id).
-func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
+// sortedSummaries is an account summary's balances in spending order: highest weight first, then by id.
+func sortedSummaries(as *engine.AccountSummary) []*engine.BalanceSummary {
 	if as == nil {
 		return nil
 	}
@@ -907,8 +935,17 @@ func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	return summaries
+}
+
+// debitsOfSummary is what a debit took from each monetary balance, from its account summary: each balance's value
+// before less after, in spending order (weight, then id).
+func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
+	if as == nil {
+		return nil
+	}
 	var out []contract.Debit
-	for _, b := range summaries {
+	for _, b := range sortedSummaries(as) {
 		if b.Type != utils.MetaMonetary || b.Initial-b.Value <= 0 {
 			continue
 		}

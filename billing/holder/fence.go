@@ -99,6 +99,8 @@ func (e fencedEngine) Call(ctx context.Context, method string, args, reply any) 
 			a.APIOpts = opts(a.APIOpts)
 		case *v1.AttrDebitAmount:
 			a.APIOpts = opts(a.APIOpts)
+		case *engine.CallDescriptorWithAPIOpts:
+			a.APIOpts = opts(a.APIOpts)
 		}
 	}
 	return e.Engine.Call(ctx, method, args, reply)

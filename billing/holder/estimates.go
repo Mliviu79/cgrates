@@ -26,9 +26,12 @@ type rateCache struct {
 }
 
 type keptRate struct {
-	rate   *big.Rat
-	at     time.Time
-	asking bool
+	rate *big.Rat
+	// refused is the system of record's refusal (errRefused) when it gives no price: kept as a price is, so the
+	// grants of a card and model it no longer prices are refused without asking it on the request
+	refused error
+	at      time.Time
+	asking  bool
 }
 
 // rate is the price kept under key, asked with price when none is kept; one older than EstimateFresh is asked again
@@ -38,8 +41,9 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 	r.mu.Lock()
 	k, ok := r.m[key]
 	var kept *big.Rat
+	var refused error
 	if ok {
-		kept = k.rate // read under the lock: a background ask replaces it
+		kept, refused = k.rate, k.refused // read under the lock: a background ask replaces them
 		if !k.asking && now.Sub(k.at) >= EstimateFresh {
 			k.asking = true
 			go r.ask(context.WithoutCancel(ctx), key, price)
@@ -47,19 +51,18 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 	}
 	r.mu.Unlock()
 	if ok {
-		return kept, nil
+		return kept, refused
 	}
 	rate, err := price(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, errRefused) {
 		return nil, err
 	}
-	r.put(key, rate, now)
-	return rate, nil
+	r.put(key, rate, err, now)
+	return rate, err
 }
 
-// ask asks a kept price again. A price the system of record no longer gives (errRefused) is forgotten, so the next
-// grant asks for it and is refused as the system of record refuses it; any other failure keeps the old one, asked
-// again by the next grant.
+// ask asks a kept price again. A price the system of record no longer gives (errRefused) is kept as that refusal,
+// asked again after EstimateFresh as a price is; any other failure keeps what was kept, asked again by the next grant.
 func (r *rateCache) ask(ctx context.Context, key string, price func(context.Context) (*big.Rat, error)) {
 	ctx, cancel := context.WithTimeout(ctx, estimateAsk)
 	defer cancel()
@@ -69,14 +72,12 @@ func (r *rateCache) ask(ctx context.Context, key string, price func(context.Cont
 	k := r.m[key]
 	k.asking = false
 	switch {
-	case err == nil:
-		k.rate, k.at = rate, time.Now()
-	case errors.Is(err, errRefused):
-		delete(r.m, key)
+	case err == nil, errors.Is(err, errRefused):
+		k.rate, k.refused, k.at = rate, err, time.Now()
 	}
 }
 
-func (r *rateCache) put(key string, rate *big.Rat, at time.Time) {
+func (r *rateCache) put(key string, rate *big.Rat, refused error, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.m == nil {
@@ -85,5 +86,5 @@ func (r *rateCache) put(key string, rate *big.Rat, at time.Time) {
 	if k, ok := r.m[key]; ok && k.asking {
 		return // a background ask brings a newer one
 	}
-	r.m[key] = &keptRate{rate: rate, at: at}
+	r.m[key] = &keptRate{rate: rate, refused: refused, at: at}
 }

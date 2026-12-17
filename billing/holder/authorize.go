@@ -125,7 +125,7 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 		}
 		return decide(contract.AuthorizeReply{GrantReply: granted}, authorizationDenied)
 	}
-	if err := c.holdLines(ctx, ref, req.CallID, chain, setupUntil); err != nil {
+	if err := c.holdLines(ctx, ref, req.CallID, chain, setupUntil, burst); err != nil {
 		return contract.AuthorizeReply{}, err
 	}
 	return decide(contract.AuthorizeReply{GrantReply: granted, SetupUntil: setupUntil}, authorizationAuthorized)
@@ -133,7 +133,7 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 
 // holdLines records the lines a call holds and until when.
 func (c *Credit) holdLines(ctx context.Context, ref contract.AccountRef, callID string, chain []contract.AccountRef,
-	until time.Time,
+	until time.Time, burst bool,
 ) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -146,6 +146,9 @@ func (c *Credit) holdLines(ctx context.Context, ref contract.AccountRef, callID 
 		return nil
 	}
 	next := *call
+	if len(next.Lines) == 0 { // the line claimed says whether it is a burst call; a claim asked again keeps the first
+		next.Burst = burst
+	}
 	next.Lines, next.LeaseUntil = chain, until
 	if err := c.writes().put(ctx, next); err != nil {
 		return err
@@ -175,7 +178,7 @@ func (c *Credit) Renew(ctx context.Context, callID string, now time.Time) error 
 	if _, err := c.Lines.Claim(ctx, chain, callID, c.Config.SessionLease); err != nil { // a burst line stays one
 		return fmt.Errorf("renew the lines of call %s: %w", callID, err)
 	}
-	return c.holdLines(ctx, ref, callID, chain, now.Add(c.Config.SessionLease))
+	return c.holdLines(ctx, ref, callID, chain, now.Add(c.Config.SessionLease), false) // holds its lines: its burst stands
 }
 
 // Finish lets go of the lines a session holds once it ended.

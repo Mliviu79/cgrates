@@ -66,6 +66,14 @@ func (w *callWriter) unstored(callID string) bool {
 	return pending || w.writing[callID] || w.failed[callID]
 }
 
+// stored says every call's state in the credit is what is stored, as once the calls are read back (Credit.Load):
+// none is behind its write any more.
+func (w *callWriter) stored() {
+	w.mu.Lock()
+	clear(w.failed)
+	w.mu.Unlock()
+}
+
 // drain waits until every write asked so far is stored or failed. One draining under the lock writes are enqueued
 // under (Credit.mu) sees no new ones start meanwhile.
 func (w *callWriter) drain(ctx context.Context) error {

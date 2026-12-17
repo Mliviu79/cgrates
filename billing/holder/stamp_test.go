@@ -261,7 +261,8 @@ func TestACallPastThePlansLinesIsChargedItsBurstSeconds(t *testing.T) {
 			lines := 2
 			store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9", Concurrency: &lines}
 			for i := range tc.running {
-				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme}
+				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme,
+					AnsweredAt: time.Now()}
 			}
 			// an ended call no longer holds a line
 			store.calls["ended"] = Call{CallID: "ended", Account: acme, EndedAt: time.Now()}
@@ -606,7 +607,8 @@ func TestABurstCallsGrantIsHeldAtItsBurstPriceToo(t *testing.T) {
 			lines := 2
 			store.settings[acme] = Settings{Status: contract.AccountActive, CardVersion: "card-9", Concurrency: &lines}
 			for i := range tc.running {
-				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme}
+				store.calls[fmt.Sprint("other-", i)] = Call{CallID: fmt.Sprint("other-", i), Account: acme,
+					AnsweredAt: time.Now()}
 			}
 			grant := &contract.GrantRequest{V: contract.Version, CallID: "new", Tenant: "platform",
 				Account: "acc-acme", Models: []string{ownModel}, WantSeconds: 30}

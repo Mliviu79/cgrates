@@ -312,6 +312,7 @@ func (c *Credit) Load(ctx context.Context) error {
 		a.fresh[calls[i].CallID] = true
 		c.calls.put(calls[i].Account, &calls[i])
 	}
+	c.writes().stored()
 	return nil
 }
 
@@ -1046,7 +1047,8 @@ func (c *Credit) PastLines(_ context.Context, ref contract.AccountRef, callID st
 	}
 	n := 0
 	for id, call := range a.calls {
-		if id != callID && call.EndedAt.IsZero() {
+		// under way: answered, or granted before its answer; one refused before any grant holds nothing
+		if id != callID && call.EndedAt.IsZero() && (!call.AnsweredAt.IsZero() || !call.GrantedFrom.IsZero()) {
 			n++
 		}
 	}

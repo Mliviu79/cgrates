@@ -97,12 +97,15 @@ func (s *fakeCreditStore) CountLimit(_ context.Context, key, lineID string, coun
 
 func (s *fakeCreditStore) PastLines(_ context.Context, a contract.AccountRef, callID string, lines *int) (bool,
 	error) {
+	if c, ok := s.calls[callID]; ok && len(c.Lines) != 0 {
+		return c.Burst, nil
+	}
 	if lines == nil {
 		return false, nil
 	}
 	n := 0
 	for id, c := range s.calls {
-		if c.Account == a && id != callID && c.EndedAt.IsZero() {
+		if c.Account == a && id != callID && c.EndedAt.IsZero() && (!c.AnsweredAt.IsZero() || !c.GrantedFrom.IsZero()) {
 			n++
 		}
 	}

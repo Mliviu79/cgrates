@@ -88,42 +88,60 @@ func TestAnOldEstimateAnswersWhileAskedAgain(t *testing.T) {
 	}
 }
 
-// A price the system of record stops giving is forgotten once asked again: the next grant asks for it and is refused,
-// rather than held at the old price.
-func TestAnEstimateNoLongerPricedIsForgotten(t *testing.T) {
+// A price the system of record stops giving is kept as its refusal: the grants after it are refused without asking on
+// the request, and it is asked again in the background as a price is.
+func TestAnEstimateNoLongerPricedIsKeptRefused(t *testing.T) {
 	var r rateCache
-	refuse := make(chan struct{})
+	var refusing atomic.Bool
+	var asked atomic.Int64
 	price := func(context.Context) (*big.Rat, error) {
-		select {
-		case <-refuse:
+		asked.Add(1)
+		if refusing.Load() {
 			return nil, fmt.Errorf("%w: no price", errRefused)
-		default:
-			return big.NewRat(1, 100), nil
+		}
+		return big.NewRat(1, 100), nil
+	}
+	settled := func(want func(*keptRate) bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			r.mu.Lock()
+			k := *r.m["k"]
+			r.mu.Unlock()
+			if !k.asking && want(&k) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("kept %+v", k)
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 	now := time.Now()
 	if _, err := r.rate(t.Context(), "k", now, price); err != nil {
 		t.Fatal(err)
 	}
-	close(refuse)
+	refusing.Store(true)
 	if _, err := r.rate(t.Context(), "k", now.Add(EstimateFresh), price); err != nil { // asked again in the background
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		r.mu.Lock()
-		_, kept := r.m["k"]
-		r.mu.Unlock()
-		if !kept {
-			break
+	settled(func(k *keptRate) bool { return k.refused != nil })
+	before := asked.Load()
+	for range 3 {
+		if _, err := r.rate(t.Context(), "k", time.Now(), price); !errors.Is(err, errRefused) {
+			t.Fatalf("next grant: %v, want refused", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("a price no longer given is still kept")
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := r.rate(t.Context(), "k", now.Add(EstimateFresh), price); !errors.Is(err, errRefused) {
-		t.Fatalf("next grant: %v, want refused", err)
+	if n := asked.Load() - before; n != 0 {
+		t.Fatalf("asked %d times on the request, want the refusal kept", n)
+	}
+	refusing.Store(false)
+	if _, err := r.rate(t.Context(), "k", time.Now().Add(EstimateFresh), price); !errors.Is(err, errRefused) {
+		t.Fatalf("stale refusal: %v, want refused while asked again", err)
+	}
+	settled(func(k *keptRate) bool { return k.refused == nil && k.rate != nil })
+	if got, err := r.rate(t.Context(), "k", time.Now(), price); err != nil || got.Cmp(big.NewRat(1, 100)) != 0 {
+		t.Fatalf("priced again: %v (%v)", got, err)
 	}
 }
 
@@ -142,8 +160,13 @@ func TestRunningCallsAreCountedFromTheCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.credit.Store.(*fakeCreditStore).calls = map[string]Call{} // the store is not read
-	// one other call under way: c2 (c1 asks, c3 ended)
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	// a call refused before any grant and not answered waits out its setup holding nothing: not under way
+	f.credit.mu.Lock()
+	f.credit.accounts[ref].calls["refused"] = &Call{CallID: "refused", Account: ref,
+		SetupUntil: f.start.Add(time.Minute)}
+	f.credit.mu.Unlock()
+	// one other call under way: c2 (c1 asks, c3 ended)
 	if past, err := f.credit.PastLines(t.Context(), ref, "c1", new(1)); err != nil || !past {
 		t.Fatalf("1 line: past %v (%v), want past", past, err)
 	}

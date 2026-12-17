@@ -347,11 +347,19 @@ type slowStore struct {
 	open   chan struct{}
 	mu     sync.Mutex
 	stored map[string]int
+	fail   int // writes still to fail, once open; -1 fails them all
 }
 
 func (s *slowStore) PutCall(ctx context.Context, c Call) error {
 	<-s.open
 	s.mu.Lock()
+	if s.fail != 0 {
+		if s.fail > 0 {
+			s.fail--
+		}
+		s.mu.Unlock()
+		return errors.New("write lost")
+	}
 	s.stored[c.CallID]++
 	s.mu.Unlock()
 	return s.CreditStore.PutCall(ctx, c)
@@ -495,5 +503,87 @@ func TestASessionOnABurstLineIsABurstCall(t *testing.T) {
 		if past, err := f.credit.PastLines(t.Context(), ref, s, nil); err != nil || past != want {
 			t.Fatalf("%s past its lines with no lines of its own: %v (%v), want %v", s, past, err, want)
 		}
+	}
+}
+
+// A grant asked again while its first write is under way and then fails is answered only once its own write is
+// stored; when every write fails it gets the error, never a grant.
+func TestAGrantAskedAgainAfterItsWriteFailedIsAnsweredOnlyOnceStored(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail int
+		want int // seconds; 0: an error
+	}{{"the first write fails", 1, 60}, {"every write fails", -1, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, now := authorizeFixture(t, 0.6, 10)
+			store := &slowStore{CreditStore: f.credit.Store, open: make(chan struct{}), stored: map[string]int{},
+				fail: tc.fail}
+			f.credit.Store = store
+			f.credit.writer = newCallWriter(store, nil)
+			first := make(chan error, 1)
+			go func() {
+				_, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now)
+				first <- err
+			}()
+			for !f.credit.writes().unstored("s1") {
+				time.Sleep(time.Millisecond)
+			}
+			again := make(chan error, 1)
+			var reply contract.GrantReply
+			go func() {
+				var err error
+				reply, err = f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now)
+				again <- err
+			}()
+			time.Sleep(20 * time.Millisecond)
+			close(store.open)
+			if err := <-first; err == nil {
+				t.Fatal("the first ask answered though its write failed")
+			}
+			err := <-again
+			switch {
+			case tc.want == 0 && (err == nil || reply.GrantedSeconds != 0):
+				t.Fatalf("asked again: %+v (%v), want the error", reply, err)
+			case tc.want != 0 && (err != nil || reply.GrantedSeconds != tc.want):
+				t.Fatalf("asked again: %+v (%v), want %d s", reply, err, tc.want)
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if tc.want != 0 && store.stored["s1"] == 0 {
+				t.Fatal("answered without being stored")
+			}
+		})
+	}
+}
+
+// The line claimed says whether a call is a burst call; holding its lines again keeps what the first claim said.
+func TestHoldingLinesKeepsTheFirstClaimsBurst(t *testing.T) {
+	f, _, now := authorizeFixture(t, 0.6, 10)
+	if _, err := f.credit.Grant(t.Context(), authorizeRequest("s1", 60), *now); err != nil {
+		t.Fatal(err)
+	}
+	ref := contract.AccountRef{Tenant: authorizeRequest("s1", 60).Tenant, Account: authorizeRequest("s1", 60).Account}
+	chain := []contract.AccountRef{ref}
+	for _, burst := range []bool{true, false} {
+		if err := f.credit.holdLines(t.Context(), ref, "s1", chain, now.Add(time.Duration(len(chain))*time.Minute),
+			burst); err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, ref) // other lines: written again
+	}
+	f.credit.mu.Lock()
+	defer f.credit.mu.Unlock()
+	if c := f.credit.accounts[ref].calls["s1"]; !c.Burst {
+		t.Fatalf("call %+v, want the first claim's burst", c)
+	}
+}
+
+// Calls read back are what is stored: none is still taken to be behind a failed write.
+func TestReadingTheCallsBackForgetsFailedWrites(t *testing.T) {
+	w := newCallWriter(newFakeCreditStore(), nil)
+	w.failed["c1"] = true
+	w.stored()
+	if w.unstored("c1") {
+		t.Fatal("still unstored once read back")
 	}
 }

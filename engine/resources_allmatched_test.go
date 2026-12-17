@@ -4,8 +4,13 @@
 package engine
 
 import (
+	"fmt"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/cgrates/birpc/context"
+	"github.com/cgrates/cgrates/config"
 	"github.com/cgrates/cgrates/utils"
 )
 
@@ -52,5 +57,93 @@ func TestAllocationWithEveryMatchedResourceRespectsAFullParent(t *testing.T) {
 	}
 	if got := rs[1].TotalUsage(); got != 100 {
 		t.Fatalf("parent usage %v, want 100: the allocation is held once", got)
+	}
+}
+
+// linesService serves a parent with 10 lines, 9 of them in use, and ten accounts within it, each with 10 lines of
+// its own.
+func linesService(t *testing.T) *ResourceService {
+	t.Helper()
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	data, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := NewDataManager(data, cfg.CacheCfg(), nil)
+	profiles := []*ResourceProfile{{Tenant: "t", ID: "parent", FilterIDs: []string{"*string:~*req.Parent:p1"},
+		ThresholdIDs: []string{utils.MetaNone}, Limit: 10, Weight: 10, UsageTTL: time.Hour}}
+	for i := range 10 {
+		profiles = append(profiles, &ResourceProfile{Tenant: "t", ID: fmt.Sprintf("acc%d", i),
+			FilterIDs:    []string{fmt.Sprintf("*string:~*req.Account:acc%d", i)},
+			ThresholdIDs: []string{utils.MetaNone}, Limit: 10, Weight: 20, UsageTTL: time.Hour})
+	}
+	for _, p := range profiles {
+		if err := dm.SetResourceProfile(p, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rS := NewResourceService(dm, cfg, NewFilterS(cfg, nil, dm), nil)
+	for i := range 9 { // lines of the parent's own calls
+		var reply string
+		if err := rS.V1AllocateResources(context.Background(), lineClaim("p1", "own", fmt.Sprintf("own-%d", i), false),
+			&reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rS
+}
+
+func lineClaim(parent, account, call string, all bool) *utils.CGREvent {
+	return &utils.CGREvent{Tenant: "t", ID: call, Event: map[string]any{"Parent": parent, utils.AccountField: account},
+		APIOpts: map[string]any{utils.OptsResourcesUsageID: call, utils.OptsResourcesUnits: 1,
+			utils.OptsResourcesAllMatched: all}}
+}
+
+// claimAll asks for a line for each of the ten accounts at once and returns the calls that got one.
+func claimAll(rS *ResourceService, all bool) []string {
+	var mu sync.Mutex
+	var won []string
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Go(func() {
+			call := fmt.Sprintf("call-%d", i)
+			var reply string
+			if rS.V1AllocateResources(context.Background(), lineClaim("p1", fmt.Sprintf("acc%d", i), call, all),
+				&reply) == nil {
+				mu.Lock()
+				won = append(won, call)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return won
+}
+
+// A parent with one line left and ten accounts claiming one at once: natively each account's own room lets every
+// claim through; with every matched resource, exactly one gets the line, and asking again for it holds it once.
+func TestTenClaimsForAParentsLastLineGetOne(t *testing.T) {
+	if won := claimAll(linesService(t), false); len(won) != 10 {
+		t.Fatalf("native: %d claims got a line, want all 10 (the parent's limit is not checked)", len(won))
+	}
+	rS := linesService(t)
+	won := claimAll(rS, true)
+	if len(won) != 1 {
+		t.Fatalf("with every matched resource: %d claims got a line (%v), want exactly 1", len(won), won)
+	}
+	var reply string
+	winner := won[0]
+	account := "acc" + winner[len("call-"):]
+	if err := rS.V1AllocateResources(context.Background(), lineClaim("p1", account, winner, true), &reply); err != nil {
+		t.Fatalf("the winner asking again: %v", err)
+	}
+	var parent Resource
+	if err := rS.V1GetResource(context.Background(), &utils.TenantIDWithAPIOpts{TenantID: &utils.TenantID{Tenant: "t",
+		ID: "parent"}}, &parent); err != nil {
+		t.Fatal(err)
+	}
+	if got := parent.TotalUsage(); got != 10 {
+		t.Fatalf("parent lines in use %v, want 10: the winner's line held once", got)
 	}
 }

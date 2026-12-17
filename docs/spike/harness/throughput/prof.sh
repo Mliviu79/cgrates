@@ -56,7 +56,18 @@ profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
 (sleep "$profat"; curl -s "127.0.0.1:32080/debug/pprof/profile?seconds=$profsecs" > "$out/engine.cpu") &
 (sleep $((profat + profsecs / 2)); curl -s "127.0.0.1:36060/debug/pprof/goroutine?debug=1" > "$out/holder.goroutines") &
 (sleep $((profat + profsecs)); curl -s "127.0.0.1:36060/debug/pprof/mutex" > "$out/holder.mutex"; curl -s "127.0.0.1:36060/debug/pprof/block" > "$out/holder.block") &
+# CPU while the holder works through the backlog: per process (cores) and the whole box (vmstat)
+ticks(){ for n in "bin/cgr-billing -nats" "bin/cgr-billing -write-rated" "bin/cgr-engine" redis-server nats-server postgres; do
+  t=0; for p in $(pgrep -f "$n"); do t=$((t + $(awk '{print $14 + $15}' /proc/$p/stat 2>/dev/null || echo 0))); done; echo -n "$t "; done; }
+cpu0=$(ticks); t0=$(date +%s.%N); (vmstat 1 > "$out/vmstat.log" &)
 ./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
+cpu1=$(ticks); t1=$(date +%s.%N); pkill -f "vmstat 1"
+python3 - "$cpu0" "$cpu1" "$t0" "$t1" <<'PY' > "$out/cpu.txt"
+import sys, os
+a=list(map(int,sys.argv[1].split())); b=list(map(int,sys.argv[2].split())); s=float(sys.argv[4])-float(sys.argv[3])
+hz=os.sysconf("SC_CLK_TCK")
+print("cores used: " + ", ".join(f"{n} {(y-x)/hz/s:.2f}" for n,x,y in zip(["holder","writer","engine","redis","nats","postgres"],a,b)))
+PY
 applied=$(date +%s.%N) # the holder's position passed the last message: from here the writer's lag is measured
 wait
 after=$(vars)
@@ -69,6 +80,23 @@ d=[x-y for x,y in zip(a,b)]
 print(f"messages {n}: redis round trips/msg {d[0]/n:.1f}, redis commands/msg {d[1]/n:.1f}, engine calls/msg {d[2]/n:.2f}, alloc KB/msg {d[3]/n/1024:.1f}, mallocs/msg {d[4]/n:.0f}")
 PY
 echo "throughput: $(tail -1 "$out/watch.log")" | tee -a "$out/summary.txt"
+cat "$out/cpu.txt" | tee -a "$out/summary.txt"
+awk 'NR > 3 { us += $13; sy += $14; id += $15; wa += $16; n++ } END { if (n) printf "box (vmstat): us %.0f sy %.0f idle %.0f wait %.0f\n", us/n, sy/n, id/n, wa/n }' "$out/vmstat.log" | tee -a "$out/summary.txt"
+python3 - "$out/vars.json" <<'PY' | tee -a "$out/summary.txt"
+import json, sys
+v = json.load(open(sys.argv[1]))
+b = {}
+for k, n in v.get("latency_us_buckets", {}).items():
+    name, top = k.rsplit(" <=", 1); b.setdefault(name, []).append((int(top), n))
+for name, xs in sorted(b.items()):
+    xs.sort(); tot = sum(n for _, n in xs); acc = 0; ps = {}
+    for top, n in xs:
+        acc += n
+        for p in (50, 90, 99):
+            if p not in ps and acc >= tot * p / 100: ps[p] = top
+    print(f"latency {name}: n {tot}, p50 <={ps[50]} us, p90 <={ps[90]} us, p99 <={ps[99]} us")
+print("charging requests by type:", v.get("engine_charging_by_request_type"))
+PY
 # the writer's lag: until the rated records in the StorDB stop growing (3 s unchanged), from the holder's last message
 cdrs=-1; last=$applied; same=0
 while [ $same -lt 6 ]; do

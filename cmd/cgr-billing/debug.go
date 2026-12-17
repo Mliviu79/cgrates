@@ -10,11 +10,14 @@ import (
 	"net/http"
 	_ "net/http/pprof" // profiles on the debug listener only
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/holder"
+	"github.com/cgrates/cgrates/engine"
+	"github.com/cgrates/cgrates/utils"
 	"github.com/redis/rueidis"
 )
 
@@ -25,6 +28,8 @@ var (
 	engineCalls = expvar.NewInt("engine_calls")
 	redisByCmd  = expvar.NewMap("redis_round_trips_by_command") // a pipeline under its commands joined by +
 	engineByFn  = expvar.NewMap("engine_calls_by_method")
+	// charging requests by request type: *postpaid debits, *rated only rates
+	engineByReq = expvar.NewMap("engine_charging_by_request_type")
 	// time spent waiting, in microseconds, summed over every goroutine
 	redisWait   = expvar.NewInt("redis_wait_us")
 	engineWait  = expvar.NewMap("engine_wait_us_by_method")
@@ -101,8 +106,15 @@ type countingEngine struct{ holder.Engine }
 func (e countingEngine) Call(ctx context.Context, method string, args, reply any) error {
 	engineCalls.Add(1)
 	engineByFn.Add(method, 1)
+	if ev, ok := args.(*engine.ArgV1ProcessEvent); ok {
+		engineByReq.Add(utils.IfaceAsString(ev.Event[utils.RequestType]), 1)
+	}
 	start := time.Now()
-	defer func() { engineWait.Add(method, time.Since(start).Microseconds()) }()
+	defer func() {
+		took := time.Since(start)
+		engineWait.Add(method, took.Microseconds())
+		latencies.add(method, took)
+	}()
 	return e.Engine.Call(ctx, method, args, reply)
 }
 
@@ -114,10 +126,28 @@ func (p countingPublisher) Charged(ctx context.Context, seq uint64, cs []contrac
 	if err != nil {
 		return nil, err
 	}
+	sent := time.Now()
 	return func(ctx context.Context) error {
 		defer waited(chargedWait, time.Now())
-		return stored(ctx)
+		err := stored(ctx)
+		if err == nil {
+			latencies.add("outcome_ack", time.Since(sent))
+		}
+		return err
 	}, nil
+}
+
+// latencies counts durations by name in power-of-two microsecond buckets ("<name> <=<us>"), for percentiles.
+var latencies = latencyMap{expvar.NewMap("latency_us_buckets")}
+
+type latencyMap struct{ *expvar.Map }
+
+func (l latencyMap) add(name string, d time.Duration) {
+	top := int64(1)
+	for top < d.Microseconds() {
+		top <<= 1
+	}
+	l.Add(name+" <="+strconv.FormatInt(top, 10), 1)
 }
 
 func waited(v *expvar.Int, start time.Time) { v.Add(time.Since(start).Microseconds()) }

@@ -113,6 +113,9 @@ type state struct {
 	// a call holds at once, in billionths.
 	Holds      Holds
 	HoldAmount int64
+	// Accumulations serializes the lines of one accumulation within the process; nil holds nothing (one worker per
+	// payer tree already applies them one at a time).
+	Accumulations *keyLocks
 }
 
 // debited records what a debit left an account with: known, or nil when the debit did not tell.
@@ -703,6 +706,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if err != nil {
 		return contract.Charge{}, err
 	}
+	defer earlier.unlock()
 	if earlier.done != nil && earlier.done.Refused != "" {
 		err := fmt.Errorf("%w: %s: refused before, for good: %s", errRefused, key, earlier.done.Refused)
 		if t := earlier.done.Taken; t != nil {

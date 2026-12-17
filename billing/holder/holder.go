@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -64,12 +65,17 @@ type Holder struct {
 	// read ahead of the stored position; 0 is DefaultWindow.
 	Workers int
 	Window  int
+	// AccountLanes applies each account's messages on its own worker instead of its payer tree's: the children of
+	// one parent go side by side (dispatch.accountPlace).
+	AccountLanes bool
 	// GrantWait bounds how long a grant or reservation waits for the usage published before it to apply before it is
 	// refused with contract.RefusedRetry; 0 is DefaultGrantWait.
 	GrantWait time.Duration
 
 	// progress is the stream position applied, which credit decisions wait on (caughtUp).
 	progress progress
+	// accumulations serializes the lines of one accumulation (state.Accumulations).
+	accumulations keyLocks
 	// applying keeps messages' applies and an archive sweep apart.
 	applying sync.RWMutex
 	// answering are the credit requests being answered, each on its own goroutine: one waiting for its trees never
@@ -447,7 +453,8 @@ func (h *Holder) engine() Engine {
 
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets,
-		Limits: h.Credit, Log: h.Log, Now: time.Now, Holds: h.Holds, HoldAmount: h.HoldAmount}
+		Limits: h.Credit, Log: h.Log, Now: time.Now, Holds: h.Holds, HoldAmount: h.HoldAmount,
+		Accumulations: &h.accumulations}
 }
 
 // credit tells the credit states what msg changed; charges are the charges applying it made.
@@ -469,8 +476,15 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 				refs = append(refs, ref)
 			}
 		}
-		for _, ref := range refs {
-			if err := h.Credit.OnMoney(ctx, ref, debited); err != nil {
+		for i, ref := range refs {
+			known := debited
+			if i > 0 && h.AccountLanes && debited != nil {
+				// another account's balance as this message's debit left it may be older than one a message of
+				// another worker told already: it is read from the engine instead
+				known = maps.Clone(debited)
+				known[ref] = nil
+			}
+			if err := h.Credit.OnMoney(ctx, ref, known); err != nil {
 				return err
 			}
 		}

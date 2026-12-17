@@ -195,6 +195,8 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 // earlierCharge is what a charge's key was charged before, if anything, and the hash of the line it is now asked for;
 // with what its accumulation accruedKey had accrued, when that was read in the same round trip.
 type earlierCharge struct {
+	// unlock lets other lines of the accumulation go (chargedBefore holds it); always set, also on an error.
+	unlock     func()
 	hash       string
 	done       *Accrual
 	accruedKey string
@@ -219,19 +221,26 @@ func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, 
 	}
 	var done *Accrual
 	var accrued Accrued
+	unlock := func() {}
 	if acc != "" {
+		// the accumulation is read, priced on, taken and counted by one line at a time (the caller unlocks once the
+		// line is counted or refused), so workers applying lines of one payer side by side never price two lines on
+		// the same total
+		unlock = pr.st.Accumulations.lock(acc)
 		done, accrued, err = pr.st.Cards.AccrualAndAccrued(ctx, key, acc)
 	} else {
 		done, err = pr.st.Cards.Accrual(ctx, key)
 	}
 	if err != nil {
-		return earlierCharge{}, fmt.Errorf("read what %s accrued: %w", key, err)
+		unlock()
+		return earlierCharge{unlock: func() {}}, fmt.Errorf("read what %s accrued: %w", key, err)
 	}
 	if done != nil && done.Hash != "" && done.Hash != hash {
-		return earlierCharge{}, fmt.Errorf("%w: %s: %s: the charge was made for another line", errRefused, key,
-			utils.ErrIDReused)
+		unlock()
+		return earlierCharge{unlock: func() {}}, fmt.Errorf("%w: %s: %s: the charge was made for another line",
+			errRefused, key, utils.ErrIDReused)
 	}
-	return earlierCharge{hash: hash, done: done, accruedKey: acc, accrued: accrued}, nil
+	return earlierCharge{hash: hash, done: done, accruedKey: acc, accrued: accrued, unlock: unlock}, nil
 }
 
 func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {

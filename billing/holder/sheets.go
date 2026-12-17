@@ -173,6 +173,7 @@ func providerCost(ctx context.Context, pr pricing, p payer, s *contract.Sheet, m
 		if err != nil {
 			return "", nil, err
 		}
+		defer earlier.unlock()
 		amount, _, count, err := accrue(ctx, pr, p, &cost, row, chargeKey+"/cost", false, earlier)
 		if err != nil {
 			return "", nil, err

@@ -119,6 +119,15 @@ func (d *dispatch) hand(j job) error {
 	}
 	j.trees = trees
 	worker, barrier := d.placeOf(j.subject, trees)
+	if d.h.AccountLanes {
+		if err := d.h.retry(d.ctx, d.h.Log, "find the account of a message", func(ctx context.Context) error {
+			var err error
+			worker, barrier, err = d.accountPlace(ctx, j.subject, j.data, trees)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
 	d.mu.Lock()
 	for len(d.pending) >= d.window {
 		if err := d.wait(); err != nil {
@@ -179,6 +188,47 @@ func (d *dispatch) placeOf(subject string, trees []string) (int, bool) {
 		return 0, true
 	}
 	return d.workerOf(trees)
+}
+
+// accountPlace is placeOf with a worker per account (Holder.AccountLanes): a message goes to the worker of its own
+// account, so the children of one parent are applied side by side; what they share of the parent stays exact
+// because each accumulation is priced one line at a time (state.Accumulations), the engine takes each debit whole
+// and budgets and limits count each line once in one script. A message naming no tree, an account's move to another
+// parent and a change to an account that has children (they are charged at its settings) are barriers.
+func (d *dispatch) accountPlace(ctx context.Context, subject string, data []byte, trees []string) (int, bool,
+	error) {
+	if len(trees) == 0 || subject == contract.SubjectAccount && len(trees) > 1 {
+		return 0, true, nil
+	}
+	msg, err := contract.Decode(subject, data)
+	if err != nil {
+		return 0, true, nil
+	}
+	var own contract.AccountRef
+	switch m := msg.(type) {
+	case *contract.Usage:
+		own = contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+	case *contract.CallAnswered:
+		own = contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+	case *contract.CallEnded:
+		own = contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+	case *contract.Credit:
+		own = contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+	case *contract.Withdrawal:
+		own = contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+	case *contract.Account:
+		own = contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
+		parent, err := d.h.Parents.HasChildren(ctx, m.Tenant, m.Account)
+		if err != nil {
+			return 0, false, fmt.Errorf("read whether %s/%s has children: %w", m.Tenant, m.Account, err)
+		}
+		if parent {
+			return 0, true, nil
+		}
+	default:
+		return 0, true, nil
+	}
+	return treeWorker(treeID(own), len(d.queues)), false, nil
 }
 
 // workerOf is the worker that applies trees, and whether the message is a barrier instead.

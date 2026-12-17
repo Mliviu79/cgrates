@@ -372,9 +372,9 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef, debited D
 		return err
 	}
 	c.takeMoney(a, money)
-	now := time.Now()
-	// a parent's lines go out with each child's entitlement, so its children are pushed again too
-	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
+	// a child's entitlement follows its parent's state, not its parent's money: refresh pushes the children again
+	// when the parent's state changes
+	return c.refresh(ctx, ref, time.Now())
 }
 
 // OnAnswered starts counting a call's cost against its account.

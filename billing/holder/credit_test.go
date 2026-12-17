@@ -106,6 +106,7 @@ type fakePublisher struct {
 	charges         []contract.Charge
 	rated           []contract.RatedRecord
 	fills           []contract.Fill
+	pushes          int // entitlements written
 	failCharged     int // the first publishes of charges that fail
 	failStored      int // the first publishes of charges sent but never stored
 }
@@ -138,6 +139,7 @@ func (p *fakePublisher) Entitle(_ context.Context, e contract.Entitlement) error
 		p.entitled = map[string]string{}
 	}
 	p.entitled[e.Tenant+"."+e.Account] = e.CreditState
+	p.pushes++
 	return nil
 }
 
@@ -671,5 +673,34 @@ func TestARestartKeepsTheGrantsAndReservationsItGave(t *testing.T) {
 	}
 	if r := reserve(again, "probe", "1001"); r.Allowed || r.Remaining != "900" {
 		t.Fatalf("after the restart: %+v, want 900 left with r1 held", r)
+	}
+}
+
+// A parent's money moving without changing its state writes no child's entitlement again: a child's entitlement
+// follows its parent's state, and a parent with many children must not push them all on every debit. Once the
+// parent's state changes, every child is pushed with it.
+func TestAParentsDebitPushesItsChildrenOnlyWhenItsStateChanges(t *testing.T) {
+	f := newCreditFixture(t)
+	parent := contract.AccountRef{Tenant: "r-acme", Account: "reseller"}
+	f.account("r-acme", "reseller", 100, nil)
+	for _, child := range []string{"c1", "c2", "c3"} {
+		f.account("r-acme", child, 10, &parent)
+	}
+	f.out.pushes = 0
+	f.eng.balances["r-acme/reseller"] = 90
+	if err := f.credit.OnMoney(t.Context(), parent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.out.pushes != 0 {
+		t.Fatalf("a debit that left the parent healthy wrote %d entitlements, want none", f.out.pushes)
+	}
+	f.eng.balances["r-acme/reseller"] = 0
+	if err := f.credit.OnMoney(t.Context(), parent, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, child := range []string{"c1", "c2", "c3"} {
+		if s := f.state("r-acme." + child); s != StateExhausted {
+			t.Fatalf("child %s is %q once its parent is exhausted", child, s)
+		}
 	}
 }

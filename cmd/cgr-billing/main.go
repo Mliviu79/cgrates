@@ -35,6 +35,7 @@ type config struct {
 	callTimeout, maxBackoff, grantWait            time.Duration
 	replayHorizon, retentionMargin                time.Duration
 	hold                                          float64
+	accountLanes                                  bool
 	workers, window                               int
 	entitleBucket                                 string
 	credit                                        holder.CreditConfig
@@ -76,6 +77,8 @@ func main() {
 		"room added to the stream retention and replay horizon before the engine may forget a money record or the holder a counted line")
 	flag.Float64Var(&c.hold, "hold", 0,
 		"least money a call holds ahead of its billed lines at once (0: each billed line is its own debit)")
+	flag.BoolVar(&c.accountLanes, "account-lanes", false,
+		"apply each account's messages on its own worker instead of its payer tree's (children of one parent side by side)")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
 	flag.DurationVar(&c.grantWait, "grant-wait", holder.DefaultGrantWait,
@@ -310,6 +313,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		CallTimeout:  c.callTimeout,
 		GrantWait:    c.grantWait,
 		Workers:      c.workers,
+		AccountLanes: c.accountLanes,
 		Window:       c.window,
 		MaxBackoff:   c.maxBackoff,
 	}

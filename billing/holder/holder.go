@@ -68,12 +68,7 @@ type Holder struct {
 	// AccountLanes applies each account's messages on its own worker instead of its payer tree's: the children of
 	// one parent go side by side (dispatch.accountPlace).
 	AccountLanes bool
-	// GrantWait bounds how long a grant or reservation waits for the usage published before it to apply before it is
-	// refused with contract.RefusedRetry; 0 is DefaultGrantWait.
-	GrantWait time.Duration
 
-	// progress is the stream position applied, which credit decisions wait on (caughtUp).
-	progress progress
 	// accumulations serializes the lines of one accumulation (state.Accumulations).
 	accumulations keyLocks
 	// applying keeps messages' applies and an archive sweep apart.
@@ -570,16 +565,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.Log.WarnContext(ctx, "grant request refused", "error", err)
 			reply.Refused, err = contract.RefusedInvalid, nil
 		}
-		var caught bool
+		// answered at once from the records the holder has: usage still queued is applied as it comes, and an
+		// account crossing its low threshold is what moves its calls to grants
 		if err == nil && reply.Refused == "" {
-			ref := contract.AccountRef{Tenant: req.Tenant, Account: req.Account}
-			if caught, err = h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
-				return h.callTrees(ctx, ref, req.CallID)
-			}); err == nil && !caught {
-				reply.Refused = contract.RefusedRetry
-			}
-		}
-		if err == nil && caught {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 			if err = stampGrant(callCtx, h.Engine, h.state(), req); errors.Is(err, errRefused) {
 				reply.Refused, err = contract.RefusedInvalid, nil
@@ -597,11 +585,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			}
 		}
 		result := "granted"
-		switch reply.Refused {
-		case "":
-		case contract.RefusedRetry:
-			result = "retry"
-		default:
+		if reply.Refused != "" {
 			result = "refused"
 		}
 		grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
@@ -614,18 +598,6 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		ctx, span := telemetry.Received(ctx, "grant report", m.Header)
 		defer span.End()
 		rep, err := contract.DecodeGrantReport(m.Data)
-		if err == nil { // a report is no decision: it is never refused, only left unanswered to be sent again
-			var caught bool
-			if caught, err = h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
-				ref, ok := h.Credit.AccountOf(rep.CallID)
-				if !ok {
-					return nil, nil // a call the credit does not hold: wait for the whole stream
-				}
-				return h.callTrees(ctx, ref, rep.CallID)
-			}); err == nil && !caught {
-				return
-			}
-		}
 		if err == nil {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 			err = h.Credit.Report(callCtx, rep, time.Now())
@@ -654,18 +626,6 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.respond(m, contract.ReserveReply{V: contract.Version, Refused: contract.RefusedInvalid})
 			return
 		}
-		caught, err := h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
-			return h.accountTrees(ctx, contract.AccountRef{Tenant: req.Tenant, Account: req.Account})
-		})
-		if err != nil {
-			telemetry.Fail(span, err)
-			h.Log.ErrorContext(ctx, "reservation failed", "error", err)
-			return // no answer: the caller asks again with the same id
-		}
-		if !caught {
-			h.respond(m, contract.ReserveReply{V: contract.Version, Refused: contract.RefusedRetry})
-			return
-		}
 		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 		reply, err := h.Credit.Reserve(callCtx, req, time.Now())
 		cancel()
@@ -687,11 +647,6 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		if err != nil {
 			h.respond(m, map[string]any{"v": contract.Version, "ok": false, "error": err.Error()})
 			return
-		}
-		if caught, err := h.caughtUp(ctx, func(ctx context.Context) ([]string, error) {
-			return h.accountTrees(ctx, contract.AccountRef{Tenant: req.Tenant, Account: req.Account})
-		}); err != nil || !caught {
-			return // no answer: the caller may send it again
 		}
 		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 		err = h.Credit.Release(callCtx, req)

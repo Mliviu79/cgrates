@@ -21,9 +21,8 @@ import (
 // applying while their acknowledgements come, and waits once this many are outstanding.
 const unstored = 64
 
-// DefaultWindow is how many messages the holder reads ahead of its position: the messages in flight.
-// Messages are read this far ahead of the position so that a credit decision for one tree waits only for that tree's
-// messages, not for the window to move past other trees' backlog (doc 36 § 8.3 R1).
+// DefaultWindow is how many messages the holder reads ahead of its position: the messages in flight. Messages are read
+// this far ahead so that the workers of other trees keep applying behind one tree's slow or failing message.
 const DefaultWindow = 16384
 
 // The stream is applied by payer tree (doc 36 § 7, § 8). A tree is a root account and its children; a message's
@@ -43,7 +42,6 @@ type job struct {
 	subject string
 	data    []byte
 	headers nats.Header
-	trees   []string // its payer trees, none when not known
 }
 
 // dispatch hands one stream reading's messages to the workers and keeps the position.
@@ -117,7 +115,6 @@ func (d *dispatch) hand(j job) error {
 	}); err != nil {
 		return err
 	}
-	j.trees = trees
 	worker, barrier := d.placeOf(j.subject, trees)
 	if d.h.AccountLanes {
 		if err := d.h.retry(d.ctx, d.h.Log, "find the account of a message", func(ctx context.Context) error {
@@ -135,7 +132,6 @@ func (d *dispatch) hand(j job) error {
 		}
 	}
 	d.pending = append(d.pending, j.seq)
-	d.h.progress.readOne(j.seq, trees)
 	if !barrier {
 		d.mu.Unlock()
 		d.queues[worker] <- j // never blocks: a queue holds the window
@@ -181,8 +177,7 @@ func (d *dispatch) wait() error {
 
 // placeOf is the worker that applies a message of subject naming trees, and whether it is a barrier instead. An
 // account's move to another parent is always a barrier, also when both trees are on one worker: the messages after it
-// are given their trees from the parent it stores, so none of them may be read before it applied, or a credit decision
-// for the new tree would not wait for a message filed under the old one.
+// are given their trees from the parent it stores, so none of them may be read before it applied.
 func (d *dispatch) placeOf(subject string, trees []string) (int, bool) {
 	if subject == contract.SubjectAccount && len(trees) > 1 {
 		return 0, true
@@ -313,7 +308,6 @@ func (d *dispatch) run(ctx context.Context, j job) (Stored, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.h.progress.applyOne(j.seq, j.trees)
 	return stored, nil
 }
 
@@ -334,7 +328,6 @@ func (d *dispatch) complete(seq uint64) {
 	}
 	close(d.moved)
 	d.moved = make(chan struct{})
-	d.h.progress.set(d.mark)
 	select {
 	case d.commit <- struct{}{}:
 	default:
@@ -474,7 +467,6 @@ func (h *Holder) consume(ctx context.Context) error {
 		<-d.ctx.Done()
 		msgs.Stop()
 	}()
-	h.progress.start(applied)
 	h.Log.Info("applying stream", "from", applied+1, "workers", len(d.queues))
 	for {
 		msg, err := msgs.Next()

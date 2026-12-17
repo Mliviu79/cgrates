@@ -903,9 +903,6 @@ const (
 	RefusedInvalid            = "invalid_request" // the request breaks the contract or names an unknown version
 	// RefusedLimit: a reservation's quantity, or a grant's call time, is past a limit's Max plus its Burst.
 	RefusedLimit = "limit_exhausted"
-	// RefusedRetry: billing has not yet applied the usage published before the request, so it gives no credit that
-	// usage may already have spent. It says nothing of the account's credit: ask again, with the same seq or id.
-	RefusedRetry = "retry"
 )
 
 // GrantRequest asks for call time on an account in the low state; the key is (CallID, Seq).

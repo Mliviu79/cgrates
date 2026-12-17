@@ -32,7 +32,7 @@ type config struct {
 	engineAddr, engineCodec                       string
 	redisAddr, redisUser, redisPassword, prefix   string
 	redisDB                                       int
-	callTimeout, maxBackoff, grantWait            time.Duration
+	callTimeout, maxBackoff                       time.Duration
 	replayHorizon, retentionMargin                time.Duration
 	hold                                          float64
 	accountLanes                                  bool
@@ -81,8 +81,6 @@ func main() {
 		"apply each account's messages on its own worker instead of its payer tree's (children of one parent side by side)")
 	flag.IntVar(&c.workers, "workers", 1, "payer trees applied side by side")
 	flag.IntVar(&c.window, "window", holder.DefaultWindow, "most messages read ahead of the stored position")
-	flag.DurationVar(&c.grantWait, "grant-wait", holder.DefaultGrantWait,
-		"how long a grant or reservation waits for the usage published before it; past that it is refused with retry")
 	flag.StringVar(&c.entitleBucket, "entitle-bucket", "entitle", "key-value bucket of the accounts' entitlements")
 	flag.DurationVar(&c.credit.GrantWindow, "grant-window", time.Minute, "call time one grant covers")
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")
@@ -311,7 +309,6 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Lease:        &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},
 		Log:          log,
 		CallTimeout:  c.callTimeout,
-		GrantWait:    c.grantWait,
 		Workers:      c.workers,
 		AccountLanes: c.accountLanes,
 		Window:       c.window,

@@ -56,6 +56,8 @@ const (
 type RedisPositions struct {
 	Client rueidis.Client
 	Prefix string
+	// Fence, when set, refuses a position write of a holder whose lease generation is no longer the fence's.
+	Fence *Fence
 }
 
 func (p *RedisPositions) position() string { return p.Prefix + "position" }
@@ -72,21 +74,27 @@ func (p *RedisPositions) Applied(ctx context.Context) (uint64, error) {
 	return strconv.ParseUint(s, 10, 64)
 }
 
-// advanceScript sets the position to ARGV[2] only if it is ARGV[1] (a missing position is "0"), and with a third
-// argument also appends it to the refused list, in one step.
+// advanceScript sets the position to ARGV[2] only if it is ARGV[1] (a missing position is "0") and, with a fence
+// value ARGV[3], the fence key KEYS[3] holds it; with a fourth argument it also appends that to the refused list, in
+// one step.
 var advanceScript = rueidis.NewLuaScript(`
+if ARGV[3] ~= '' and redis.call('GET', KEYS[3]) ~= ARGV[3] then return redis.error_reply('MONEY_FENCED') end
 local cur = redis.call('GET', KEYS[1]) or '0'
 if cur ~= ARGV[1] then return redis.error_reply('POSITION_MOVED ' .. cur) end
-if ARGV[3] then redis.call('RPUSH', KEYS[2], ARGV[3]) end
+if ARGV[4] then redis.call('RPUSH', KEYS[2], ARGV[4]) end
 redis.call('SET', KEYS[1], ARGV[2])
 return 'OK'`)
 
 func (p *RedisPositions) advance(ctx context.Context, prev, seq uint64, refused string) error {
-	args := []string{strconv.FormatUint(prev, 10), strconv.FormatUint(seq, 10)}
+	args := []string{strconv.FormatUint(prev, 10), strconv.FormatUint(seq, 10), p.Fence.value()}
 	if refused != "" {
 		args = append(args, refused)
 	}
-	err := advanceScript.Exec(ctx, p.Client, []string{p.position(), p.Prefix + "refused"}, args).Error()
+	fenceKey := p.position() // not read without a fence value
+	if p.Fence != nil {
+		fenceKey = p.Fence.Key
+	}
+	err := advanceScript.Exec(ctx, p.Client, []string{p.position(), p.Prefix + "refused", fenceKey}, args).Error()
 	if err != nil && strings.HasPrefix(err.Error(), "POSITION_MOVED") {
 		return fmt.Errorf("%w: %v, want %d", ErrPositionMoved, err, prev)
 	}

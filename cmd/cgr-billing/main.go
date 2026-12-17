@@ -248,10 +248,13 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		}
 	}
 	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
+	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them
+	fence := &holder.Fence{Client: rc, Key: c.prefix + "fence"}
 	h := &holder.Holder{
+		Fence:     fence,
 		Stream:    stream,
 		Engine:    eng,
-		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix},
+		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix, Fence: fence},
 		Parents:   parents,
 		Calls:     &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
 		Cards:     &holder.RedisCards{Client: rc, Prefix: c.prefix},

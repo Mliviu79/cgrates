@@ -210,7 +210,7 @@ func TestCreditIsAppliedOncePerID(t *testing.T) {
 	got := eng.calls[0]
 	want := &v1.AttrTopUpOnce{Tenant: "r-acme", Account: "acc-1", BalanceID: mainBalance, Value: 50,
 		Key: "r-acme/acc-1/tu-42"}
-	if got.method != utils.APIerSv1TopUpOnce || *got.args.(*v1.AttrTopUpOnce) != *want {
+	if got.method != utils.APIerSv1TopUpOnce || !reflect.DeepEqual(got.args, want) {
 		t.Fatalf("call = %s %+v, want %s %+v", got.method, got.args, utils.APIerSv1TopUpOnce, want)
 	}
 }
@@ -227,7 +227,7 @@ func TestWithdrawalTakesFromTopUpsOrItsCredit(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := eng.calls[0]
-		if got.method != utils.APIerSv1WithdrawOnce || *got.args.(*v1.AttrWithdrawOnce) != want {
+		if got.method != utils.APIerSv1WithdrawOnce || !reflect.DeepEqual(*got.args.(*v1.AttrWithdrawOnce), want) {
 			t.Fatalf("%s: call = %s %+v, want %+v", fixture, got.method, got.args, want)
 		}
 	}

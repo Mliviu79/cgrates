@@ -53,6 +53,9 @@ type Holder struct {
 	// PublishRated publishes the engine's rated records (RatedSubject) with each message's charges, for an engine
 	// that does not store them itself (store_cdrs false).
 	PublishRated bool
+	// Fence, when set, is raised to each lease's generation and named on every money and position write (Fence);
+	// RedisPositions must share it.
+	Fence *Fence
 
 	// applying keeps a message's apply and an archive sweep apart.
 	applying sync.Mutex
@@ -64,7 +67,7 @@ func (h *Holder) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h.Log.Info("lease taken", "holder", h.Lease.Holder)
+	h.Log.Info("lease taken", "holder", h.Lease.Holder, "generation", rev)
 	h.forget() // what an earlier lease of this process read may have been changed by another holder since
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -73,6 +76,15 @@ func (h *Holder) Run(ctx context.Context) error {
 		defer close(kept)
 		cancel(h.Lease.Keep(runCtx, rev))
 	}()
+	if h.Fence != nil { // the lease's create revision is its generation: no older holder writes money from now on
+		if err := h.retry(runCtx, h.Log, "raise the fence", func(ctx context.Context) error {
+			return h.Fence.Raise(ctx, rev)
+		}); err != nil {
+			cancel(nil)
+			<-kept
+			return err
+		}
+	}
 	if err := h.Credit.Load(runCtx); err != nil {
 		cancel(nil)
 		<-kept
@@ -213,7 +225,7 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 			return err
 		}
 		if c, ok := msg.(*contract.Credit); ok {
-			fill, err := applyCredit(ctx, h.Engine, c, time.Now().UTC())
+			fill, err := applyCredit(ctx, h.engine(), c, time.Now().UTC())
 			if err != nil {
 				return err
 			}
@@ -241,9 +253,9 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 		var waits bool
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
 		refused, taken = nil, nil // what an earlier attempt found is found again
-		eng, rated := h.Engine, (*ratedEngine)(nil)
+		eng, rated := h.engine(), (*ratedEngine)(nil)
 		if h.PublishRated {
-			rated = &ratedEngine{Engine: h.Engine}
+			rated = &ratedEngine{Engine: eng}
 			eng = rated
 		}
 		records := func() []RatedRecord {
@@ -337,6 +349,14 @@ var (
 )
 
 // state is what applying a message reads and keeps beside the engine.
+// engine is the engine the holder writes money through: fenced when the holder has a fence.
+func (h *Holder) engine() Engine {
+	if h.Fence == nil {
+		return h.Engine
+	}
+	return fencedEngine{Engine: h.Engine, fence: h.Fence}
+}
+
 func (h *Holder) state() state {
 	return state{Parents: h.Parents, Settings: h.Credit.Store, Calls: h.Calls, Cards: h.Cards, Sheets: h.Sheets, Limits: h.Credit,
 		Log: h.Log, Now: time.Now}
@@ -565,6 +585,21 @@ func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do fu
 			return ctx.Err()
 		}
 		if errors.Is(err, ErrPositionMoved) { // retrying cannot help: the stream is read again from the stored position
+			return err
+		}
+		if fenced(err) && h.Fence != nil {
+			// the fence holds another generation: an older one after Redis lost writes (raise it again and retry),
+			// or a newer one, as another holder took the lease (stop)
+			gen := h.Fence.gen.Load()
+			raiseCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+			raiseErr := h.Fence.Raise(raiseCtx, gen)
+			cancel()
+			if errors.Is(raiseErr, ErrStaleGeneration) {
+				return raiseErr
+			}
+			log.Warn(what+" fenced, fence raised again", "generation", gen, "error", raiseErr)
+		}
+		if errors.Is(err, ErrStaleGeneration) {
 			return err
 		}
 		log.Error(what+" failed, retrying", "error", err, "in", wait)

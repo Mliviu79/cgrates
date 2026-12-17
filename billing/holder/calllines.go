@@ -89,12 +89,20 @@ func (r *RedisCallLines) Duration(ctx context.Context, line contract.Usage) (con
 	return r.putOnce(ctx, line.CallID, durationField, line)
 }
 
-// Model implements CallLines.
+// Model implements CallLines: the model is stored once and the call's duration line read in the same round trip.
 func (r *RedisCallLines) Model(ctx context.Context, line contract.Usage) (*contract.Usage, error) {
-	if _, err := r.putOnce(ctx, line.CallID, modelField(line), line); err != nil {
+	b, err := json.Marshal(line)
+	if err != nil {
 		return nil, err
 	}
-	s, err := r.Client.Do(ctx, r.Client.B().Hget().Key(r.key(line.CallID)).Field(durationField).Build()).ToString()
+	key := r.key(line.CallID)
+	res := r.Client.DoMulti(ctx,
+		r.Client.B().Hsetnx().Key(key).Field(modelField(line)).Value(string(b)).Build(),
+		r.Client.B().Hget().Key(key).Field(durationField).Build())
+	if err := res[0].Error(); err != nil {
+		return nil, err
+	}
+	s, err := res[1].ToString()
 	if rueidis.IsRedisNil(err) {
 		return nil, nil
 	}

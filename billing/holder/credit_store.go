@@ -345,15 +345,23 @@ func (r *RedisCredit) CallTime(ctx context.Context, a contract.AccountRef) (Call
 }
 
 // AddCallTime implements CreditStore.
-func (r *RedisCredit) AddCallTime(ctx context.Context, a contract.AccountRef, seconds, credits float64) error {
-	key := r.callTimeKey(a)
-	for _, res := range r.Client.DoMulti(ctx,
-		r.Client.B().Hincrby().Key(key).Field("calls").Increment(1).Build(),
-		r.Client.B().Hincrbyfloat().Key(key).Field("seconds").Increment(seconds).Build(),
-		r.Client.B().Hincrbyfloat().Key(key).Field("credits").Increment(credits).Build()) {
-		if err := res.Error(); err != nil {
-			return err
-		}
-	}
-	return nil
+func (r *RedisCredit) AddCallTime(ctx context.Context, a contract.AccountRef, callID string, seconds,
+	credits float64, keep time.Duration) (bool, error) {
+	added, err := addCallTimeScript.Exec(ctx, r.Client,
+		[]string{r.callTimeKey(a), r.Prefix + "calltime:counted:" + callID},
+		[]string{strconv.FormatFloat(seconds, 'f', -1, 64), strconv.FormatFloat(credits, 'f', -1, 64),
+			strconv.Itoa(int(keep.Seconds()))}).AsInt64()
+	return added == 1, err
 }
+
+// addCallTimeScript counts a call in the call time KEYS[1] (calls, seconds ARGV[1], credits ARGV[2]) once: KEYS[2]
+// marks it counted for ARGV[3] seconds (0: for good). It returns 1 when it counted.
+var addCallTimeScript = rueidis.NewLuaScript(`
+local seen
+if tonumber(ARGV[3]) > 0 then seen = redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[3])
+else seen = redis.call('SET', KEYS[2], '1', 'NX') end
+if not seen then return 0 end
+redis.call('HINCRBY', KEYS[1], 'calls', 1)
+redis.call('HINCRBYFLOAT', KEYS[1], 'seconds', ARGV[1])
+redis.call('HINCRBYFLOAT', KEYS[1], 'credits', ARGV[2])
+return 1`)

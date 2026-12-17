@@ -163,8 +163,10 @@ type CreditStore interface {
 	// CallTime reads how many answered calls of the account ended, how long they ran and the credits they took in
 	// all.
 	CallTime(ctx context.Context, a contract.AccountRef) (CallStats, error)
-	// AddCallTime counts an answered call of the account that ran seconds and took credits.
-	AddCallTime(ctx context.Context, a contract.AccountRef, seconds, credits float64) error
+	// AddCallTime counts an answered call of the account that ran seconds and took credits, once: a call counted
+	// again within keep is not counted twice. It reports whether it counted the call.
+	AddCallTime(ctx context.Context, a contract.AccountRef, callID string, seconds, credits float64,
+		keep time.Duration) (bool, error)
 }
 
 // Publisher carries the credit states out.
@@ -1056,13 +1058,20 @@ type CallStats struct {
 // the credits its charges took from the account while the credit held it.
 func (c *Credit) countCall(ctx context.Context, ref contract.AccountRef, a *account, call *Call) error {
 	took := c.took[call.CallID]
-	delete(c.took, call.CallID)
 	if call.AnsweredAt.IsZero() || !call.EndedAt.After(call.AnsweredAt) {
+		delete(c.took, call.CallID)
 		return nil
 	}
 	ran := call.EndedAt.Sub(call.AnsweredAt).Seconds()
-	if err := c.Store.AddCallTime(ctx, ref, ran, took); err != nil {
+	// counted once by call: the call is dropped after it is counted, and a drop that fails counts it again on the
+	// next tick, with what it took still kept
+	added, err := c.Store.AddCallTime(ctx, ref, call.CallID, ran, took, c.Remember)
+	if err != nil {
 		return err
+	}
+	delete(c.took, call.CallID)
+	if !added {
+		return nil
 	}
 	a.done.Calls, a.done.Seconds, a.done.Credits = a.done.Calls+1, a.done.Seconds+ran, a.done.Credits+took
 	return nil

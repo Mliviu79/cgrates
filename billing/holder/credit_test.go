@@ -34,6 +34,8 @@ type fakeCreditStore struct {
 	callTime map[contract.AccountRef]CallStats
 	// decided are the decisions of calls let go, by tenant:account:call/seq
 	decided map[string]Decision
+	// failDeletes is how many call deletes fail next
+	failDeletes int
 	// authorizations are the sessions' authorizations, by tenant:account:session/seq
 	authorizations map[string]Authorization
 }
@@ -48,10 +50,15 @@ func (s *fakeCreditStore) CallTime(_ context.Context, a contract.AccountRef) (Ca
 	return s.callTime[a], nil
 }
 
-func (s *fakeCreditStore) AddCallTime(_ context.Context, a contract.AccountRef, seconds, credits float64) error {
+func (s *fakeCreditStore) AddCallTime(_ context.Context, a contract.AccountRef, callID string, seconds,
+	credits float64, _ time.Duration) (bool, error) {
+	if s.seen["calltime:"+callID] {
+		return false, nil
+	}
+	s.seen["calltime:"+callID] = true
 	t := s.callTime[a]
 	s.callTime[a] = CallStats{Calls: t.Calls + 1, Seconds: t.Seconds + seconds, Credits: t.Credits + credits}
-	return nil
+	return true, nil
 }
 
 func (s *fakeCreditStore) Spent(_ context.Context, key string) (float64, error) {
@@ -107,6 +114,10 @@ func (s *fakeCreditStore) PutCall(_ context.Context, c Call) error {
 }
 
 func (s *fakeCreditStore) DeleteCall(_ context.Context, c Call, _ time.Duration) error {
+	if s.failDeletes > 0 {
+		s.failDeletes--
+		return errors.New("redis unreachable")
+	}
 	for seq, d := range c.decisions() {
 		if s.decided == nil {
 			s.decided = map[string]Decision{}
@@ -939,8 +950,8 @@ func TestAnIdleAccountIsJudgedAtWhatItsCallsTook(t *testing.T) {
 	f := newCreditFixture(t)
 	for _, acc := range []string{"poor", "rich"} {
 		// one ended call: 600 s for 6 credits, so 0.01 a second over a 600 s window = 6 needed
-		if err := f.credit.Store.AddCallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: acc}, 600,
-			6); err != nil {
+		if _, err := f.credit.Store.AddCallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: acc},
+			"done-"+acc, 600, 6, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1041,7 +1052,7 @@ func TestACallIsHeldAtWhatItsAccountsCallsTake(t *testing.T) {
 	f := newCreditFixture(t)
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
 	// ended calls took 0.02 a second, twice the call time rate
-	if err := f.credit.Store.AddCallTime(t.Context(), ref, 600, 12); err != nil {
+	if _, err := f.credit.Store.AddCallTime(t.Context(), ref, "done", 600, 12, 0); err != nil {
 		t.Fatal(err)
 	}
 	f.account("platform", "a", 10, nil)

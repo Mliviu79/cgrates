@@ -195,10 +195,14 @@ func TestRedisKeepsAnAccountsCallTime(t *testing.T) {
 	if got, err := st.CallTime(ctx, ref); err != nil || got != (CallStats{}) {
 		t.Fatalf("no calls yet: %+v (%v)", got, err)
 	}
-	for _, ran := range []float64{20.5, 39.5} {
-		if err := st.AddCallTime(ctx, ref, ran, 0.25); err != nil {
-			t.Fatal(err)
+	for i, ran := range []float64{20.5, 39.5} {
+		if added, err := st.AddCallTime(ctx, ref, "c"+strconv.Itoa(i), ran, 0.25, time.Minute); err != nil || !added {
+			t.Fatalf("call %d: added %v (%v)", i, added, err)
 		}
+	}
+	// a call counted again is not counted twice
+	if added, err := st.AddCallTime(ctx, ref, "c1", 39.5, 0.25, time.Minute); err != nil || added {
+		t.Fatalf("call counted again: added %v (%v)", added, err)
 	}
 	if got, err := st.CallTime(ctx, ref); err != nil || got != (CallStats{Calls: 2, Seconds: 60, Credits: 0.5}) {
 		t.Fatalf("two calls: %+v (%v), want 2 of 60 s and 0.50 credits", got, err)

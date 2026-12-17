@@ -107,3 +107,32 @@ func TestRunningCallsAreCountedFromTheCredit(t *testing.T) {
 		t.Fatalf("%d running (%v), want 1: c2 (c1 asks, c3 ended)", n, err)
 	}
 }
+
+// A call dropped at the tick is counted in its account's call time once, with what it took, even when its drop
+// fails and the next tick drops it again.
+func TestACallWhoseDropFailedIsCountedOnce(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 100, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	if err := f.credit.OnCharge(t.Context(), contract.Charge{CallID: "c1", Tenant: "platform", Account: "a",
+		Cost: "0.5", Billed: true, AppliedAt: f.start}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1", EndedAt: f.start.Add(50 * time.Second),
+		Answered: true, Tenant: "platform", Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	store := f.credit.Store.(*fakeCreditStore)
+	store.failDeletes = 1
+	past := f.start.Add(50*time.Second + testCreditConfig.SettleGrace + time.Second)
+	if err := f.credit.Tick(t.Context(), past); err == nil {
+		t.Fatal("tick with a failed drop: no error")
+	}
+	if err := f.credit.Tick(t.Context(), past.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := store.callTime[contract.AccountRef{Tenant: "platform", Account: "a"}]
+	if got.Calls != 1 || got.Seconds != 50 || got.Credits != 0.5 {
+		t.Fatalf("call time %+v, want the call once: 50 s, 0.5 credits", got)
+	}
+}

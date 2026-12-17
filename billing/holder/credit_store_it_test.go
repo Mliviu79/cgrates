@@ -156,3 +156,27 @@ func TestRedisKeepsAnAccountsReservations(t *testing.T) {
 		t.Fatalf("after drop %+v (%v)", got, err)
 	}
 }
+
+// A line counted against a limit keeps what it took past the limit with its count: counted again, it answers the same.
+func TestRedisKeepsWhatALineTookPastALimitWithItsCount(t *testing.T) {
+	ctx := t.Context()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	st := &RedisCredit{Client: rc, Prefix: "limit_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
+	for _, c := range []struct {
+		line         string
+		count, total float64
+		over         float64
+		added        bool
+	}{{"l1", 8, 8, 0, true}, {"l2", 4, 12, 2, true}, {"l2", 4, 12, 2, false}, {"l3", 4, 16, 4, true}} {
+		total, over, added, err := st.CountLimit(ctx, "limit:t:a:m:cycle:1", c.line, c.count, 10, time.Hour, 0)
+		if err != nil || total != c.total || over != c.over || added != c.added {
+			t.Fatalf("%s: total %v over %v added %v (%v), want %v %v %v", c.line, total, over, added, err, c.total,
+				c.over, c.added)
+		}
+	}
+}

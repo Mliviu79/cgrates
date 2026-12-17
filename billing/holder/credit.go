@@ -96,6 +96,11 @@ type CreditStore interface {
 	// for keep (0: for good); it returns the total and whether it added.
 	AddSpent(ctx context.Context, key, chargeKey string, amount float64, keep, seen time.Duration) (float64, bool,
 		error)
+	// CountLimit adds a line's count to a limit's usage once per line (remembered for seen), keeping the usage for
+	// keep (0: for good). It returns the usage and how much of this line was past limit, as its first count found it:
+	// a repeat returns what the first count kept, so what a line took past a limit is never lost between two writes.
+	CountLimit(ctx context.Context, key, lineID string, count, limit float64, keep, seen time.Duration) (
+		total, over float64, added bool, err error)
 	// Reservations reads an account's reservations by id, lapsed ones included.
 	Reservations(ctx context.Context, a contract.AccountRef) (map[string]Reservation, error)
 	// PutReservation keeps a reservation; an account's reservations go once none was kept for ReservationLapse.

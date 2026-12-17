@@ -144,6 +144,46 @@ func (r *RedisCredit) AddSpent(ctx context.Context, key, chargeKey string, amoun
 	return total, added == 1, err
 }
 
+// countLimitScript adds ARGV[1] to the limit usage KEYS[1] once per line: KEYS[2] keeps, for ARGV[3] seconds (0: for
+// good), how much of the line was past the limit ARGV[4] when it was counted. The usage is kept ARGV[2] seconds (0:
+// for good). It returns whether it added, the usage and the line's part past the limit.
+var countLimitScript = rueidis.NewLuaScript(`
+local over = redis.call('GET', KEYS[2])
+if over then return {0, redis.call('GET', KEYS[1]) or '0', over} end
+local total = redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
+if tonumber(ARGV[2]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+local after, limit = tonumber(total), tonumber(ARGV[4])
+over = string.format('%.17g', math.max(after - limit, 0) - math.max(after - tonumber(ARGV[1]) - limit, 0))
+if tonumber(ARGV[3]) > 0 then redis.call('SET', KEYS[2], over, 'EX', ARGV[3])
+else redis.call('SET', KEYS[2], over) end
+return {1, total, over}`)
+
+// CountLimit implements CreditStore.
+func (r *RedisCredit) CountLimit(ctx context.Context, key, lineID string, count, limit float64, keep,
+	seen time.Duration) (float64, float64, bool, error) {
+	res, err := countLimitScript.Exec(ctx, r.Client, []string{r.spentKey(key), r.spentKey(key) + ":by:" + lineID},
+		[]string{strconv.FormatFloat(count, 'f', -1, 64), strconv.Itoa(int(keep.Seconds())),
+			strconv.Itoa(int(seen.Seconds())), strconv.FormatFloat(limit, 'f', -1, 64)}).ToArray()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	added, err := res[0].AsInt64()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	var vals [2]float64
+	for i := range vals {
+		s, err := res[i+1].ToString()
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if vals[i], err = strconv.ParseFloat(s, 64); err != nil {
+			return 0, 0, false, err
+		}
+	}
+	return vals[0], vals[1], added == 1, nil
+}
+
 func (r *RedisCredit) reservationsKey(a contract.AccountRef) string {
 	return r.Prefix + "reserved:" + a.Tenant + ":" + a.Account
 }

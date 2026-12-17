@@ -234,8 +234,14 @@ func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 		}
 	}
 	store := f.credit.Store.(*fakeCreditStore)
-	if store.reads != 1 {
-		t.Fatalf("%d reads of what lines were past their limits, want 1: only t2 applied again", store.reads)
+	if store.seen["beyond:platform:a:t1|line"] {
+		t.Fatal("t1, applied once and past nothing, kept an answer")
+	}
+	// a crash between t3's counts and its kept answer: applied again, it is past them as its counts found
+	delete(store.seen, "beyond:platform:a:t3|line")
+	delete(store.spent, "beyond:platform:a:t3")
+	if got := use("t3", "tool_calls", "4"); got != 4 {
+		t.Fatalf("t3 applied again after its answer was lost: past %v, want 4", got)
 	}
 	var got []string
 	for _, n := range f.out.notices {

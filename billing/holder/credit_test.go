@@ -20,6 +20,7 @@ type fakeCreditStore struct {
 	settings map[contract.AccountRef]Settings
 	spent    map[string]float64
 	seen     map[string]bool
+	over     map[string]float64
 	reserved map[contract.AccountRef]map[string]Reservation
 	// reads counts the Spent reads
 	reads int
@@ -29,7 +30,7 @@ type fakeCreditStore struct {
 
 func newFakeCreditStore() *fakeCreditStore {
 	return &fakeCreditStore{calls: map[string]Call{}, settings: map[contract.AccountRef]Settings{},
-		spent: map[string]float64{}, seen: map[string]bool{},
+		spent: map[string]float64{}, seen: map[string]bool{}, over: map[string]float64{},
 		reserved: map[contract.AccountRef]map[string]Reservation{}}
 }
 
@@ -47,6 +48,19 @@ func (s *fakeCreditStore) AddSpent(_ context.Context, key, chargeKey string, amo
 	s.seen[key+"|"+chargeKey] = true
 	s.spent[key] += amount
 	return s.spent[key], true, nil
+}
+
+func (s *fakeCreditStore) CountLimit(_ context.Context, key, lineID string, count, limit float64, _,
+	seen time.Duration) (float64, float64, bool, error) {
+	s.seenFor = append(s.seenFor, seen)
+	if over, ok := s.over[key+"|"+lineID]; ok {
+		return s.spent[key], over, false, nil
+	}
+	before := s.spent[key]
+	s.spent[key] += count
+	over := max(s.spent[key]-limit, 0) - max(before-limit, 0)
+	s.over[key+"|"+lineID] = over
+	return s.spent[key], over, true, nil
 }
 
 func (s *fakeCreditStore) Calls(context.Context) ([]Call, error) {

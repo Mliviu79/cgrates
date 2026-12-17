@@ -213,6 +213,29 @@ func TestAHolderOfAnOlderLeaseChangesNoMoney(t *testing.T) {
 	if got, want := balanceOf(t, eng, account), before-lineCost/2+50; math.Abs(got-want) > 1e-9 {
 		t.Fatalf("balance %v after the new holder, want %v (one more line, one more top-up)", got, want)
 	}
-	stopNew()
-	<-newDone
+
+	// Another holder took the lease and Redis then lost the fence: the holder whose lease it was does not raise the
+	// fence again for its own generation; it stops and changes no money.
+	if _, err := kv.Put(ctx, leaseKey, []byte("thief")); err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Do(ctx, rc.B().Del().Key(prefix+"fence").Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	before = balanceOf(t, eng, account)
+	publish(contract.SubjectUsage, "usage.json", id("line_id", "line-4"))
+	select {
+	case err := <-newDone:
+		if !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("the holder whose lease was taken stopped with %v, want %v", err, ErrLeaseLost)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the holder whose lease was taken did not stop")
+	}
+	if got := balanceOf(t, eng, account); math.Abs(got-before) > 1e-12 {
+		t.Fatalf("balance %v after the lease was taken, want %v", got, before)
+	}
+	if got, err := positions.Applied(ctx); err != nil || got != last {
+		t.Fatalf("position %d (%v) after the lease was taken, want %d", got, err, last)
+	}
 }

@@ -382,11 +382,17 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	// the line's money is taken as of when it was first applied: its processed time, never its usage time nor when it
 	// reached billing, and the same on a retry or a replay. The engine's money records know a repeat by the line's id,
 	// never by this time
-	if pr.applied, pr.first, err = st.Cards.Applied(ctx, stampKey(m), m.LineID,
-		pr.now().UTC().Truncate(time.Second)); err != nil {
+	at := pr.now().UTC().Truncate(time.Second)
+	payers, payerErr := payersOf(ctx, st, m)
+	err = pr.recordApplication(ctx, m, payers, at)
+	defer pr.read.release()
+	if err != nil {
 		return nil, fmt.Errorf("record when line %s was applied: %w", m.LineID, err)
 	}
-	out, err := applyLine(ctx, pr, m)
+	if payerErr != nil {
+		return nil, payerErr
+	}
+	out, err := applyLine(ctx, pr, m, payers)
 	if err != nil {
 		return nil, err
 	}
@@ -399,12 +405,8 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 
 // applyLine charges a line at its own dimension, and the items it brings (a burst call's premium, its models'
 // minutes, the provider's cost).
-func applyLine(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Charge, error) {
+func applyLine(ctx context.Context, pr pricing, m *contract.Usage, payers []payer) ([]contract.Charge, error) {
 	st := pr.st
-	payers, err := payersOf(ctx, st, m)
-	if err != nil {
-		return nil, err
-	}
 	if m.Dimension == contract.DimensionCallSeconds {
 		duration, err := st.Calls.Duration(ctx, *m)
 		if err != nil {
@@ -611,7 +613,7 @@ func stampedParent(ctx context.Context, st state, m *contract.Usage) (*contract.
 
 // methodOf is the account's billing method; minute when the holder has none.
 func methodOf(ctx context.Context, st state, ref contract.AccountRef) (string, error) {
-	s, err := st.Settings.Settings(ctx, ref)
+	s, err := pricingSettings(ctx, st.Settings, ref)
 	if err != nil {
 		return "", fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
@@ -675,6 +677,7 @@ func chargeMinutes(ctx context.Context, pr pricing, payers []payer, duration,
 
 // pricing reads a call's prices: each model's sheet at a card, as the prices stood when the call was answered.
 type pricing struct {
+	read   *firstRead
 	eng    Engine
 	st     state
 	callID string
@@ -697,7 +700,7 @@ func (pr pricing) now() time.Time {
 
 // sheet is the call's sheet of the line's model at the payer's card.
 func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced, error) {
-	return sheetFor(ctx, pr.eng, pr.st, pr.callID, pr.at, p.tenant, p.card, m.Provider, m.Model)
+	return lookupSheet(ctx, pr.eng, pr.st, pr.callID, pr.at, p.tenant, p.card, m.Provider, m.Model, pr.read)
 }
 
 // charge prices a line for a payer at the call's sheet of the line's model and, when bill is set and the line is paid
@@ -956,7 +959,12 @@ func sortedSummaries(as *engine.AccountSummary) []*engine.BalanceSummary {
 	if as == nil {
 		return nil
 	}
-	summaries := slices.Clone(as.BalanceSummaries)
+	var summaries []*engine.BalanceSummary
+	for _, b := range as.BalanceSummaries {
+		if b.Type == utils.MetaMonetary && !(b.Initial-b.Value <= 0) {
+			summaries = append(summaries, b)
+		}
+	}
 	slices.SortStableFunc(summaries, func(a, b *engine.BalanceSummary) int {
 		if c := cmp.Compare(b.Weight, a.Weight); c != 0 {
 			return c
@@ -974,9 +982,7 @@ func debitsOfSummary(as *engine.AccountSummary) []contract.Debit {
 	}
 	var out []contract.Debit
 	for _, b := range sortedSummaries(as) {
-		if b.Type != utils.MetaMonetary || b.Initial-b.Value <= 0 {
-			continue
-		}
+
 		d := contract.Debit{Amount: contract.Decimal(strconv.FormatFloat(b.Initial-b.Value, 'f',
 			RoundingDecimals, 64))}
 		switch {

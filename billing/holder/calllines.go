@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -45,6 +46,14 @@ type CallLines interface {
 // "ended_unanswered" once the call ended without one. The sorted set Prefix+"waiting" lists the calls with waiting
 // lines by when their first line came.
 type RedisCallLines struct {
+	// Under a single lease, a model already stored before duration needs
+	// neither another HSETNX nor another duration read. Duration invalidates
+	// every model of that call, even if its write result is ambiguous.
+	joins   sync.Mutex
+	open    map[string]map[string]bool
+	entries int
+	epoch   uint64
+
 	Client rueidis.Client
 	Prefix string
 }
@@ -84,26 +93,70 @@ func (r *RedisCallLines) putOnce(ctx context.Context, callID, field string, line
 	return out, json.Unmarshal([]byte(s), &out)
 }
 
+// Forget runs on ownership changes and rollback, just like RedisCards.Forget.
+func (r *RedisCallLines) Forget() {
+	r.joins.Lock()
+	defer r.joins.Unlock()
+	r.open = nil
+	r.entries = 0
+	r.epoch++
+}
+
+func (r *RedisCallLines) invalidateDuration(id string) {
+	r.joins.Lock()
+	defer r.joins.Unlock()
+	r.entries -= len(r.open[id])
+	delete(r.open, id)
+	r.epoch++
+}
+
+func (r *RedisCallLines) rememberModel(id, model string, epoch uint64) {
+	r.joins.Lock()
+	defer r.joins.Unlock()
+	// A duration write or reset raced the read. A miss is always safe.
+	if epoch != r.epoch || r.open[id][model] {
+		return
+	}
+	if r.open == nil || r.entries >= keptSize {
+		r.open = make(map[string]map[string]bool)
+		r.entries = 0
+	}
+	if r.open[id] == nil {
+		r.open[id] = make(map[string]bool)
+	}
+	r.open[id][model] = true
+	r.entries++
+}
+
 // Duration implements CallLines.
 func (r *RedisCallLines) Duration(ctx context.Context, line contract.Usage) (contract.Usage, error) {
+	defer r.invalidateDuration(line.CallID)
 	return r.putOnce(ctx, line.CallID, durationField, line)
 }
 
 // Model implements CallLines: the model is stored once and the call's duration line read in the same round trip.
 func (r *RedisCallLines) Model(ctx context.Context, line contract.Usage) (*contract.Usage, error) {
+	field := modelField(line)
+	r.joins.Lock()
+	present, epoch := r.open[line.CallID][field], r.epoch
+	r.joins.Unlock()
+	if present {
+		return nil, nil
+	}
 	b, err := json.Marshal(line)
 	if err != nil {
 		return nil, err
 	}
 	key := r.key(line.CallID)
 	res := r.Client.DoMulti(ctx,
-		r.Client.B().Hsetnx().Key(key).Field(modelField(line)).Value(string(b)).Build(),
+		r.Client.B().Hsetnx().Key(key).Field(field).Value(string(b)).Build(),
 		r.Client.B().Hget().Key(key).Field(durationField).Build())
 	if err := res[0].Error(); err != nil {
 		return nil, err
 	}
 	s, err := res[1].ToString()
 	if rueidis.IsRedisNil(err) {
+		r.rememberModel(line.CallID, field, epoch)
 		return nil, nil
 	}
 	if err != nil {

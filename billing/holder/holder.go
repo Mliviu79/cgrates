@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
+
 	"slices"
 	"sync"
 	"time"
@@ -253,6 +253,10 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 // keep of it. It writes no position. The charges and rated records it made are sent, not yet stored: stored waits
 // for them, sending them again until they are, and the position must not pass the message before it returned.
 func (h *Holder) process(ctx context.Context, seq uint64, subject string, data []byte) (*Refused, Stored, error) {
+	msg, err := contract.Decode(subject, data)
+	return h.processDecoded(ctx, seq, subject, data, msg, err)
+}
+func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string, data []byte, msg any, err error) (*Refused, Stored, error) {
 	log := h.Log.With("seq", seq, "subject", subject)
 	var sent Stored // the wait for what the last attempt sent
 	var sentCharges []contract.Charge
@@ -302,7 +306,6 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		return &Refused{Seq: seq, Subject: subject, Data: string(data), Reason: reason.Error(), Outcome: outcome,
 			Charges: taken, At: time.Now().UTC()}, stored, nil
 	}
-	msg, err := contract.Decode(subject, data)
 	if errors.Is(err, contract.ErrInvalid) {
 		return refuse(err)
 	}
@@ -495,8 +498,7 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 			if i > 0 && h.AccountLanes && debited != nil {
 				// another account's balance as this message's debit left it may be older than one a message of
 				// another worker told already: it is read from the engine instead
-				known = maps.Clone(debited)
-				known[ref] = nil
+				known = nil // OnMoney reads just ref, nil forces a fresh balance
 			}
 			if err := h.Credit.OnMoney(ctx, ref, known); err != nil {
 				return err
@@ -549,7 +551,7 @@ func (h *Holder) loadCredit(ctx context.Context) error {
 
 // forget drops what the holder kept in memory from Redis, once Redis came back without its last writes.
 func (h *Holder) forget() {
-	for _, s := range []any{h.Parents, h.Credit.Parents, h.Cards, h.Credit.Store} {
+	for _, s := range []any{h.Parents, h.Credit.Parents, h.Cards, h.Calls, h.Credit.Store} {
 		if f, ok := s.(forgetter); ok {
 			f.Forget()
 		}

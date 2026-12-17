@@ -128,7 +128,7 @@ func makeStamp(ctx context.Context, eng Engine, st state, at time.Time, tenant, 
 // the account already has as many other calls under way as its concurrency allows. A call that took no line on an
 // account billing sets no concurrency for has no burst.
 func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID string) (bool, error) {
-	s, err := st.Settings.Settings(ctx, ref)
+	s, err := pricingSettings(ctx, st.Settings, ref)
 	if err != nil {
 		return false, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
@@ -145,7 +145,7 @@ func pastLines(ctx context.Context, st state, ref contract.AccountRef, callID st
 
 // cardOf is the card the account is on; an account without one cannot be priced.
 func cardOf(ctx context.Context, st state, ref contract.AccountRef) (string, error) {
-	s, err := st.Settings.Settings(ctx, ref)
+	s, err := pricingSettings(ctx, st.Settings, ref)
 	if err != nil {
 		return "", fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
@@ -289,7 +289,7 @@ type RedisCards struct {
 	// stamps, call sheet ids and sheets read are kept in the process (kept): a call's stamp and sheet ids are
 	// written once, and a sheet id names its content. Only what is in Redis is kept: an archived call's keys come
 	// back from the archive as they were.
-	stamps     kept[string, string] // the stored JSON
+	stamps     kept[string, Stamp]  // immutable after insertion
 	callSheets kept[string, string] // by call + "|" + key
 	sheets     kept[string, *contract.Sheet]
 }
@@ -311,27 +311,42 @@ func (r *RedisCards) Stamp(ctx context.Context, callID string, s Stamp) (Stamp, 
 	if err != nil {
 		return Stamp{}, err
 	}
-	r.stamps.put(callID, stored)
+	return r.keepStamp(callID, stored)
+}
+
+func (r *RedisCards) keepStamp(callID, raw string) (Stamp, error) {
 	var out Stamp
-	return out, json.Unmarshal([]byte(stored), &out)
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return Stamp{}, err
+	}
+	r.stamps.put(callID, out)
+	return out.copyStamp(), nil
+}
+
+// Parent may be retained by the caller. Never share that pointer with the cache.
+func (s Stamp) copyStamp() Stamp {
+	if s.Parent != nil {
+		p := *s.Parent
+		s.Parent = &p
+	}
+	return s
 }
 
 // Stamped implements Cards.
 func (r *RedisCards) Stamped(ctx context.Context, callID string) (*Stamp, error) {
-	s, ok := r.stamps.get(callID)
-	if !ok {
-		var err error
-		s, err = r.Client.Do(ctx, r.Client.B().Get().Key(r.Prefix+"stamp:"+callID).Build()).ToString()
-		if rueidis.IsRedisNil(err) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		r.stamps.put(callID, s)
+	if cached, ok := r.stamps.get(callID); ok {
+		out := cached.copyStamp()
+		return &out, nil
 	}
-	var out Stamp
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
+	raw, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.Prefix+"stamp:"+callID).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out, err := r.keepStamp(callID, raw)
+	if err != nil {
 		return nil, err
 	}
 	return &out, nil

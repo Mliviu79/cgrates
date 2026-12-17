@@ -57,6 +57,7 @@ profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
 (sleep $((profat + profsecs / 2)); curl -s "127.0.0.1:36060/debug/pprof/goroutine?debug=1" > "$out/holder.goroutines") &
 (sleep $((profat + profsecs)); curl -s "127.0.0.1:36060/debug/pprof/mutex" > "$out/holder.mutex"; curl -s "127.0.0.1:36060/debug/pprof/block" > "$out/holder.block") &
 ./bin/load watch $((2000 + calls*24)) > "$out/watch.log" 2>&1
+applied=$(date +%s.%N) # the holder's position passed the last message: from here the writer's lag is measured
 wait
 after=$(vars)
 curl -s 127.0.0.1:36060/debug/pprof/allocs > "$out/holder.allocs"; curl -s 127.0.0.1:36060/debug/vars > "$out/vars.json"
@@ -68,7 +69,13 @@ d=[x-y for x,y in zip(a,b)]
 print(f"messages {n}: redis round trips/msg {d[0]/n:.1f}, redis commands/msg {d[1]/n:.1f}, engine calls/msg {d[2]/n:.2f}, alloc KB/msg {d[3]/n/1024:.1f}, mallocs/msg {d[4]/n:.0f}")
 PY
 echo "throughput: $(tail -1 "$out/watch.log")" | tee -a "$out/summary.txt"
-sleep 5; cdrs=$(docker exec cgrtp-pg psql -U postgres -d cgrates -tAc "SELECT count(*) FROM cdrs")
-echo "rated records in cdrs: $cdrs (rated=$rated)" | tee -a "$out/summary.txt"
+# the writer's lag: until the rated records in the StorDB stop growing (3 s unchanged), from the holder's last message
+cdrs=-1; last=$applied; same=0
+while [ $same -lt 6 ]; do
+  n=$(docker exec cgrtp-pg psql -U postgres -d cgrates -tAc "SELECT count(*) FROM cdrs")
+  if [ "$n" != "$cdrs" ]; then cdrs=$n; last=$(date +%s.%N); same=0; else same=$((same+1)); fi
+  sleep 0.5
+done
+echo "rated records in cdrs: $cdrs (rated=$rated), writer done $(python3 -c "print(f'{max(0,$last-$applied):.1f}')") s after the holder" | tee -a "$out/summary.txt"
 echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu" | tee -a "$out/summary.txt"
 stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1

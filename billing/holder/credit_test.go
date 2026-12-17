@@ -87,6 +87,7 @@ type fakePublisher struct {
 	rated           []RatedRecord
 	fills           []contract.Fill
 	failCharged     int // the first publishes of charges that fail
+	failStored      int // the first publishes of charges sent but never stored
 }
 
 func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
@@ -94,14 +95,18 @@ func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
 	return nil
 }
 
-func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge, rated []RatedRecord) error {
+func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge, rated []RatedRecord) (Stored, error) {
 	if p.failCharged > 0 {
 		p.failCharged--
-		return errors.New("stream unreachable")
+		return nil, errors.New("stream unreachable")
+	}
+	if p.failStored > 0 {
+		p.failStored--
+		return func(context.Context) error { return errors.New("stream lost the charges") }, nil
 	}
 	p.charges = append(p.charges, cs...)
 	p.rated = append(p.rated, rated...)
-	return nil
+	return func(context.Context) error { return nil }, nil
 }
 
 func (p *fakePublisher) Entitle(_ context.Context, e contract.Entitlement) error {

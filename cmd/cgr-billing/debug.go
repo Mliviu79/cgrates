@@ -109,9 +109,15 @@ func (e countingEngine) Call(ctx context.Context, method string, args, reply any
 // countingPublisher times the wait for a message's charges and rated records to be stored.
 type countingPublisher struct{ holder.Publisher }
 
-func (p countingPublisher) Charged(ctx context.Context, cs []contract.Charge, rated []holder.RatedRecord) error {
-	defer waited(chargedWait, time.Now())
-	return p.Publisher.Charged(ctx, cs, rated)
+func (p countingPublisher) Charged(ctx context.Context, cs []contract.Charge, rated []holder.RatedRecord) (holder.Stored, error) {
+	stored, err := p.Publisher.Charged(ctx, cs, rated)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		defer waited(chargedWait, time.Now())
+		return stored(ctx)
+	}, nil
 }
 
 func waited(v *expvar.Int, start time.Time) { v.Add(time.Since(start).Microseconds()) }

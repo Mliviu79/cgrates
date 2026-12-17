@@ -17,6 +17,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
+// unstored is how many applied messages a worker may have whose charges are sent and not yet stored: it goes on
+// applying while their acknowledgements come, and waits once this many are outstanding.
+const unstored = 64
+
 // DefaultWindow is how many messages the holder reads ahead of its position: the messages in flight.
 // Messages are read this far ahead of the position so that a credit decision for one tree waits only for that tree's
 // messages, not for the window to move past other trees' backlog (doc 36 § 8.3 R1).
@@ -69,7 +73,9 @@ func (h *Holder) newDispatch(ctx context.Context, applied uint64) *dispatch {
 		done: make(map[uint64]bool), mark: applied, moved: make(chan struct{}), commit: make(chan struct{}, 1)}
 	for i := range d.queues {
 		d.queues[i] = make(chan job, window)
-		d.wg.Go(func() { d.work(d.queues[i]) })
+		applied := make(chan sentJob, unstored)
+		d.wg.Go(func() { d.work(d.queues[i], applied) })
+		d.wg.Go(func() { d.stores(applied) })
 	}
 	d.wg.Go(func() { d.commits(applied) })
 	return d
@@ -133,10 +139,15 @@ func (d *dispatch) hand(j job) error {
 	}
 	d.mu.Unlock()
 	barriers.Add(d.ctx, 1)
-	if err := d.run(j); err != nil {
+	stored, err := d.run(j)
+	if err == nil {
+		err = stored(d.ctx)
+	}
+	if err != nil {
 		d.cancel(err)
 		return err
 	}
+	d.complete(j.seq)
 	return nil
 }
 
@@ -180,26 +191,55 @@ func treeWorker(tree string, workers int) int {
 }
 
 // work applies a worker's messages in order until the dispatch stops.
-func (d *dispatch) work(queue <-chan job) {
+func (d *dispatch) work(queue <-chan job, applied chan<- sentJob) {
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
 		case j := <-queue:
-			if err := d.run(j); err != nil {
+			stored, err := d.run(j)
+			if err != nil {
 				d.cancel(err)
+				return
+			}
+			select {
+			case applied <- sentJob{seq: j.seq, stored: stored}:
+			case <-d.ctx.Done():
 				return
 			}
 		}
 	}
 }
 
-// run applies one message, keeps it if refused, and marks it done.
-func (d *dispatch) run(j job) error {
+// sentJob is an applied message whose charges are sent.
+type sentJob struct {
+	seq    uint64
+	stored Stored
+}
+
+// stores marks a worker's applied messages done, in the order applied, once their charges are stored.
+func (d *dispatch) stores(applied <-chan sentJob) {
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case j := <-applied:
+			if err := j.stored(d.ctx); err != nil {
+				d.cancel(err)
+				return
+			}
+			d.complete(j.seq)
+		}
+	}
+}
+
+// run applies one message and keeps it if refused. Its money and credit are then applied, so its trees' credit
+// decisions no longer wait for it; it is done once the Stored it returns has its charges stored.
+func (d *dispatch) run(j job) (Stored, error) {
 	ctx, span := telemetry.Received(d.ctx, "apply "+j.subject, j.headers,
 		attribute.Int64("messaging.nats.stream.sequence", int64(j.seq)))
 	start := time.Now()
-	refused, err := d.h.process(ctx, j.seq, j.subject, j.data)
+	refused, stored, err := d.h.process(ctx, j.seq, j.subject, j.data)
 	if err == nil && refused != nil {
 		err = d.h.retry(ctx, d.h.Log.With("seq", j.seq), "keep refused message", func(ctx context.Context) error {
 			return d.h.Positions.Keep(ctx, *refused)
@@ -209,11 +249,10 @@ func (d *dispatch) run(j job) error {
 	span.End()
 	applyTime.Record(d.ctx, time.Since(start).Seconds())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	d.h.progress.applyOne(j.seq, j.trees)
-	d.complete(j.seq)
-	return nil
+	return stored, nil
 }
 
 // complete marks seq done and moves the mark past every done sequence at the head.

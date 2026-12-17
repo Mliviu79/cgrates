@@ -105,6 +105,9 @@ type CreditStore interface {
 }
 
 // Publisher carries the credit states out.
+// Stored waits until what a publish sent is stored, or returns why it was not.
+type Stored func(ctx context.Context) error
+
 type Publisher interface {
 	// Entitle writes an account's entitlement where runtimes watch it.
 	Entitle(ctx context.Context, e contract.Entitlement) error
@@ -113,8 +116,8 @@ type Publisher interface {
 	// Command sends a command to a running call of account.
 	Command(ctx context.Context, account contract.AccountRef, callID, cmd, reason string) error
 	// Charged publishes the charges the holder applied for one message, in order, and the engine's rated records
-	// of it, and returns once all are stored.
-	Charged(ctx context.Context, cs []contract.Charge, rated []RatedRecord) error
+	// of it. It returns once all are sent; the Stored it returns waits until all are stored.
+	Charged(ctx context.Context, cs []contract.Charge, rated []RatedRecord) (Stored, error)
 	// Filled publishes what a credit filled of its account's balance below zero.
 	Filled(ctx context.Context, f contract.Fill) error
 }

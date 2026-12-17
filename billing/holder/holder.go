@@ -199,8 +199,11 @@ func (h *Holder) Run(ctx context.Context) error {
 // message kept as refused when it was. Only ctx ending, the stored position moving (ErrPositionMoved) or the lease
 // going to a newer generation (ErrStaleGeneration) stops it.
 func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, data []byte) error {
-	refused, err := h.process(ctx, seq, subject, data)
+	refused, stored, err := h.process(ctx, seq, subject, data)
 	if err != nil {
+		return err
+	}
+	if err := stored(ctx); err != nil {
 		return err
 	}
 	log := h.Log.With("seq", seq, "subject", subject)
@@ -215,11 +218,40 @@ func (h *Holder) handle(ctx context.Context, prev, seq uint64, subject string, d
 }
 
 // process applies one message, retrying until it is applied or refused; for a refused message it returns what to
-// keep of it. It writes no position.
-func (h *Holder) process(ctx context.Context, seq uint64, subject string, data []byte) (*Refused, error) {
+// keep of it. It writes no position. The charges and rated records it made are sent, not yet stored: stored waits
+// for them, sending them again until they are, and the position must not pass the message before it returned.
+func (h *Holder) process(ctx context.Context, seq uint64, subject string, data []byte) (*Refused, Stored, error) {
 	log := h.Log.With("seq", seq, "subject", subject)
+	var sent Stored // the wait for what the last attempt sent
+	var sentCharges []contract.Charge
+	var sentRated []RatedRecord
+	stored := func(ctx context.Context) error {
+		if sent == nil {
+			return nil
+		}
+		err := sent(ctx)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		log.WarnContext(ctx, "charges not stored, sending them again", "error", err)
+		return h.retry(ctx, log, "store charges", func(ctx context.Context) error {
+			again, err := h.Credit.Out.Charged(ctx, sentCharges, sentRated)
+			if err != nil {
+				return err
+			}
+			return again(ctx)
+		})
+	}
+	send := func(ctx context.Context, cs []contract.Charge, rated []RatedRecord) error {
+		s, err := h.Credit.Out.Charged(ctx, cs, rated)
+		if err != nil {
+			return err
+		}
+		sent, sentCharges, sentRated = s, cs, rated
+		return nil
+	}
 	var taken []string // the charges a refused message made before its refusal
-	refuse := func(reason error) (*Refused, error) {
+	refuse := func(reason error) (*Refused, Stored, error) {
 		outcome := OutcomeRefused
 		if len(taken) > 0 {
 			outcome = OutcomePartiallyApplied
@@ -227,7 +259,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		log.ErrorContext(ctx, "message refused", "error", reason, "outcome", outcome, "charges", len(taken))
 		messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", outcome)))
 		return &Refused{Seq: seq, Subject: subject, Data: string(data), Reason: reason.Error(), Outcome: outcome,
-			Charges: taken, At: time.Now().UTC()}, nil
+			Charges: taken, At: time.Now().UTC()}, stored, nil
 	}
 	msg, err := contract.Decode(subject, data)
 	if errors.Is(err, contract.ErrInvalid) {
@@ -266,7 +298,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		var made []contract.Charge
 		var waits bool
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
-		refused, taken = nil, nil // what an earlier attempt found is found again
+		refused, taken, sent = nil, nil, nil // what an earlier attempt found is found again
 		eng, rated := h.engine(), (*ratedEngine)(nil)
 		if h.PublishRated {
 			rated = &ratedEngine{Engine: eng}
@@ -282,7 +314,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
 			if !st.tookMoney(0) { // rated only: nothing moved, a plain refusal; what was rated is kept
-				return h.Credit.Out.Charged(ctx, nil, records())
+				return send(ctx, nil, records())
 			}
 			// money already taken is published like any charge and the refusal told; the message is then kept
 			// with its outcome and the position moves. A replay asks the engine again: the charges made are
@@ -302,7 +334,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 				return fmt.Errorf("list the call %s as busy: %w", call, err)
 			}
 		}
-		if err := h.Credit.Out.Charged(ctx, charges, records()); err != nil {
+		if err := send(ctx, charges, records()); err != nil {
 			return err
 		}
 		for _, c := range charges {
@@ -335,13 +367,13 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		}
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if refused != nil {
 		return refuse(refused)
 	}
 	messages.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "applied")))
-	return nil, nil
+	return nil, stored, nil
 }
 
 var (

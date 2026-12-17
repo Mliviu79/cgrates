@@ -172,17 +172,20 @@ func main() {
 		}
 		fmt.Printf("redis PING round trip %.3f ms\n", time.Since(t).Seconds()*1000/2000)
 	case "watch":
-		// print applied position rate every 5s until position >= target
+		// print applied position rate every 5s until position >= target, which is checked every 100 ms so the run's
+		// time is not rounded up to the print interval
 		target, _ := strconv.ParseUint(fs.Arg(0), 10, 64)
 		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})
 		get := func() uint64 { v, _ := rdb.Get(ctx, *prefix+"position").Uint64(); return v }
 		first, t := get(), time.Now()
 		prev, pt := first, t
 		for {
-			time.Sleep(5 * time.Second)
+			time.Sleep(100 * time.Millisecond)
 			p, now := get(), time.Now()
-			fmt.Printf("%s pos %d  %.1f msg/s (5s)\n", now.Format("15:04:05"), p, float64(p-prev)/now.Sub(pt).Seconds())
-			prev, pt = p, now
+			if now.Sub(pt) >= 5*time.Second {
+				fmt.Printf("%s pos %d  %.1f msg/s (5s)\n", now.Format("15:04:05"), p, float64(p-prev)/now.Sub(pt).Seconds())
+				prev, pt = p, now
+			}
 			if p >= target {
 				fmt.Printf("DONE %d msgs in %s = %.1f msg/s\n", p-first, now.Sub(t).Round(time.Millisecond), float64(p-first)/now.Sub(t).Seconds())
 				return

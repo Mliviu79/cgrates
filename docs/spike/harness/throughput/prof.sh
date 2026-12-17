@@ -122,6 +122,7 @@ PY
 fi
 vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }
 before=$(vars)
+tload=$(date +%s.%N)
 ./bin/load calls -accounts "${ACCOUNTS:-1000}" -calls $calls $parentflag >/dev/null
 sleep 2
 profat=${PROF_AT:-0}; profsecs=${PROF_SECS:-15}
@@ -158,6 +159,9 @@ d=[x-y for x,y in zip(a,b)]
 print(f"messages {n}: redis round trips/msg {d[0]/n:.1f}, redis commands/msg {d[1]/n:.1f}, engine calls/msg {d[2]/n:.2f}, alloc KB/msg {d[3]/n/1024:.1f}, mallocs/msg {d[4]/n:.0f}")
 PY
 echo "throughput: $(tail -1 "$out/watch.log")" | tee -a "$out/summary.txt"
+# the whole load: from its first message published to the holder past its last (the window above starts once it is
+# all published, so a holder that kept up with the publishing leaves fewer, heavier messages in it)
+python3 -c "n=$msgs; s=$t1-$tload; print(f'whole load: {n} msgs in {s:.2f} s = {n/s:.0f} msg/s')" | tee -a "$out/summary.txt"
 cat "$out/cpu.txt" | tee -a "$out/summary.txt"
 awk 'NR > 3 { us += $13; sy += $14; id += $15; wa += $16; n++ } END { if (n) printf "box (vmstat): us %.0f sy %.0f idle %.0f wait %.0f\n", us/n, sy/n, id/n, wa/n }' "$out/vmstat.log" | tee -a "$out/summary.txt"
 python3 - "$out/vars.json" <<'PY' | tee -a "$out/summary.txt"

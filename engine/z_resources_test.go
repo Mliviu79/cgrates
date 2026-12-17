@@ -5974,9 +5974,10 @@ func TestResourcesRunBackupStop(t *testing.T) {
 	rS.backupLoop.Wait()
 
 	want := &Resource{
-		dirty:  utils.BoolPointer(false),
-		Tenant: tnt,
-		ID:     resID,
+		dirty:   utils.BoolPointer(false),
+		Tenant:  tnt,
+		ID:      resID,
+		changed: map[string]bool{}, // stored as it is: nothing changed since
 	}
 	if got, err := rS.dm.GetResource(tnt, resID, true, false, ""); err != nil {
 		t.Errorf("dm.GetResource(%q,%q): got unexpected err=%v", tnt, resID, err)

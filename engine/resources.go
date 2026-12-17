@@ -152,7 +152,37 @@ type Resource struct {
 	tUsage *float64         // sum of all usages
 	dirty  *bool            // the usages were modified, needs save, *bool so we only save if enabled in config
 	rPrf   *ResourceProfile // for ordering purposes
+	// changed holds the IDs of the usages recorded or cleared since the resource was last loaded or stored, so a
+	// store that keeps each usage on its own writes only those; nil when that is not known: everything is written
+	changed map[string]bool
 }
+
+// touch records that the usage with id was recorded or cleared. Past twice the usages held (a resource not stored
+// for long), writing them all costs less than keeping track: the changes become unknown.
+func (r *Resource) touch(id string) {
+	if r.changed == nil {
+		return
+	}
+	r.changed[id] = true
+	if len(r.changed) > 2*len(r.Usages)+16 {
+		r.changed = nil
+	}
+}
+
+// Changed is what changed since the resource was loaded or stored: the IDs of the usages recorded or cleared, and
+// whether only those changed (false: everything is to be written).
+func (r *Resource) Changed() (ids []string, known bool) {
+	if r.changed == nil {
+		return nil, false
+	}
+	for id := range r.changed {
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+// Stored marks the resource as written as it is: what changes next is all a store needs to write.
+func (r *Resource) Stored() { r.changed = map[string]bool{} }
 
 // Clone clones *Resource (lkID excluded)
 func (r *Resource) Clone() *Resource {
@@ -187,6 +217,9 @@ func (r *Resource) Clone() *Resource {
 	}
 	if r.rPrf != nil {
 		clone.rPrf = r.rPrf.Clone()
+	}
+	if r.changed != nil {
+		clone.changed = maps.Clone(r.changed)
 	}
 	return clone
 }
@@ -256,6 +289,7 @@ func (r *Resource) removeExpiredUnits() {
 			continue
 		}
 		delete(r.Usages, rID)
+		r.touch(rID)
 		if r.tUsage != nil { //  total usage was not yet calculated so we do not need to update it
 			*r.tUsage -= ru.Units
 			if *r.tUsage < 0 { // something went wrong
@@ -304,6 +338,7 @@ func (r *Resource) recordUsage(ru *ResourceUsage) (err error) {
 		ru.ExpiryTime = time.Now().Add(*r.ttl)
 	}
 	r.Usages[ru.ID] = ru
+	r.touch(ru.ID)
 	if r.tUsage != nil {
 		*r.tUsage += ru.Units
 	}
@@ -337,6 +372,7 @@ func (r *Resource) clearUsage(ruID string) (err error) {
 		*r.tUsage -= ru.Units
 	}
 	delete(r.Usages, ruID)
+	r.touch(ruID)
 	return
 }
 
@@ -568,6 +604,7 @@ func (rS *ResourceService) storeResource(r *Resource) (err error) {
 				r.ID, err.Error()))
 		return
 	}
+	r.Stored()
 	//since we no longer handle cache in DataManager do here a manual caching
 	if tntID := r.TenantID(); Cache.HasItem(utils.CacheResources, tntID) { // only cache if previously there
 		if err = Cache.Set(utils.CacheResources, tntID, r, nil,

@@ -1079,26 +1079,6 @@ func (rs *RedisStorage) RemoveResourceProfileDrv(tenant, id string) (err error) 
 	return rs.Cmd(nil, redis_DEL, utils.ResourceProfilesPrefix+utils.ConcatenatedKey(tenant, id))
 }
 
-func (rs *RedisStorage) GetResourceDrv(tenant, id string) (r *Resource, err error) {
-	var values []byte
-	if err = rs.Cmd(&values, redis_GET, utils.ResourcesPrefix+utils.ConcatenatedKey(tenant, id)); err != nil {
-		return
-	} else if len(values) == 0 {
-		err = utils.ErrNotFound
-		return
-	}
-	err = rs.ms.Unmarshal(values, &r)
-	return
-}
-
-func (rs *RedisStorage) SetResourceDrv(r *Resource) (err error) {
-	var result []byte
-	if result, err = rs.ms.Marshal(r); err != nil {
-		return
-	}
-	return rs.Cmd(nil, redis_SET, utils.ResourcesPrefix+r.TenantID(), string(result))
-}
-
 func (rs *RedisStorage) RemoveResourceDrv(tenant, id string) (err error) {
 	return rs.Cmd(nil, redis_DEL, utils.ResourcesPrefix+utils.ConcatenatedKey(tenant, id))
 }

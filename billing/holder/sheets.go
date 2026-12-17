@@ -45,6 +45,85 @@ func (n *NATSSheets) Sheet(ctx context.Context, req contract.SheetRequest) (*con
 	return contract.DecodeSheet(reply.Data)
 }
 
+// SheetsOf implements manySheets: several models' sheets in one request, in the order asked.
+func (n *NATSSheets) SheetsOf(ctx context.Context, req contract.SheetsRequest) ([]contract.Sheet, error) {
+	data, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	msg := nats.NewMsg(contract.SubjectSheets)
+	msg.Data = data
+	telemetry.Inject(ctx, msg.Header)
+	reply, err := n.Conn.RequestMsgWithContext(ctx, msg)
+	if err != nil {
+		return nil, fmt.Errorf("ask the prices of %d models at card %s of %s: %w", len(req.Models), req.CardVersion,
+			req.Tenant, err)
+	}
+	out, err := contract.DecodeSheets(reply.Data)
+	if err != nil {
+		return nil, err
+	}
+	if len(out.Sheets) != len(req.Models) {
+		return nil, fmt.Errorf("asked the prices of %d models, answered %d", len(req.Models), len(out.Sheets))
+	}
+	return out.Sheets, nil
+}
+
+// manySheets is a Sheets that answers several models' sheets in one request.
+type manySheets interface {
+	SheetsOf(ctx context.Context, req contract.SheetsRequest) ([]contract.Sheet, error)
+}
+
+// callSheetsKeeper keeps a call's sheets together: what sheetFor does model by model, in one write.
+type callSheetsKeeper interface {
+	// KnownCallSheet tells whether the call's sheet under key is known in the process (no read).
+	KnownCallSheet(callID, key string) bool
+	// KeepCallSheets keeps sheets (by id) and records them as the call's (by key) unless the call has one under a
+	// key already; it returns the call's sheet ids by key as kept.
+	KeepCallSheets(ctx context.Context, callID string, ids map[string]string, sheets map[string]*contract.Sheet) (
+		map[string]string, error)
+}
+
+// callSheets asks a call's sheets of models at a card in one request and keeps them in one write, as the call
+// starts: the lines after find them as sheetFor would have kept them, model by model. Sheets the call holds already
+// are not asked again. Without a store and system of record that can, each model is asked by sheetFor.
+func callSheets(ctx context.Context, st state, callID string, at time.Time, tenant, card string, models []string) error {
+	ms, ok := st.Sheets.(manySheets)
+	kc, ok2 := st.Cards.(callSheetsKeeper)
+	if callID == "" || !ok || !ok2 {
+		return nil
+	}
+	req := contract.SheetsRequest{V: contract.Version, Tenant: tenant, CardVersion: card, At: at.UTC()}
+	var keys []string
+	for _, m := range models {
+		key := tenant + "/" + card + "//" + m // sheetFor's key, provider "" (the card's own rows)
+		if !kc.KnownCallSheet(callID, key) {
+			req.Models = append(req.Models, contract.SheetModel{Model: m})
+			keys = append(keys, key)
+		}
+	}
+	if len(req.Models) == 0 {
+		return nil
+	}
+	got, err := ms.SheetsOf(ctx, req)
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]string, len(got))
+	sheets := make(map[string]*contract.Sheet, len(got))
+	for i := range got {
+		s := &got[i]
+		if s.Error != "" {
+			return fmt.Errorf("%w: prices of %s at card %s of %s: %s", errRefused, req.Models[i].Model, card, tenant,
+				s.Error)
+		}
+		id := sheetID(tenant, s)
+		ids[keys[i]], sheets[id] = id, s
+	}
+	_, err = kc.KeepCallSheets(ctx, callID, ids, sheets)
+	return err
+}
+
 // sheetSubjectPrefix starts the engine rating subject of a loaded sheet.
 const sheetSubjectPrefix = "sheet/"
 
@@ -227,6 +306,48 @@ func (r *RedisCards) SetCallSheet(ctx context.Context, callID, key, id string) (
 	}
 	r.callSheets.put(callID+"|"+key, got)
 	return got, nil
+}
+
+// KnownCallSheet implements callSheetsKeeper.
+func (r *RedisCards) KnownCallSheet(callID, key string) bool {
+	_, ok := r.callSheets.get(callID + "|" + key)
+	return ok
+}
+
+// KeepCallSheets implements callSheetsKeeper: the sheets are written (SET, each named by what it holds), the call's
+// keys set unless set (HSETNX) and the call's sheet ids read back, in one pipeline.
+func (r *RedisCards) KeepCallSheets(ctx context.Context, callID string, ids map[string]string,
+	sheets map[string]*contract.Sheet) (map[string]string, error) {
+	cmds := make(rueidis.Commands, 0, len(sheets)+len(ids)+1)
+	for id, s := range sheets {
+		b, err := json.Marshal(s)
+		if err != nil {
+			return nil, err
+		}
+		cmds = append(cmds, r.Client.B().Set().Key(r.sheetKey(id)).Value(string(b)).Build())
+	}
+	k := r.callSheetsKey(callID)
+	for key, id := range ids {
+		cmds = append(cmds, r.Client.B().Hsetnx().Key(k).Field(key).Value(id).Build())
+	}
+	cmds = append(cmds, r.Client.B().Hgetall().Key(k).Build())
+	res := r.Client.DoMulti(ctx, cmds...)
+	for _, out := range res[:len(res)-1] {
+		if err := out.Error(); err != nil {
+			return nil, err
+		}
+	}
+	kept, err := res[len(res)-1].AsStrMap()
+	if err != nil {
+		return nil, err
+	}
+	for id, s := range sheets {
+		r.sheets.put(id, s)
+	}
+	for key, id := range kept {
+		r.callSheets.put(callID+"|"+key, id)
+	}
+	return kept, nil
 }
 
 // Forget implements forgetter.

@@ -159,8 +159,12 @@ func cardOf(ctx context.Context, st state, ref contract.AccountRef) (string, err
 // burst call their burst prices too.
 func estimate(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card string,
 	models []string, burst bool) (contract.Decimal, error) {
+	models = slices.Compact(slices.Sorted(slices.Values(models)))
+	if err := callSheets(ctx, st, callID, at, tenant, card, models); err != nil {
+		return "", err
+	}
 	sum := new(big.Rat)
-	for _, m := range slices.Compact(slices.Sorted(slices.Values(models))) {
+	for _, m := range models {
 		price := func(ctx context.Context) (*big.Rat, error) {
 			return modelPerSecond(ctx, eng, st, callID, at, tenant, card, m, burst)
 		}

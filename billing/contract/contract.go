@@ -434,6 +434,31 @@ type Sheet struct {
 	Error       string     `json:"error,omitempty"`
 }
 
+// SubjectSheets is the request/reply subject on which the system of record answers a card's sheets of several models
+// at once: a call's models asked in one round trip as the call starts, rather than one request per model.
+const SubjectSheets = "billing.prices.sheets"
+
+// SheetsRequest asks for a card's sheets of several models, each as SheetRequest asks for one, as they stood at At.
+type SheetsRequest struct {
+	V           int          `json:"v"`
+	Tenant      string       `json:"tenant"`
+	CardVersion string       `json:"card_version"`
+	At          time.Time    `json:"at"`
+	Models      []SheetModel `json:"models"`
+}
+
+// SheetModel is a model served by a provider; an empty Provider asks for the card's own rows only.
+type SheetModel struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model"`
+}
+
+// Sheets answers a SheetsRequest: one Sheet per model asked, in the order asked, each with its own Error.
+type Sheets struct {
+	V      int     `json:"v"`
+	Sheets []Sheet `json:"sheets"`
+}
+
 // SheetRow prices Unit units of a dimension at UnitPrice. A cost row says from when that cost applies (From).
 //
 // A price row's ChargeModel says how its usage is priced; empty is ChargeUnit. A package, graduated or volume row
@@ -557,36 +582,103 @@ func DecodeSheetRequest(data []byte) (*SheetRequest, error) {
 	return &m, nil
 }
 
+// DecodeSheetsRequest reads a request for several models' sheets.
+func DecodeSheetsRequest(data []byte) (*SheetsRequest, error) {
+	var m SheetsRequest
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if err := missing(map[string]string{"tenant": m.Tenant, "card_version": m.CardVersion}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkIDs(m.Tenant, ""); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if m.At.IsZero() {
+		return nil, fmt.Errorf("%w: at is empty", ErrInvalid)
+	}
+	if len(m.Models) == 0 {
+		return nil, fmt.Errorf("%w: no models", ErrInvalid)
+	}
+	for i, model := range m.Models {
+		if model.Model == "" {
+			return nil, fmt.Errorf("%w: models[%d].model is empty", ErrInvalid, i)
+		}
+	}
+	return &m, nil
+}
+
+// AnswerSheets answers a SheetsRequest (data) model by model, each as one SheetRequest is answered (one): a responder
+// of SubjectSheet answers SubjectSheets with it.
+func AnswerSheets(data []byte, one func(SheetRequest) (Sheet, error)) ([]byte, error) {
+	req, err := DecodeSheetsRequest(data)
+	if err != nil {
+		return nil, err
+	}
+	out := Sheets{V: Version, Sheets: make([]Sheet, 0, len(req.Models))}
+	for _, m := range req.Models {
+		s, err := one(SheetRequest{V: req.V, Tenant: req.Tenant, CardVersion: req.CardVersion, Provider: m.Provider,
+			Model: m.Model, At: req.At})
+		if err != nil {
+			return nil, err
+		}
+		out.Sheets = append(out.Sheets, s)
+	}
+	return json.Marshal(out)
+}
+
+// DecodeSheets reads the sheets of several models, each checked as DecodeSheet checks one.
+func DecodeSheets(data []byte) (*Sheets, error) {
+	var m Sheets
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	for i := range m.Sheets {
+		if err := m.Sheets[i].check(); err != nil {
+			return nil, fmt.Errorf("sheets[%d]: %w", i, err)
+		}
+	}
+	return &m, nil
+}
+
 // DecodeSheet reads a sheet; a sheet with Error set is valid and carries no rows.
 func DecodeSheet(data []byte) (*Sheet, error) {
 	var m Sheet
 	if err := decodeVersioned(data, &m); err != nil {
 		return nil, err
 	}
+	if err := m.check(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// check checks a sheet's rows; one with Error set carries none to check.
+func (m *Sheet) check() error {
 	if m.Error != "" {
-		return &m, nil
+		return nil
 	}
 	for name, rows := range map[string][]SheetRow{"prices": m.Prices, "costs": m.Costs} {
 		seen := make(map[string]bool, len(rows))
 		for i, r := range rows {
 			switch {
 			case r.Dimension == "":
-				return nil, fmt.Errorf("%w: %s[%d] has no dimension", ErrInvalid, name, i)
+				return fmt.Errorf("%w: %s[%d] has no dimension", ErrInvalid, name, i)
 			case seen[r.Dimension]:
-				return nil, fmt.Errorf("%w: %s[%d] prices %s twice", ErrInvalid, name, i, r.Dimension)
+				return fmt.Errorf("%w: %s[%d] prices %s twice", ErrInvalid, name, i, r.Dimension)
 			case !r.Unit.positive():
-				return nil, fmt.Errorf("%w: %s[%d].unit %q is not a positive decimal", ErrInvalid, name, i, r.Unit)
+				return fmt.Errorf("%w: %s[%d].unit %q is not a positive decimal", ErrInvalid, name, i, r.Unit)
 			case !r.UnitPrice.valid() || r.UnitPrice[0] == '-':
-				return nil, fmt.Errorf("%w: %s[%d].unit_price %q is not a decimal of zero or more", ErrInvalid, name, i,
+				return fmt.Errorf("%w: %s[%d].unit_price %q is not a decimal of zero or more", ErrInvalid, name, i,
 					r.UnitPrice)
 			}
 			if err := r.checkModel(name == "costs"); err != nil {
-				return nil, fmt.Errorf("%w: %s[%d]: %v", ErrInvalid, name, i, err)
+				return fmt.Errorf("%w: %s[%d]: %v", ErrInvalid, name, i, err)
 			}
 			seen[r.Dimension] = true
 		}
 	}
-	return &m, nil
+	return nil
 }
 
 // Decode reads the message sent on subject and checks it against the contract. It returns a pointer to one of the

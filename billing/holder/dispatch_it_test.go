@@ -87,22 +87,7 @@ func TestTreesApplySideBySide(t *testing.T) {
 	}
 	defer real.Close()
 	fake := newFakeSheets()
-	sub, err := nc.Subscribe(contract.SubjectSheet, func(m *nats.Msg) {
-		req, err := contract.DecodeSheetRequest(m.Data)
-		if err != nil {
-			t.Errorf("sheet request: %v", err)
-			return
-		}
-		sheet, _ := fake.Sheet(ctx, *req)
-		data, _ := json.Marshal(sheet)
-		if err := m.Respond(data); err != nil {
-			t.Errorf("answer sheet request: %v", err)
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
+	defer serveFakeSheets(t, ctx, nc, fake)()
 
 	const workers = 4
 	// two accounts whose trees are on different workers

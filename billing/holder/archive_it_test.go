@@ -83,22 +83,7 @@ func TestHolderArchivesAQuietCallAndBringsItBackForALateLine(t *testing.T) {
 	}
 	defer eng.Close()
 	fake := newFakeSheets()
-	sub, err := nc.Subscribe(contract.SubjectSheet, func(m *nats.Msg) {
-		req, err := contract.DecodeSheetRequest(m.Data)
-		if err != nil {
-			t.Errorf("sheet request: %v", err)
-			return
-		}
-		sheet, _ := fake.Sheet(ctx, *req)
-		data, _ := json.Marshal(sheet)
-		if err := m.Respond(data); err != nil {
-			t.Errorf("answer sheet request: %v", err)
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
+	defer serveFakeSheets(t, ctx, nc, fake)()
 
 	account, call := "acc-"+run, "call-"+run
 	defer pool.Exec(context.Background(), `DELETE FROM billing_calls WHERE call = $1`, call)

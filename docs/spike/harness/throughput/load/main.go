@@ -77,9 +77,7 @@ func main() {
 		must(err)
 		fmt.Println("setup done")
 	case "prices":
-		_, err := nc.Subscribe("billing.prices.sheet", func(m *nats.Msg) {
-			var req map[string]any
-			json.Unmarshal(m.Data, &req)
+		answer := func(req map[string]any) map[string]any {
 			rows := []map[string]string{}
 			model := fmt.Sprint(req["model"])
 			if _, ok := sheets[model]; !ok && strings.HasPrefix(model, "model-") { // firstgrants' models
@@ -92,7 +90,35 @@ func main() {
 				rows = append(rows, map[string]string{"dimension": r.Dimension, "unit": r.Unit, "unit_price": r.UnitPrice})
 			}
 			req["prices"], req["costs"] = rows, []any{}
-			b, _ := json.Marshal(req)
+			return req
+		}
+		_, err := nc.Subscribe("billing.prices.sheet", func(m *nats.Msg) {
+			var req map[string]any
+			json.Unmarshal(m.Data, &req)
+			b, _ := json.Marshal(answer(req))
+			m.Respond(b)
+		})
+		must(err)
+		// several models of a call in one request (billing.prices.sheets), each answered as alone
+		_, err = nc.Subscribe("billing.prices.sheets", func(m *nats.Msg) {
+			var req struct {
+				V           int              `json:"v"`
+				Tenant      string           `json:"tenant"`
+				CardVersion string           `json:"card_version"`
+				At          string           `json:"at"`
+				Models      []map[string]any `json:"models"`
+			}
+			json.Unmarshal(m.Data, &req)
+			out := []map[string]any{}
+			for _, md := range req.Models {
+				one := map[string]any{"v": req.V, "tenant": req.Tenant, "card_version": req.CardVersion, "at": req.At,
+					"model": md["model"]}
+				if p, ok := md["provider"]; ok {
+					one["provider"] = p
+				}
+				out = append(out, answer(one))
+			}
+			b, _ := json.Marshal(map[string]any{"v": 1, "sheets": out})
 			m.Respond(b)
 		})
 		must(err)

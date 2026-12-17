@@ -108,12 +108,7 @@ func prices(url string) error {
 		return err
 	}
 	defer nc.Close()
-	sub, err := nc.Subscribe("billing.prices.sheet", func(m *nats.Msg) {
-		var req map[string]any
-		if err := json.Unmarshal(m.Data, &req); err != nil {
-			fmt.Fprintln(os.Stderr, "price request:", err)
-			return
-		}
+	answer := func(req map[string]any) map[string]any {
 		sheet := []map[string]string{}
 		for _, r := range rows {
 			if r.model == req["model"] {
@@ -121,7 +116,15 @@ func prices(url string) error {
 			}
 		}
 		req["prices"], req["costs"] = sheet, []any{}
-		b, _ := json.Marshal(req)
+		return req
+	}
+	sub, err := nc.Subscribe("billing.prices.sheet", func(m *nats.Msg) {
+		var req map[string]any
+		if err := json.Unmarshal(m.Data, &req); err != nil {
+			fmt.Fprintln(os.Stderr, "price request:", err)
+			return
+		}
+		b, _ := json.Marshal(answer(req))
 		if err := m.Respond(b); err != nil {
 			fmt.Fprintln(os.Stderr, "answer price request:", err)
 		}
@@ -130,6 +133,37 @@ func prices(url string) error {
 		return err
 	}
 	defer sub.Unsubscribe()
+	// several models of a call in one request (billing.prices.sheets), each answered as alone
+	many, err := nc.Subscribe("billing.prices.sheets", func(m *nats.Msg) {
+		var req struct {
+			V           int              `json:"v"`
+			Tenant      string           `json:"tenant"`
+			CardVersion string           `json:"card_version"`
+			At          string           `json:"at"`
+			Models      []map[string]any `json:"models"`
+		}
+		if err := json.Unmarshal(m.Data, &req); err != nil {
+			fmt.Fprintln(os.Stderr, "prices request:", err)
+			return
+		}
+		out := []map[string]any{}
+		for _, md := range req.Models {
+			one := map[string]any{"v": req.V, "tenant": req.Tenant, "card_version": req.CardVersion, "at": req.At,
+				"model": md["model"]}
+			if p, ok := md["provider"]; ok {
+				one["provider"] = p
+			}
+			out = append(out, answer(one))
+		}
+		b, _ := json.Marshal(map[string]any{"v": 1, "sheets": out})
+		if err := m.Respond(b); err != nil {
+			fmt.Fprintln(os.Stderr, "answer prices request:", err)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer many.Unsubscribe()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop

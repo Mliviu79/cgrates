@@ -5,7 +5,7 @@ set -u; cd "$(dirname "$0")"; N=$1; C=$2; store=${3:-true}
 export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
 pkill -f "bin/cgr-billing -nats"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load"; sleep 2
-docker rm -f $(docker ps -aq --filter name=cgrtp-) >/dev/null 2>&1
+docker rm -fv $(docker ps -aq --filter name=cgrtp-) >/dev/null 2>&1
 docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
 docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
 for k in $(seq 1 $N); do docker run -d --name cgrtp-nats$k -p 127.0.0.1:$((24300+k)):4222 nats:2.12.2-alpine3.22 -js -sd /data >/dev/null; done

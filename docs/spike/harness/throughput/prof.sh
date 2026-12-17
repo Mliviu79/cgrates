@@ -25,7 +25,7 @@ export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=no
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
 rated=${RATED:-0}; holderflags="${HOLDER_FLAGS:-}"; [ "$rated" = 1 ] && holderflags="$holderflags -publish-rated"
 stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
-stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
+stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 if [ "${HOSTNET:-0}" = 1 ]; then # host networking: no docker port proxy in the path (it costs CPU on a small box)
   docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 --appendonly yes --appendfsync everysec >/dev/null
   docker run -d --name cgrtp-nats --network host -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
@@ -53,7 +53,7 @@ if [ -n "${GRANTS:-}" ]; then # grant latency with a backlog (doc 36 B1) instead
       | tee -a "$out/grants.txt"
   done; done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/grants.txt"
-  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
+  stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi
 steps(){ python3 - "$1" "$2" <<'PY'
 import json, sys
@@ -80,7 +80,7 @@ if [ -n "${FIRSTGRANTS:-}" ]; then # a call's first grant prices it: latency by 
     steps "$out/vars-before-$m.json" "$out/vars-$m.json" | tee -a "$out/firstgrants.txt"
   done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/firstgrants.txt"
-  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
+  stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi
 if [ -n "${AUTHORIZE:-}" ]; then # Authorize latency (needs -count-lines in HOLDER_FLAGS): one line per client count
   for w in $AUTHORIZE; do
@@ -118,7 +118,7 @@ print(f"  redis server commands per authorize (holder + engine): {tot / n:.2f}")
 PY
   done
   echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu, holder flags: $holderflags" | tee -a "$out/authorize.txt"
-  stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
+  stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; exit 0
 fi
 vars(){ curl -s 127.0.0.1:36060/debug/vars | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["redis_round_trips"], v["redis_commands"], v["engine_calls"], v["memstats"]["TotalAlloc"], v["memstats"]["Mallocs"])'; }
 before=$(vars)
@@ -184,4 +184,4 @@ while [ $same -lt 6 ]; do
 done
 echo "rated records in cdrs: $cdrs (rated=$rated), writer done $(python3 -c "print(f'{max(0,$last-$applied):.1f}')") s after the holder" | tee -a "$out/summary.txt"
 echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu" | tee -a "$out/summary.txt"
-stop; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
+stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1

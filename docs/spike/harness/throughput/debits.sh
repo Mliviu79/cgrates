@@ -11,7 +11,7 @@ cp "$root"/data/storage/postgres/create_cdrs_tables.sql "$root"/data/storage/pos
   "$root"/billing/engine/postgres.sql run/sql/
 export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
-stop(){ pkill -f "bin/cgr-engine -config_path=run/conf"; sleep 2; docker rm -f cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; }
+stop(){ pkill -f "bin/cgr-engine -config_path=run/conf"; sleep 2; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; }
 stop
 docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 --appendonly yes --appendfsync everysec >/dev/null
 docker run -d --name cgrtp-nats --network host -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null

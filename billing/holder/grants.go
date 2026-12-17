@@ -40,12 +40,18 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 				return contract.GrantReply{}, fmt.Errorf("wholesale_rate: %w", err)
 			}
 		}
+		if call.Parent, err = c.stampedParent(ctx, a, req.CallID); err != nil {
+			return contract.GrantReply{}, err
+		}
 	}
 	a.lastRate = max(a.lastRate, rate)
 	reply := contract.GrantReply{V: contract.Version}
+	// the call's parent is the one stamped on it, not the account's parent of today: it pays the call's wholesale
+	// part, so its credit is what the grant is checked against
+	parent := payerOf(a, call)
 	parentOwn := StateHealthy
-	if a.parent != nil {
-		if parentOwn, err = c.ownOf(ctx, *a.parent, now); err != nil {
+	if parent != nil {
+		if parentOwn, err = c.ownOf(ctx, *parent, now); err != nil {
 			return contract.GrantReply{}, err
 		}
 	}
@@ -61,8 +67,12 @@ func (c *Credit) Grant(ctx context.Context, req *contract.GrantRequest, now time
 	}
 	seconds := int(math.Floor(avail / rate))
 	creditSeconds := int(math.Floor(credit / rate))
-	if a.parent != nil && call.WholesaleRate > 0 {
-		parentOrg, _, parentCredit, err := c.evaluate(ctx, *a.parent, c.accounts[*a.parent], now)
+	if parent != nil && call.WholesaleRate > 0 {
+		pa, err := c.account(ctx, *parent)
+		if err != nil {
+			return contract.GrantReply{}, err
+		}
+		parentOrg, _, parentCredit, err := c.evaluate(ctx, *parent, pa, now)
 		if err != nil {
 			return contract.GrantReply{}, err
 		}

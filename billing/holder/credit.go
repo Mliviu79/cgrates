@@ -53,9 +53,13 @@ type Call struct {
 	Resources []contract.Resource `json:"resources,omitempty"`
 	Rate      float64             `json:"rate"` // per second, stamped at admission
 	// WholesaleRate is what the call costs the account's parent per second, stamped at admission.
-	WholesaleRate float64   `json:"wholesale_rate,omitempty"`
-	AnsweredAt    time.Time `json:"answered_at,omitzero"` // zero while a granted call is not answered yet
-	EndedAt       time.Time `json:"ended_at,omitzero"`
+	WholesaleRate float64 `json:"wholesale_rate,omitempty"`
+	// Parent is the parent stamped on the call: it pays the call's wholesale part and its grants are checked against
+	// it, whatever the account's parent is later. A call kept before stamped parents has none: its account's parent
+	// of the moment pays it (payerOf).
+	Parent     *contract.AccountRef `json:"parent,omitempty"`
+	AnsweredAt time.Time            `json:"answered_at,omitzero"` // zero while a granted call is not answered yet
+	EndedAt    time.Time            `json:"ended_at,omitzero"`
 	// GrantedUntil is the end of the call time its grants hold; the part still ahead is held from the account.
 	GrantedUntil time.Time `json:"granted_until,omitzero"`
 	// Counted is set once the call's duration line counted against its account's limits: its time no longer counts
@@ -152,6 +156,11 @@ type Credit struct {
 	Store   CreditStore
 	Parents Parents
 	Out     Publisher
+	// Stamps gives each call's stamp, for the parent stamped on it; without it a call's parent is its account's
+	// parent when the call is first seen.
+	Stamps interface {
+		Stamped(ctx context.Context, callID string) (*Stamp, error)
+	}
 
 	mu       sync.Mutex
 	accounts map[contract.AccountRef]*account
@@ -296,6 +305,9 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 		return err
 	}
 	a.lastRate = max(a.lastRate, rate)
+	if call.Parent, err = c.stampedParent(ctx, a, call.CallID); err != nil {
+		return err
+	}
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.Grants = granted.GrantedUntil, granted.Grants
 	}
@@ -375,8 +387,10 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 			}
 		}
 		due[ref] = true
-		if a.parent != nil { // its calls drain the parent too
-			due[*a.parent] = true
+		for _, call := range a.calls { // its calls drain the parents stamped on them too
+			if p := payerOf(a, call); p != nil {
+				due[*p] = true
+			}
 		}
 	}
 	for ref := range due {
@@ -427,11 +441,14 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 			}
 		}
 	}
-	for _, child := range c.accounts {
-		if child.parent == nil || *child.parent != ref {
+	for childRef, child := range c.accounts {
+		if childRef == ref {
 			continue
 		}
 		for _, call := range child.calls {
+			if p := payerOf(child, call); p == nil || *p != ref {
+				continue
+			}
 			if call.EndedAt.IsZero() {
 				acct.running++
 			}
@@ -467,6 +484,35 @@ func (c *Credit) evaluate(ctx context.Context, ref contract.AccountRef, a *accou
 		out[id] = *s
 	}
 	return acct, out, credit, nil
+}
+
+// stampedParent is the parent stamped on the call, nil for none; the account's parent of now when the call has no
+// stamp or the credit no stamps.
+func (c *Credit) stampedParent(ctx context.Context, a *account, callID string) (*contract.AccountRef, error) {
+	if c.Stamps == nil {
+		return a.parent, nil
+	}
+	s, err := c.Stamps.Stamped(ctx, callID)
+	if err != nil {
+		return nil, fmt.Errorf("read the stamp of call %s: %w", callID, err)
+	}
+	if s == nil {
+		return a.parent, nil
+	}
+	return s.Parent, nil
+}
+
+// payerOf is the account that pays the call's wholesale part: the parent stamped on it. A call kept before stamped
+// parents names none; with a wholesale rate it had a parent when it was stamped, taken to be the account's parent of
+// now.
+func payerOf(a *account, call *Call) *contract.AccountRef {
+	if call.Parent != nil {
+		return call.Parent
+	}
+	if call.WholesaleRate > 0 {
+		return a.parent
+	}
+	return nil
 }
 
 // heldSeconds is the call time counted against its account: spent since answer, and granted but not yet spent.

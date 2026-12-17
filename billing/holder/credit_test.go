@@ -546,3 +546,47 @@ func (s *fakeCreditStore) DropReservation(_ context.Context, a contract.AccountR
 	delete(s.reserved[a], id)
 	return nil
 }
+
+// fakeStamps gives calls' stamps by call id.
+type fakeStamps map[string]Stamp
+
+func (s fakeStamps) Stamped(_ context.Context, callID string) (*Stamp, error) {
+	if st, ok := s[callID]; ok {
+		return &st, nil
+	}
+	return nil, nil
+}
+
+// A customer moved to another reseller during a call: the call keeps draining the reseller stamped on it, its grants
+// are checked against that reseller's credit, and the new reseller pays nothing for it.
+func TestAMovedCustomersCallStaysWithItsStampedParent(t *testing.T) {
+	f := newCreditFixture(t)
+	oldParent := &contract.AccountRef{Tenant: "platform", Account: "r1"}
+	newParent := &contract.AccountRef{Tenant: "platform", Account: "r2"}
+	f.credit.Stamps = fakeStamps{"c1": {Parent: oldParent}, "c2": {Parent: newParent}}
+	f.account("platform", "r1", 5, nil)
+	f.account("platform", "r2", 5, nil)
+	f.account("r-x", "cust", 100, oldParent)
+	if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: "c1", Tenant: "r-x",
+		Account: "cust", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01", AnsweredAt: f.start}); err != nil {
+		t.Fatal(err)
+	}
+	f.account("r-x", "cust", 100, newParent) // moved while c1 runs
+	f.at(501)                                 // 5.01 of wholesale cost: past r1's credit of 5
+	if got := f.state("platform.r1"); got != StateExhausted {
+		t.Fatalf("old reseller %s, want exhausted by the call stamped on it", got)
+	}
+	if got := f.state("platform.r2"); got == StateExhausted {
+		t.Fatal("new reseller exhausted by a call stamped on the old one")
+	}
+	reply, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "c1", Seq: 1, Tenant: "r-x",
+		Account: "cust", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01", WantSeconds: 60}, f.start.Add(501*time.Second))
+	if err != nil || reply.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("grant for the moved call %+v (%v), want refused: its stamped reseller is out of credit", reply, err)
+	}
+	reply, err = f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "c2", Seq: 0, Tenant: "r-x",
+		Account: "cust", CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01", WantSeconds: 60}, f.start.Add(501*time.Second))
+	if err != nil || reply.GrantedSeconds != 60 {
+		t.Fatalf("grant for a new call %+v (%v), want 60 s at the new reseller", reply, err)
+	}
+}

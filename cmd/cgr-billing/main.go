@@ -250,6 +250,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
 	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them
 	fence := &holder.Fence{Client: rc, Key: c.prefix + "fence"}
+	cards := &holder.RedisCards{Client: rc, Prefix: c.prefix}
 	h := &holder.Holder{
 		Fence:     fence,
 		Stream:    stream,
@@ -257,9 +258,9 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Positions: &holder.RedisPositions{Client: rc, Prefix: c.prefix, Fence: fence},
 		Parents:   parents,
 		Calls:     &holder.RedisCallLines{Client: rc, Prefix: c.prefix},
-		Cards:     &holder.RedisCards{Client: rc, Prefix: c.prefix},
+		Cards:     cards,
 		Sheets:    &holder.NATSSheets{Conn: nc},
-		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents,
+		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Store: &holder.RedisCredit{Client: rc, Prefix: c.prefix},
 			Out:   &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
 		Conn:         nc,

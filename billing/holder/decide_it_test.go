@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,6 +210,26 @@ func TestACreditDecisionSeesTheUsagePublishedBeforeIt(t *testing.T) {
 	reply, took := grant(1)
 	if reply.Refused != contract.RefusedRetry || took > 3*time.Second {
 		t.Fatalf("grant %+v after %s while the stream is blocked, want refused with retry", reply, took)
+	}
+	// grants asked at once all wait side by side: each is refused with retry after one wait, not after the others'
+	var wg sync.WaitGroup
+	waits := make([]time.Duration, 4)
+	for i := range waits {
+		wg.Go(func() {
+			req, _ := json.Marshal(contract.GrantRequest{V: 1, CallID: "grant-" + run + "-" + strconv.Itoa(i), Seq: 0,
+				Tenant: "r-acme", Account: account, CardVersion: "card-7", Rate: "0.001", WantSeconds: 60})
+			start := time.Now()
+			if _, err := nc.Request(contract.SubjectGrant, req, 10*time.Second); err != nil {
+				t.Errorf("grant %d: %v", i, err)
+			}
+			waits[i] = time.Since(start)
+		})
+	}
+	wg.Wait()
+	for i, d := range waits {
+		if d > 2*time.Second {
+			t.Fatalf("grant %d of 4 asked at once answered after %s, want within one wait (1 s)", i, d)
+		}
 	}
 	// another tree, with nothing queued, is granted at once while this one is blocked (R1 per tree, T24)
 	if reply, took := grantOf(other, 0); reply.GrantedSeconds != 60 || took > 500*time.Millisecond {

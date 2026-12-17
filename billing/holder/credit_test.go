@@ -86,6 +86,7 @@ type fakePublisher struct {
 	charges         []contract.Charge
 	rated           []RatedRecord
 	fills           []contract.Fill
+	failCharged     int // the first publishes of charges that fail
 }
 
 func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
@@ -94,6 +95,10 @@ func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
 }
 
 func (p *fakePublisher) Charged(_ context.Context, cs []contract.Charge, rated []RatedRecord) error {
+	if p.failCharged > 0 {
+		p.failCharged--
+		return errors.New("stream unreachable")
+	}
 	p.charges = append(p.charges, cs...)
 	p.rated = append(p.rated, rated...)
 	return nil

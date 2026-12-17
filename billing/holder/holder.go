@@ -70,7 +70,46 @@ type Holder struct {
 	loading keyedMutex
 	// applying keeps messages' applies and an archive sweep apart.
 	applying sync.RWMutex
+	// answering are the credit requests being answered, each on its own goroutine: one waiting for its trees never
+	// holds back the others (doc 36 § 8.3 R1).
+	answering answers
 }
+
+// answers are the credit requests being answered; once closed, none more starts.
+type answers struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+// start runs answer on its own goroutine unless the answers are closed.
+func (a *answers) start(answer func()) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return false
+	}
+	a.wg.Go(answer)
+	return true
+}
+
+// open lets answers start again, for a new lease.
+func (a *answers) open() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = false
+}
+
+// close stops answers from starting and waits for those started.
+func (a *answers) close() {
+	a.mu.Lock()
+	a.closed = true
+	a.mu.Unlock()
+	a.wg.Wait()
+}
+
+// maxAnswering bounds the credit requests answered at once; past it, NATS holds the next ones until one is answered.
+const maxAnswering = 1024
 
 // Run waits for the lease, then applies the stream until ctx ends or the lease is lost.
 func (h *Holder) Run(ctx context.Context) error {
@@ -108,6 +147,7 @@ func (h *Holder) Run(ctx context.Context) error {
 			return fmt.Errorf("list the calls in Redis for the archive: %w", err)
 		}
 	}
+	h.answering.open()
 	subs, err := h.answerGrants(runCtx)
 	if err != nil {
 		cancel(nil)
@@ -120,6 +160,8 @@ func (h *Holder) Run(ctx context.Context) error {
 				h.Log.Warn("grant subscription not closed", "error", unsubErr)
 			}
 		}
+		cancel(nil)
+		h.answering.close() // the requests being answered end with runCtx
 	}()
 	ticked := make(chan struct{})
 	go func() {
@@ -387,7 +429,24 @@ func (h *Holder) forget() {
 
 // answerGrants answers grant requests and reports, reservations and releases, until the subscriptions are closed.
 func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error) {
-	grantSub, err := h.Conn.Subscribe(contract.SubjectGrant, func(m *nats.Msg) {
+	slots := make(chan struct{}, maxAnswering)
+	// apart answers each request on its own goroutine: NATS calls a subscription's handler for one message at a time
+	apart := func(handle nats.MsgHandler) nats.MsgHandler {
+		return func(m *nats.Msg) {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			if !h.answering.start(func() {
+				defer func() { <-slots }()
+				handle(m)
+			}) {
+				<-slots // closed: no answer, the caller asks again
+			}
+		}
+	}
+	grantSub, err := h.Conn.Subscribe(contract.SubjectGrant, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "grant", m.Header)
 		defer span.End()
 		reply := contract.GrantReply{V: contract.Version}
@@ -432,11 +491,11 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		}
 		grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 		h.respond(m, reply)
-	})
+	}))
 	if err != nil {
 		return nil, fmt.Errorf("answer grants: %w", err)
 	}
-	reports, err := h.Conn.Subscribe(contract.SubjectGrantReport, func(m *nats.Msg) {
+	reports, err := h.Conn.Subscribe(contract.SubjectGrantReport, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "grant report", m.Header)
 		defer span.End()
 		rep, err := contract.DecodeGrantReport(m.Data)
@@ -468,11 +527,11 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			return // no answer: the sender may send it again
 		}
 		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
-	})
+	}))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer grant reports: %w", err), grantSub.Unsubscribe())
 	}
-	reserves, err := h.Conn.Subscribe(contract.SubjectReserve, func(m *nats.Msg) {
+	reserves, err := h.Conn.Subscribe(contract.SubjectReserve, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "reserve", m.Header)
 		defer span.End()
 		req, err := contract.DecodeReserveRequest(m.Data)
@@ -501,12 +560,12 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			return // no answer: the caller asks again with the same id
 		}
 		h.respond(m, reply)
-	})
+	}))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer reservations: %w", err), grantSub.Unsubscribe(),
 			reports.Unsubscribe())
 	}
-	releases, err := h.Conn.Subscribe(contract.SubjectRelease, func(m *nats.Msg) {
+	releases, err := h.Conn.Subscribe(contract.SubjectRelease, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "release", m.Header)
 		defer span.End()
 		req, err := contract.DecodeReleaseRequest(m.Data)
@@ -528,7 +587,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			return // no answer: the caller may send it again
 		}
 		h.respond(m, map[string]any{"v": contract.Version, "ok": true})
-	})
+	}))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer releases: %w", err), grantSub.Unsubscribe(),
 			reports.Unsubscribe(), reserves.Unsubscribe())
@@ -613,8 +672,11 @@ func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do fu
 			// or a newer one, as another holder took the lease (stop)
 			gen := h.Fence.gen.Load()
 			raiseCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
-			raiseErr := h.Fence.Raise(raiseCtx, gen)
+			raiseErr := h.raiseOwnFence(raiseCtx, gen)
 			cancel()
+			if errors.Is(raiseErr, ErrLeaseLost) {
+				return raiseErr
+			}
 			if errors.Is(raiseErr, ErrStaleGeneration) {
 				return raiseErr
 			}
@@ -631,6 +693,21 @@ func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do fu
 		}
 		wait = min(2*wait, h.MaxBackoff)
 	}
+}
+
+// raiseOwnFence raises the fence to gen again, after Redis lost it, only while the lease is still this holder's: a
+// holder whose lease another took since must not put the fence back below the new holder's generation.
+func (h *Holder) raiseOwnFence(ctx context.Context, gen uint64) error {
+	if h.Lease != nil {
+		owns, err := h.Lease.Owns(ctx)
+		if err != nil {
+			return err
+		}
+		if !owns {
+			return fmt.Errorf("%w: not raising the fence of generation %d", ErrLeaseLost, gen)
+		}
+	}
+	return h.Fence.Raise(ctx, gen)
 }
 
 // waitingNoticeAfter is how long a call's lines wait for its answer or end before its owner is told.

@@ -23,7 +23,9 @@ func (db *failingMoneyDB) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRe
 	}
 	return nil
 }
-func (db *failingMoneyDB) GetMoneyRecordDrv(string) (*MoneyRecord, error) { return nil, utils.ErrNotFound }
+func (db *failingMoneyDB) GetMoneyRecordDrv(string) (*MoneyRecord, error) {
+	return nil, utils.ErrNotFound
+}
 
 // TestAnAmountWhoseWriteFailsLeavesTheAccountAsItWas: an action trigger the debit fires stores the account itself;
 // run before the account-and-record write, it would keep the debit without its money record, and a replay of the

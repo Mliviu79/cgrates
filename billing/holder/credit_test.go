@@ -221,14 +221,14 @@ func TestLowAccountNeedsMoreThanTheThresholdToRecover(t *testing.T) {
 		t.Fatalf("state %s, want low", got)
 	}
 	f.eng.balances["platform/a"] = 1.5 // above 1.2, below 1.5 x 1.2
-	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); err != nil {
+	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state("platform.a"); got != StateLow {
 		t.Fatalf("after 1.5: %s, want still low", got)
 	}
 	f.eng.balances["platform/a"] = 2
-	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); err != nil {
+	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state("platform.a"); got != StateHealthy {
@@ -508,7 +508,7 @@ func TestADurationLineSettlesTheEndedCall(t *testing.T) {
 	}
 	f.eng.balances["platform/a"] = 0.5 // charged 9.50
 	notices := len(f.out.notices)
-	if err := f.credit.OnSettled(t.Context(), "c1"); err != nil {
+	if err := f.credit.OnSettled(t.Context(), "c1", nil); err != nil {
 		t.Fatal(err)
 	}
 	// judged on the balance before the charge it would flash healthy and go low again: two notices for one drop
@@ -516,7 +516,7 @@ func TestADurationLineSettlesTheEndedCall(t *testing.T) {
 		t.Fatalf("state %s, notices %v once the call settled, want low and no new notice", got,
 			f.out.notices[notices:])
 	}
-	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); err != nil {
+	if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state("platform.a"); got != StateLow {

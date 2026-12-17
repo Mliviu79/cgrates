@@ -99,6 +99,21 @@ type state struct {
 	// Taken collects every charge made, in order, including one whose line was then refused for another payer or
 	// place: a refused message's money already taken is published, never dropped (partially applied). nil keeps none.
 	Taken *[]contract.Charge
+	// Money collects, for each account the message debited, the account as its last debit left it, nil once one of
+	// its debits did not leave it known (answered from an earlier request's money record): the credit then reads the
+	// balance from the engine. nil keeps none.
+	Money Debited
+}
+
+// debited records what a debit left an account with: known, or nil when the debit did not tell.
+func (s state) debited(ref contract.AccountRef, known Money) {
+	if s.Money == nil {
+		return
+	}
+	if prev, ok := s.Money[ref]; ok && prev == nil {
+		return // an earlier debit of this message left it unknown
+	}
+	s.Money[ref] = known
 }
 
 // took records a charge made.
@@ -694,12 +709,14 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if r, ok := pr.eng.(*ratedEngine); ok {
 		recorded = len(r.taken())
 	}
-	c, err := rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill)
+	ref := contract.AccountRef{Tenant: p.tenant, Account: p.account}
+	debited := func(known Money) { pr.st.debited(ref, known) }
+	c, err := rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
 	if errors.Is(err, errNoPrice) {
 		if err := loadSheet(ctx, pr.eng, p.tenant, sheet.id, sheet.sheet); err != nil {
 			return contract.Charge{}, err
 		}
-		c, err = rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill)
+		c, err = rate(ctx, pr.eng, m, parts, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
 	}
 	c.CardVersion = p.card
 	c.Layer = p.layer
@@ -756,14 +773,15 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 // A place refused after earlier ones were taken returns the charge of those (its Key set) with the error.
 // A billed place with a cost and no debits was answered from a money record that keeps no evidence: the charge
 // says so (EvidenceMissing).
+// debited is told, for each place debited, what the debit left the account with (nil when it did not tell).
 func rate(ctx context.Context, eng Engine, m *contract.Usage, parts []amountPart, tenant, account, sheetID,
-	key string, applied time.Time, bill bool) (contract.Charge, error) {
+	key string, applied time.Time, bill bool, debited func(Money)) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	var total float64
 	var debits []contract.Debit
 	var missing bool
 	for i, part := range parts {
-		cost, d, err := ratePart(ctx, eng, m, part, tenant, account, sheetID, key, applied, billed)
+		cost, d, err := ratePart(ctx, eng, m, part, tenant, account, sheetID, key, applied, billed, debited)
 		if err != nil {
 			if i == 0 {
 				return contract.Charge{}, err
@@ -798,9 +816,9 @@ func mergeDebits(into, more []contract.Debit) []contract.Debit {
 }
 
 // ratePart rates one place of a line's amount in the engine, debiting the account when billed, and returns its cost
-// and the debits that took it.
+// and the debits that took it. A debit tells debited what it left the account with.
 func ratePart(ctx context.Context, eng Engine, m *contract.Usage, part amountPart, tenant, account, sheetID,
-	key string, applied time.Time, billed bool) (float64, []contract.Debit, error) {
+	key string, applied time.Time, billed bool, debited func(Money)) (float64, []contract.Debit, error) {
 	reqType := utils.MetaRated
 	if billed {
 		reqType = utils.MetaPostpaid
@@ -871,9 +889,35 @@ func ratePart(ctx context.Context, eng Engine, m *contract.Usage, part amountPar
 				return 0, nil, fmt.Errorf("%w: %s: debits: %v", errRefused, key, err)
 			}
 			debits = append(debits, d...)
+			debited(moneyOf(ev.Event, tenant, account))
 		}
 	}
 	return total, debits, nil
+}
+
+// moneyOf is the account's money as the debit of a rated event left it, nil unless the engine marks the event as
+// debited by this request (engine.FreshBalance): a debit answered from an earlier request's money record carries the
+// account as it was then.
+func moneyOf(ev map[string]any, tenant, account string) Money {
+	if fresh, _ := ev[engine.FreshBalance].(bool); !fresh {
+		return nil
+	}
+	raw, err := json.Marshal(ev[utils.CostDetails])
+	if err != nil {
+		return nil
+	}
+	var ec engine.EventCost
+	if err := json.Unmarshal(raw, &ec); err != nil || ec.AccountSummary == nil ||
+		ec.AccountSummary.Tenant != tenant || ec.AccountSummary.AccountID != account {
+		return nil
+	}
+	money := Money{}
+	for _, b := range ec.AccountSummary.BalanceSummaries {
+		if b.Type == utils.MetaMonetary {
+			money = append(money, MoneyBalance{Value: b.Value, Expires: b.Expires})
+		}
+	}
+	return money
 }
 
 // tenantAccount is the account a charge is made to.

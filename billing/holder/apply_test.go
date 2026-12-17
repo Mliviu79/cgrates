@@ -38,6 +38,9 @@ type fakeEngine struct {
 	lost map[string]bool
 	// filled is what each top-up answers it filled of a balance below zero
 	filled float64
+	// fresh answers each debit of these accounts (by tenant/account) as made now, with the account it left: its
+	// balance less 1, so a test sees which was used
+	fresh map[string]bool
 }
 
 // charges are the ProcessEvent calls: what the holder debited or rated, apart from provider-cost lookups.
@@ -85,6 +88,13 @@ func (f *fakeEngine) Call(_ context.Context, method string, args, reply any) err
 			cost = float64(ev[utils.Usage].(time.Duration)) * float64(place) / amountScale
 		}
 		*r = []*utils.EventWithFlags{{Event: map[string]any{utils.CGRID: ev[utils.CGRID], utils.RunID: ev[utils.RunID], utils.Cost: cost}}}
+		tenant, account := fmt.Sprint(ev[utils.Tenant]), fmt.Sprint(ev[utils.AccountField])
+		if f.fresh[tenant+"/"+account] && ev[utils.RequestType] == utils.MetaPostpaid {
+			(*r)[0].Event[engine.FreshBalance] = true
+			(*r)[0].Event[utils.CostDetails] = &engine.EventCost{AccountSummary: &engine.AccountSummary{Tenant: tenant,
+				AccountID: account, BalanceSummaries: engine.BalanceSummaries{{ID: mainBalance, Type: utils.MetaMonetary,
+					Value: f.balances[tenant+"/"+account] - 1}}}}
+		}
 	}
 	if p, ok := args.(*utils.AttrSetRatingProfile); ok {
 		delete(f.lost, p.Subject)

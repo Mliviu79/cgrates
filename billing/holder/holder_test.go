@@ -4,6 +4,7 @@ package holder
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -271,5 +272,96 @@ func TestHandlePublishesTheRatedRecordsWithTheCharges(t *testing.T) {
 		if !strings.HasSuffix(r.ID, "/"+utils.MetaDefault) || !strings.Contains(string(r.Data), `"Cost"`) {
 			t.Errorf("rated record %s %s: want CGRID/run and the rated event", r.ID, r.Data)
 		}
+	}
+}
+
+// A debit the engine answers as made now tells the account's balance: the credit takes it from the answer and reads
+// nothing more from the engine. A debit answered from an earlier request's record tells the balance of then, so the
+// credit reads the balance from the engine instead.
+func TestTheBalanceADebitLeftIsTakenFromItsAnswerOnlyWhenMadeNow(t *testing.T) {
+	for _, fresh := range []bool{true, false} {
+		t.Run(fmt.Sprint("fresh=", fresh), func(t *testing.T) {
+			eng := &fakeEngine{cost: 0.1, balances: map[string]float64{"r-acme/acc-1": 10},
+				fresh: map[string]bool{"r-acme/acc-1": fresh}}
+			h := newTestHolder(eng, &fakePositions{})
+			ref := contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}
+			if err := h.Credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: ref.Tenant, Account: ref.Account,
+				Status: contract.AccountActive, CardVersion: "card-7", BillingMethod: contract.MethodUsage}); err != nil {
+				t.Fatal(err)
+			}
+			eng.calls = nil
+			if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, readFixture(t, "usage.json")); err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			for _, c := range eng.calls {
+				if a, ok := c.args.(*utils.AttrGetAccount); ok && a.Account == ref.Account {
+					reads++
+				}
+			}
+			h.Credit.mu.Lock()
+			balance := h.Credit.accounts[ref].balance
+			h.Credit.mu.Unlock()
+			want, wantReads := 10.0, 1
+			if fresh {
+				want, wantReads = 9, 0
+			}
+			if reads != wantReads || balance != want {
+				t.Fatalf("balance %v after %d engine reads, want %v after %d", balance, reads, want, wantReads)
+			}
+		})
+	}
+}
+
+// One debit of a message that did not tell the account's balance makes the credit read it, whatever the message's
+// other debits told.
+func TestOneUntoldDebitMakesTheBalanceRead(t *testing.T) {
+	ref := contract.AccountRef{Tenant: "t", Account: "a"}
+	st := state{Money: map[contract.AccountRef]Money{}}
+	st.debited(ref, Money{{Value: 5}})
+	st.debited(ref, nil)
+	st.debited(ref, Money{{Value: 4}})
+	if got, ok := st.Money[ref]; !ok || got != nil {
+		t.Fatalf("money %v, want the account known as unknown", got)
+	}
+}
+
+// A line that debited nothing leaves its account's money as last taken: it is not read again. A withdrawal, money
+// taken outside a line, has it read again.
+func TestOnlyALineThatTookMoneyOrAWithdrawalHasTheBalanceTakenAgain(t *testing.T) {
+	eng := &fakeEngine{cost: 0.1, balances: map[string]float64{"r-acme/acc-1": 10}}
+	h := newTestHolder(eng, &fakePositions{})
+	ref := contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}
+	if err := h.Credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: ref.Tenant, Account: ref.Account,
+		Status: contract.AccountActive, CardVersion: "card-7", BillingMethod: contract.MethodUsage}); err != nil {
+		t.Fatal(err)
+	}
+	reads := func() int {
+		n := 0
+		for _, c := range eng.calls {
+			if a, ok := c.args.(*utils.AttrGetAccount); ok && a.Account == ref.Account {
+				n++
+			}
+		}
+		return n
+	}
+	eng.calls = nil
+	var line map[string]any
+	if err := json.Unmarshal(readFixture(t, "usage.json"), &line); err != nil {
+		t.Fatal(err)
+	}
+	line["key_owner"] = contract.KeyOwnerCustomer // the customer's own provider key: rated, nothing debited
+	data, _ := json.Marshal(line)
+	if err := h.handle(t.Context(), 0, 1, contract.SubjectUsage, data); err != nil {
+		t.Fatal(err)
+	}
+	if n := reads(); n != 0 {
+		t.Fatalf("%d balance reads after a line that debited nothing, want 0", n)
+	}
+	if err := h.handle(t.Context(), 1, 2, contract.SubjectWithdrawal, readFixture(t, "withdrawal_topups.json")); err != nil {
+		t.Fatal(err)
+	}
+	if n := reads(); n != 1 {
+		t.Fatalf("%d balance reads after a withdrawal, want 1", n)
 	}
 }

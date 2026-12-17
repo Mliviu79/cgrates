@@ -280,7 +280,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 					return fmt.Errorf("publish fill %s: %w", fill.Key, err)
 				}
 			}
-			return h.credit(ctx, msg, nil)
+			return h.credit(ctx, msg, nil, nil)
 		}
 		h.applying.RLock() // messages apply side by side, a sweep alone
 		defer h.applying.RUnlock()
@@ -298,6 +298,7 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		var made []contract.Charge
 		var waits bool
 		st.Unpriced, st.Released, st.Waits, st.Taken = &unpriced, &released, &waits, &made
+		st.Money = Debited{}
 		refused, taken, sent = nil, nil, nil // what an earlier attempt found is found again
 		eng, rated := h.engine(), (*ratedEngine)(nil)
 		if h.PublishRated {
@@ -351,11 +352,11 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 			return nil
 		}
 		// the answer first, then the lines it released: a released duration line settles the answered call
-		if err := h.credit(ctx, msg, charges); err != nil {
+		if err := h.credit(ctx, msg, charges, st.Money); err != nil {
 			return err
 		}
 		for i := range released {
-			if err := h.credit(ctx, &released[i], charges); err != nil {
+			if err := h.credit(ctx, &released[i], charges, st.Money); err != nil {
 				return err
 			}
 		}
@@ -412,11 +413,12 @@ func (h *Holder) state() state {
 }
 
 // credit tells the credit states what msg changed; charges are the charges applying it made.
-func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge) error {
+// debited is what the message's debits left accounts with (state.Money); nil reads every balance from the engine.
+func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge, debited Debited) error {
 	switch m := msg.(type) {
 	case *contract.Usage:
 		if m.Dimension == contract.DimensionCallSeconds {
-			if err := h.Credit.OnSettled(ctx, m.CallID); err != nil {
+			if err := h.Credit.OnSettled(ctx, m.CallID, debited); err != nil {
 				return err
 			}
 		}
@@ -430,13 +432,15 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge)
 			}
 		}
 		for _, ref := range refs {
-			if err := h.Credit.OnMoney(ctx, ref); err != nil {
+			if err := h.Credit.OnMoney(ctx, ref, debited); err != nil {
 				return err
 			}
 		}
 		return nil
 	case *contract.Credit:
-		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, nil)
+	case *contract.Withdrawal: // money taken outside a line: the account's money is read again
+		return h.Credit.OnMoney(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, nil)
 	case *contract.Account:
 		return h.Credit.OnAccount(ctx, m)
 	case *contract.CallAnswered:

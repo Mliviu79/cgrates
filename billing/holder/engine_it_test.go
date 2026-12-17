@@ -503,3 +503,56 @@ func TestEngineChargesALineOnceWhateverSecondItComesAgainIn(t *testing.T) {
 		t.Fatalf("balance %v after the line came again, want %v (charged once)", got, once)
 	}
 }
+
+// A debit made now tells the balance it left, the engine's own; a line sent again is answered from its money record,
+// which tells the balance of then, so it tells none: taken as the balance now, it would give back credit.
+func TestEngineTellsTheBalanceOnlyOfADebitMadeNow(t *testing.T) {
+	eng, err := NewRPCEngine(envOr("BILLING_ENGINE_GOB", "127.0.0.1:2013"), CodecGOB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	state := st(newFakeParents())
+	acc := "acc-told-" + run
+	ref := contract.AccountRef{Tenant: "r-acme", Account: acc}
+	state.Settings.(*fakeCreditStore).settings[ref] = Settings{Status: contract.AccountActive,
+		BillingMethod: contract.MethodUsage}
+	state.Sheets.(*fakeSheets).prices["*/gpt-4o-mini"] = []contract.SheetRow{row("text_in", "1000000", "0.3")}
+	state.Cards.(*fakeCards).stamps[run] = Stamp{At: time.Now(), Card: "card-7"}
+	for i, msg := range []any{
+		&contract.Account{V: 1, Tenant: "r-acme", Account: acc, Status: contract.AccountActive,
+			BillingMethod: contract.MethodUsage},
+		&contract.Credit{V: 1, CreditID: run, Tenant: "r-acme", Account: acc, Amount: "10",
+			Source: contract.SourceTopUp},
+	} {
+		if _, err := applyAsHolder(t, eng, state, msg); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	line := func(n string) *contract.Usage {
+		l := decodeFixture(t, contract.SubjectUsage, "usage.json").(*contract.Usage)
+		l.Account, l.CallID, l.LineID = acc, run, run+"/"+n
+		return l
+	}
+	told := func(l *contract.Usage) (Money, bool) {
+		t.Helper()
+		state.Money = map[contract.AccountRef]Money{}
+		if _, err := applyAsHolder(t, eng, state, l); err != nil {
+			t.Fatal(err)
+		}
+		m, ok := state.Money[ref]
+		return m, ok
+	}
+	c := &Credit{Config: testCreditConfig}
+	for _, n := range []string{"a", "b"} {
+		m, ok := told(line(n))
+		sum, _ := c.sumOf(m, time.Now())
+		if want := balanceIn(t, eng, "r-acme", acc); !ok || m == nil || sum != want {
+			t.Fatalf("line %s told %v (%v), sum %v, want the engine's %v", n, m, ok, sum, want)
+		}
+	}
+	if m, ok := told(line("a")); !ok || m != nil {
+		t.Fatalf("line a again told %v (%v), want no balance told", m, ok)
+	}
+}

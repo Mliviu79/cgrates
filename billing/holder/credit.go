@@ -124,7 +124,10 @@ type Publisher interface {
 
 type account struct {
 	settings Settings
-	balance  float64
+	// money is the account's monetary balances as last read or told by a debit; balance and soon are worked out from
+	// it each time the account's money is taken again.
+	money   Money
+	balance float64
 	// soon is the part of balance expiring within one grant window: it counts against exhaustion, never towards
 	// staying healthy.
 	soon float64
@@ -212,37 +215,99 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a.parent, err = c.Parents.Parent(ctx, ref.Tenant, ref.Account); err != nil {
 		return nil, err
 	}
-	if a.balance, a.soon, err = c.balance(ctx, ref); err != nil {
+	money, err := c.read(ctx, ref)
+	if err != nil {
 		return nil, err
 	}
+	c.takeMoney(a, money)
 	a.loaded = true
 	c.accounts[ref] = a
 	return a, nil
 }
 
-// balance reads the account's credits that have not expired, and the part of them expiring within one grant window.
-func (c *Credit) balance(ctx context.Context, ref contract.AccountRef) (float64, float64, error) {
+// Money is an account's monetary balances: what the engine answered a read of the account with, or the account as a
+// debit made now left it (Charge's debit answer).
+type Money []MoneyBalance
+
+// MoneyBalance is one monetary balance: its value and when it expires, nil for never.
+type MoneyBalance struct {
+	Value   float64
+	Expires *time.Time
+}
+
+// read reads the account's monetary balances from the engine; none for an account the engine does not have.
+func (c *Credit) read(ctx context.Context, ref contract.AccountRef) (Money, error) {
 	var acc engine.Account
 	err := c.Engine.Call(ctx, utils.APIerSv2GetAccount,
 		&utils.AttrGetAccount{Tenant: ref.Tenant, Account: ref.Account}, &acc)
 	if err != nil && err.Error() == utils.ErrNotFound.Error() {
-		return 0, 0, nil
+		return Money{}, nil
 	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("read balance of %s/%s: %w", ref.Tenant, ref.Account, err)
+		return nil, fmt.Errorf("read balance of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
-	var sum, soon float64
-	now := time.Now()
+	money := make(Money, 0, len(acc.BalanceMap[utils.MetaMonetary]))
 	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
-		if b.IsExpiredAt(now) { // expired credit is no longer spent
+		mb := MoneyBalance{Value: b.GetValue()}
+		if !b.ExpirationDate.IsZero() {
+			at := b.ExpirationDate
+			mb.Expires = &at
+		}
+		money = append(money, mb)
+	}
+	return money, nil
+}
+
+// Debited is what a message's debits left accounts with, by account. An account it does not list was not debited:
+// its money is as last taken, and is not read again. An account listed with nil was debited, and the debit did not
+// tell its money (answered from an earlier request's record): it is read. A nil Debited lists nothing known: every
+// account's money is read.
+type Debited map[contract.AccountRef]Money
+
+// moneyOf is the account's money after a message: as the message's debits told it, as last taken when the message
+// did not debit it, else read from the engine. It is worked out before the credit is locked: an account's money moves
+// only from the worker applying its tree, one message after another, so no other read of it can land in between,
+// and the lock is not held across the engine's answer.
+func (c *Credit) moneyOf(ctx context.Context, ref contract.AccountRef, debited Debited) (Money, error) {
+	if debited != nil {
+		known, wasDebited := debited[ref]
+		if known != nil {
+			return known, nil
+		}
+		if !wasDebited {
+			c.mu.Lock()
+			a, ok := c.accounts[ref]
+			var last Money
+			if ok && a.loaded {
+				last = a.money
+			}
+			c.mu.Unlock()
+			if last != nil {
+				return last, nil
+			}
+		}
+	}
+	return c.read(ctx, ref)
+}
+
+// takeMoney sets the account's money and the balance and soon worked out from it.
+func (c *Credit) takeMoney(a *account, money Money) {
+	a.money = money
+	a.balance, a.soon = c.sumOf(money, time.Now())
+}
+
+// sumOf adds up the balances not expired at now, and the part of them expiring within one grant window.
+func (c *Credit) sumOf(money Money, now time.Time) (sum, soon float64) {
+	for _, b := range money {
+		if b.Expires != nil && b.Expires.Before(now) { // expired credit is no longer spent (as Balance.IsExpiredAt)
 			continue
 		}
-		sum += b.GetValue()
-		if b.IsExpiredAt(now.Add(c.Config.GrantWindow)) {
-			soon += b.GetValue()
+		sum += b.Value
+		if b.Expires != nil && b.Expires.Before(now.Add(c.Config.GrantWindow)) {
+			soon += b.Value
 		}
 	}
-	return sum, soon, nil
+	return sum, soon
 }
 
 // OnAccount takes an account's new settings.
@@ -260,7 +325,7 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	if err != nil {
 		return err
 	}
-	balance, soon, err := c.balance(ctx, ref)
+	money, err := c.read(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -274,17 +339,17 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	// reaches the calls under way. The entitlement is written again: its lines or options may have changed though
 	// its state did not.
 	a.settings, a.published = s, false
-	a.parent, a.balance, a.soon = parent, balance, soon
+	a.parent = parent
+	c.takeMoney(a, money)
 	now := time.Now()
 	// a parent's lines go out with each child's entitlement, so its children are pushed again too
 	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
 }
 
-// OnMoney reads an account's balance again after the engine charged or credited it. The balance is read before the
-// credit is locked: an account's money moves only from the worker applying its tree, one message after another, so
-// no other read of it can land in between, and the lock is not held across the engine's answer.
-func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef) error {
-	balance, soon, err := c.balance(ctx, ref)
+// OnMoney takes an account's money again after the engine charged or credited it (moneyOf): debited tells what the
+// message's debits left; nil reads it from the engine.
+func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef, debited Debited) error {
+	money, err := c.moneyOf(ctx, ref, debited)
 	if err != nil {
 		return err
 	}
@@ -294,7 +359,7 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef) error {
 	if err != nil {
 		return err
 	}
-	a.balance, a.soon = balance, soon
+	c.takeMoney(a, money)
 	now := time.Now()
 	// a parent's lines go out with each child's entitlement, so its children are pushed again too
 	return errors.Join(c.refresh(ctx, ref, now), c.refreshChildren(ctx, ref, a.own, now))
@@ -355,13 +420,13 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 // OnSettled drops a call whose duration line was charged: the charge is in the balance now, so the call's estimate
 // no longer counts. The balance is read again with it: judged on the balance before the charge, the account would
 // look healthy for a moment and go low again once the charge was read, telling its owner twice.
-func (c *Credit) OnSettled(ctx context.Context, callID string) error {
-	ref, known := c.AccountOf(callID)
-	if !known {
+// debited tells what the message's debits left (see OnMoney).
+func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) error {
+	ref, ok := c.AccountOf(callID)
+	if !ok {
 		return nil
 	}
-	// read before the credit is locked, as in OnMoney: the call's tree applies one message at a time
-	balance, soon, err := c.balance(ctx, ref)
+	money, err := c.moneyOf(ctx, ref, debited)
 	if err != nil {
 		return err
 	}
@@ -376,7 +441,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string) error {
 	}
 	delete(a.calls, callID)
 	c.calls.drop(callID)
-	a.balance, a.soon = balance, soon
+	c.takeMoney(a, money)
 	return c.refresh(ctx, ref, time.Now())
 }
 

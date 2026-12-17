@@ -5,6 +5,8 @@ package holder
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -334,5 +336,82 @@ func TestCallTimePastItsLimitAndBurstStopsCalls(t *testing.T) {
 		f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "a"}], f.start.Add(100*time.Second))
 	if err != nil || left != -3 {
 		t.Fatalf("left %v (%v), want 150 - 153", left, err)
+	}
+}
+
+// A reservation's release, its lapse and the line that uses it come in any order: whichever comes first lets the hold
+// go, the line is counted once whenever it comes, and what comes after changes nothing (doc 36 § 8.3 R2, T26).
+func TestAReservationsReleaseLapseAndLineInEveryOrder(t *testing.T) {
+	events := []string{"release", "lapse", "line"}
+	orders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	for _, order := range orders {
+		var names []string
+		for _, i := range order {
+			names = append(names, events[i])
+		}
+		t.Run(strings.Join(names, "-"), func(t *testing.T) {
+			f := newCreditFixture(t)
+			f.eng.balances["platform/a"] = 100
+			if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+				Status: contract.AccountActive, Limits: []contract.Limit{
+					{Metric: "tool_calls", Period: contract.PeriodCycle, Max: "1000"},
+				}}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			at := now
+			use := func(line, reservation, count string) {
+				t.Helper()
+				if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: line, Tenant: "platform",
+					Account: "a", OccurredAt: now, Dimension: "tool_calls", Count: contract.Decimal(count),
+					Reservation: reservation}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// left is what the cycle still has room for: a reservation of more than the limit is refused with it
+			left := func() string {
+				t.Helper()
+				r, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: "probe", Tenant: "platform",
+					Account: "a", Metric: "tool_calls", Quantity: "1001"}, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Allowed {
+					t.Fatalf("probe allowed: %+v", r)
+				}
+				return string(r.Remaining)
+			}
+			use("l0", "", "900")
+			r, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: "r1", Tenant: "platform",
+				Account: "a", Metric: "tool_calls", Quantity: "100"}, now)
+			if err != nil || !r.Allowed {
+				t.Fatalf("reserve: %+v %v", r, err)
+			}
+			if got := left(); got != "0" {
+				t.Fatalf("while held: %s left, want 0", got)
+			}
+			used := false
+			for _, i := range order {
+				switch events[i] {
+				case "release":
+					if err := f.credit.Release(t.Context(), &contract.ReleaseRequest{V: 1, ID: "r1", Tenant: "platform",
+						Account: "a"}); err != nil {
+						t.Fatal(err)
+					}
+				case "lapse":
+					at = now.Add(contract.ReservationLapse)
+				case "line":
+					use("l1", "r1", "60")
+					used = true
+				}
+				want := 100 // the hold is gone after any of them
+				if used {
+					want = 40
+				}
+				if got := left(); got != strconv.Itoa(want) {
+					t.Fatalf("after %s: %s left, want %d", events[i], got, want)
+				}
+			}
+		})
 	}
 }

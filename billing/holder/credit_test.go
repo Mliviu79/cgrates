@@ -590,3 +590,52 @@ func TestAMovedCustomersCallStaysWithItsStampedParent(t *testing.T) {
 		t.Fatalf("grant for a new call %+v (%v), want 60 s at the new reseller", reply, err)
 	}
 }
+
+// A holder starting again over the same stores answers the grants and reservations it gave as before, and counts
+// them against what is left: it refuses nothing it granted and gives nothing twice (doc 36 § 8.3 R5, T27).
+func TestARestartKeepsTheGrantsAndReservationsItGave(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 1 // 100 s at 0.01/s
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Limits: []contract.Limit{
+			{Metric: "tool_calls", Period: contract.PeriodCycle, Max: "1000"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(c *Credit, id, qty string) contract.ReserveReply {
+		t.Helper()
+		r, err := c.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: id, Tenant: "platform", Account: "a",
+			Metric: "tool_calls", Quantity: contract.Decimal(qty)}, f.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	granted, err := f.credit.Grant(t.Context(), grantRequest(0, 60), f.start)
+	if err != nil || granted.GrantedSeconds != 60 {
+		t.Fatalf("grant %+v (%v)", granted, err)
+	}
+	reserved := reserve(f.credit, "r1", "100")
+	if !reserved.Allowed {
+		t.Fatalf("reserve %+v", reserved)
+	}
+
+	again := &Credit{Config: testCreditConfig, Engine: f.eng, Parents: f.parents, Store: f.credit.Store, Out: f.out}
+	if err := again.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := again.Grant(t.Context(), grantRequest(0, 60), f.start); err != nil || reply != granted {
+		t.Fatalf("the grant asked again after the restart: %+v (%v), want %+v", reply, err, granted)
+	}
+	if r := reserve(again, "r1", "100"); r != reserved {
+		t.Fatalf("the reservation asked again after the restart: %+v, want %+v", r, reserved)
+	}
+	other := grantRequest(0, 60)
+	other.CallID = "g2"
+	if reply, err := again.Grant(t.Context(), other, f.start); err != nil || reply.GrantedSeconds != 40 {
+		t.Fatalf("another call's grant after the restart: %+v (%v), want the 40 s left", reply, err)
+	}
+	if r := reserve(again, "probe", "1001"); r.Allowed || r.Remaining != "900" {
+		t.Fatalf("after the restart: %+v, want 900 left with r1 held", r)
+	}
+}

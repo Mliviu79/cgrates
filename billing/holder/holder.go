@@ -229,7 +229,11 @@ func (h *Holder) process(ctx context.Context, seq uint64, subject string, data [
 		if sent == nil {
 			return nil
 		}
-		err := sent(ctx)
+		// bounded like every later attempt: an acknowledgement lost without a disconnect never comes, and the
+		// stream drops a resend of a stored outcome as a duplicate
+		waitCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		err := sent(waitCtx)
+		cancel()
 		if err == nil || ctx.Err() != nil {
 			return err
 		}

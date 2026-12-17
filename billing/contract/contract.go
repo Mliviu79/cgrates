@@ -1010,7 +1010,9 @@ const SubjectOutcome = "billing.out.outcome"
 
 // Outcome is what the holder decided for one stream message. Seq is the message's sequence in the billing stream: an
 // outcome published again for the same message (after a crash, before the holder's position passed it) has the same
-// Seq and the same charges, and a reader keeps one of each charge by its Key.
+// Seq, and a reader keeps one of each charge by its Key. A charge or rated record comes again with other content only
+// when Redis lost the holder's last writes and the line was decided again (a later applied_at); the reader keeps the
+// first and reports the other.
 type Outcome struct {
 	V   int    `json:"v"`
 	Seq uint64 `json:"seq"`

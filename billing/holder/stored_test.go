@@ -98,3 +98,43 @@ func TestChargesSentButNotStoredAreSentAgain(t *testing.T) {
 		t.Fatalf("charges %d, applied %d; want the charge stored once and 1 applied", len(out.charges), pos.applied)
 	}
 }
+
+// lostAckPublisher never hears the acknowledgement of the first outcome it sends.
+type lostAckPublisher struct {
+	*fakePublisher
+	sends int
+}
+
+func (p *lostAckPublisher) Charged(ctx context.Context, seq uint64, cs []contract.Charge,
+	rated []contract.RatedRecord) (Stored, error) {
+	p.sends++
+	stored, err := p.fakePublisher.Charged(ctx, seq, cs, rated)
+	if err != nil || p.sends > 1 {
+		return stored, err
+	}
+	return func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil
+}
+
+// An outcome whose acknowledgement never comes is sent again after the call timeout, not waited for forever.
+func TestAnOutcomeWhoseAckIsLostIsSentAgain(t *testing.T) {
+	pos := &fakePositions{}
+	h := newTestHolder(&fakeEngine{cost: 0.1}, pos)
+	out := &lostAckPublisher{fakePublisher: h.Credit.Out.(*fakePublisher)}
+	h.Credit.Out = out
+	done := make(chan error, 1)
+	go func() { done <- h.handle(t.Context(), 0, 1, contract.SubjectUsage, readFixture(t, "usage.json")) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the holder still waits for an acknowledgement that never comes")
+	}
+	if out.sends != 2 || pos.applied != 1 {
+		t.Fatalf("sends %d, applied %d; want the outcome sent again and 1 applied", out.sends, pos.applied)
+	}
+}

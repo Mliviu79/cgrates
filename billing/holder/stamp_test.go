@@ -15,13 +15,14 @@ import (
 )
 
 type fakeCards struct {
-	stamps     map[string]Stamp
-	callSheets map[string]string
-	sheets     map[string]*contract.Sheet
-	accrued    map[string]Accrued
-	accruals   map[string]Accrual
-	kept       map[string]time.Duration
-	applied    map[string]time.Time
+	readTogether int // AccrualAndAccrued calls
+	stamps       map[string]Stamp
+	callSheets   map[string]string
+	sheets       map[string]*contract.Sheet
+	accrued      map[string]Accrued
+	accruals     map[string]Accrual
+	kept         map[string]time.Duration
+	applied      map[string]time.Time
 }
 
 func newFakeCards() *fakeCards {
@@ -42,6 +43,13 @@ func (f *fakeCards) Accrued(_ context.Context, key string) (Accrued, error) {
 		return Accrued{Count: new(big.Rat).Set(a.Count), Amount: new(big.Rat).Set(a.Amount)}, nil
 	}
 	return Accrued{Count: new(big.Rat), Amount: new(big.Rat)}, nil
+}
+
+func (f *fakeCards) AccrualAndAccrued(ctx context.Context, chargeKey, key string) (*Accrual, Accrued, error) {
+	f.readTogether++
+	a, _ := f.Accrual(ctx, chargeKey)
+	total, _ := f.Accrued(ctx, key)
+	return a, total, nil
 }
 
 func (f *fakeCards) Accrue(_ context.Context, key, chargeKey, _ string, total Accrued, a Accrual,

@@ -240,11 +240,12 @@ func providerCost(ctx context.Context, pr pricing, p payer, s *contract.Sheet, m
 		}
 		cost := *m
 		cost.Dimension = m.Dimension + "/cost" // its own running total, beside the price's
-		earlier, err := chargedBefore(ctx, pr, &cost, p, chargeKey+"/cost", false)
+		row := costTotal(r)
+		earlier, err := chargedBefore(ctx, pr, &cost, p, chargeKey+"/cost", false, &row)
 		if err != nil {
 			return "", nil, err
 		}
-		amount, _, count, err := accrue(ctx, pr, p, &cost, costTotal(r), chargeKey+"/cost", false, earlier)
+		amount, _, count, err := accrue(ctx, pr, p, &cost, row, chargeKey+"/cost", false, earlier)
 		if err != nil {
 			return "", nil, err
 		}

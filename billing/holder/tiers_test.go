@@ -147,7 +147,10 @@ func TestATieredLineIsDebitedItsAmount(t *testing.T) {
 			t.Errorf("accumulation kept %v", cards.kept[key])
 		}
 	}
-
+	// each line's charge and provider cost read their record and their accumulation in one round trip
+	if cards.readTogether != 6 {
+		t.Errorf("record and accumulation read together %d times, want 6", cards.readTogether)
+	}
 }
 
 // A line sent again under its id with other content is refused: neither charged again nor answered as the first,

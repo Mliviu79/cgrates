@@ -77,6 +77,8 @@ type Accruals interface {
 	Accrual(ctx context.Context, chargeKey string) (*Accrual, error)
 	// Accrued returns what an accumulation counted and was charged so far; zero when nothing yet.
 	Accrued(ctx context.Context, key string) (Accrued, error)
+	// AccrualAndAccrued returns Accrual(chargeKey) and Accrued(key) read together, in one round trip.
+	AccrualAndAccrued(ctx context.Context, chargeKey, key string) (*Accrual, Accrued, error)
 	// Accrue sets an accumulation to total and keeps what the charge accrued, once per charge; keep 0 keeps the
 	// accumulation for good.
 	Accrue(ctx context.Context, key, chargeKey, call string, total Accrued, a Accrual, keep time.Duration) error
@@ -143,9 +145,11 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	before, err := pr.st.Cards.Accrued(ctx, acc)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
+	before := earlier.accrued
+	if earlier.accruedKey != acc { // not read with the charge's record
+		if before, err = pr.st.Cards.Accrued(ctx, acc); err != nil {
+			return nil, nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
+		}
 	}
 	amount, adjustment, err = tieredCharge(row, before, quantity)
 	if err != nil {
@@ -166,22 +170,38 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 	return amount, adjustment, count, nil
 }
 
-// earlierCharge is what a charge's key was charged before, if anything, and the hash of the line it is now asked for.
+// earlierCharge is what a charge's key was charged before, if anything, and the hash of the line it is now asked for;
+// with what its accumulation accruedKey had accrued, when that was read in the same round trip.
 type earlierCharge struct {
-	hash string
-	done *Accrual
+	hash       string
+	done       *Accrual
+	accruedKey string
+	accrued    Accrued
 }
 
 // chargedBefore reads what the charge key was charged before. The same line (chargeHash) is answered with it; another
 // line under the key is refused (utils.ErrIDReused) before anything is priced, charged or counted. An accrual kept
-// before charges had hashes answers its key.
+// before charges had hashes answers its key. With row, the charge's tiered row when its sheet is known, the
+// accumulation the line would count in is read in the same round trip, for accrue.
 func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
-	billed bool) (earlierCharge, error) {
+	billed bool, row *contract.SheetRow) (earlierCharge, error) {
 	hash, err := chargeHash(m, p, billed)
 	if err != nil {
 		return earlierCharge{}, err
 	}
-	done, err := pr.st.Cards.Accrual(ctx, key)
+	var acc string
+	if row != nil {
+		if acc, _, err = accrualKey(ctx, pr, p, m, *row, billed, pr.applied); err != nil {
+			acc = "" // accrue reports it
+		}
+	}
+	var done *Accrual
+	var accrued Accrued
+	if acc != "" {
+		done, accrued, err = pr.st.Cards.AccrualAndAccrued(ctx, key, acc)
+	} else {
+		done, err = pr.st.Cards.Accrual(ctx, key)
+	}
 	if err != nil {
 		return earlierCharge{}, fmt.Errorf("read what %s accrued: %w", key, err)
 	}
@@ -189,7 +209,7 @@ func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, 
 		return earlierCharge{}, fmt.Errorf("%w: %s: %s: the charge was made for another line", errRefused, key,
 			utils.ErrIDReused)
 	}
-	return earlierCharge{hash: hash, done: done}, nil
+	return earlierCharge{hash: hash, done: done, accruedKey: acc, accrued: accrued}, nil
 }
 
 func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
@@ -387,7 +407,31 @@ func (r *RedisCards) accrualKey(chargeKey string) string { return r.Prefix + "ac
 
 // Accrual implements Accruals.
 func (r *RedisCards) Accrual(ctx context.Context, chargeKey string) (*Accrual, error) {
-	s, err := r.Client.Do(ctx, r.Client.B().Get().Key(r.accrualKey(chargeKey)).Build()).ToString()
+	return accrualOf(r.Client.Do(ctx, r.Client.B().Get().Key(r.accrualKey(chargeKey)).Build()))
+}
+
+// Accrued implements Accruals.
+func (r *RedisCards) Accrued(ctx context.Context, key string) (Accrued, error) {
+	return accruedOf(key, r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.accruedKey(key)).Build()))
+}
+
+// AccrualAndAccrued implements Accruals.
+func (r *RedisCards) AccrualAndAccrued(ctx context.Context, chargeKey, key string) (*Accrual, Accrued, error) {
+	res := r.Client.DoMulti(ctx, r.Client.B().Get().Key(r.accrualKey(chargeKey)).Build(),
+		r.Client.B().Hgetall().Key(r.accruedKey(key)).Build())
+	a, err := accrualOf(res[0])
+	if err != nil {
+		return nil, Accrued{}, err
+	}
+	total, err := accruedOf(key, res[1])
+	if err != nil {
+		return nil, Accrued{}, err
+	}
+	return a, total, nil
+}
+
+func accrualOf(res rueidis.RedisResult) (*Accrual, error) {
+	s, err := res.ToString()
 	if rueidis.IsRedisNil(err) {
 		return nil, nil
 	}
@@ -401,9 +445,8 @@ func (r *RedisCards) Accrual(ctx context.Context, chargeKey string) (*Accrual, e
 	return &a, nil
 }
 
-// Accrued implements Accruals.
-func (r *RedisCards) Accrued(ctx context.Context, key string) (Accrued, error) {
-	m, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.accruedKey(key)).Build()).AsStrMap()
+func accruedOf(key string, res rueidis.RedisResult) (Accrued, error) {
+	m, err := res.AsStrMap()
 	if err != nil {
 		return Accrued{}, err
 	}

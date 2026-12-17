@@ -649,7 +649,17 @@ func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced
 func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
 	bill bool) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
-	earlier, err := chargedBefore(ctx, pr, m, p, key, billed)
+	// the sheet is known first (held in process), so the charge's record and its accumulation are read together; a
+	// sheet that cannot price the line is told only after a refusal kept for the charge, as before
+	sheet, sheetErr := pr.sheet(ctx, p, m)
+	var tiered *contract.SheetRow
+	if sheetErr == nil {
+		if row, ok := sheet.rowOf(m.Dimension); ok {
+			total := callTotal(row)
+			tiered = &total
+		}
+	}
+	earlier, err := chargedBefore(ctx, pr, m, p, key, billed, tiered)
 	if err != nil {
 		return contract.Charge{}, err
 	}
@@ -664,9 +674,8 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		}
 		return contract.Charge{}, err
 	}
-	sheet, err := pr.sheet(ctx, p, m)
-	if err != nil {
-		return contract.Charge{}, err
+	if sheetErr != nil {
+		return contract.Charge{}, sheetErr
 	}
 	row, ok := sheet.rowOf(m.Dimension)
 	if !ok {

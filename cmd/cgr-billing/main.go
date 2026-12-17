@@ -313,7 +313,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		HoldAmount: int64(math.Round(c.hold*1e6)) * 1000, // whole millionths: amounts keep holder.RoundingDecimals
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
-			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix},
+			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix, Fence: fence},
 			Out:      out, Lines: lines},
 		Conn:         nc,
 		PublishRated: c.publishRated,

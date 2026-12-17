@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/utils"
 	"github.com/redis/rueidis"
 )
 
@@ -17,9 +19,14 @@ import (
 // Prefix+"settings:"+tenant+":"+account, in the engine's Redis beside the position.
 //
 // Settings read are kept in the process (kept): the holder is the only writer of them.
+//
+// With a Fence, every write of the calls names the holder's generation and is made only while the fence holds no
+// newer one (MONEY_FENCED otherwise): a holder that lost its lease writes no call over its successor's. A fence that
+// went back to an older generation (Redis lost the write) is raised again by the write, as Fence.Raise would.
 type RedisCredit struct {
 	Client rueidis.Client
 	Prefix string
+	Fence  *Fence
 
 	settings kept[contract.AccountRef, string] // the stored JSON, "" for none
 }
@@ -44,46 +51,87 @@ func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	return calls, nil
 }
 
+// fencedHset sets fields of KEYS[2] (ARGV[2..] field, value pairs) unless the fence KEYS[1] holds a generation newer
+// than ARGV[1]; an older one is raised to ARGV[1].
+var fencedHset = rueidis.NewLuaScript(`
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local gen = tonumber(ARGV[1])
+if cur > gen then return redis.error_reply('MONEY_FENCED ' .. cur) end
+if cur < gen then redis.call('SET', KEYS[1], ARGV[1]) end
+return redis.call('HSET', KEYS[2], unpack(ARGV, 2))`)
+
 // PutCall implements CreditStore.
-func (r *RedisCredit) PutCall(ctx context.Context, c Call) error {
-	s, err := marshalCall(c)
-	if err != nil {
-		return err
-	}
-	return r.Client.Do(ctx, r.Client.B().Hset().Key(r.Prefix+"calls").FieldValue().FieldValue(c.CallID, s).
-		Build()).Error()
-}
+func (r *RedisCredit) PutCall(ctx context.Context, c Call) error { return r.PutCalls(ctx, []Call{c}) }
 
 // PutCalls writes many calls in one round trip.
 func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call) error {
-	hset := r.Client.B().Hset().Key(r.Prefix + "calls").FieldValue()
+	pairs := make([]string, 0, 2*len(calls))
 	for _, c := range calls {
 		s, err := marshalCall(c)
 		if err != nil {
 			return err
 		}
-		hset = hset.FieldValue(c.CallID, s)
+		pairs = append(pairs, c.CallID, s)
+	}
+	if gen := r.Fence.value(); gen != "" {
+		return fencedErr(fencedHset.Exec(ctx, r.Client, []string{r.Fence.Key, r.Prefix + "calls"},
+			append([]string{gen}, pairs...)).Error())
+	}
+	hset := r.Client.B().Hset().Key(r.Prefix + "calls").FieldValue()
+	for i := 0; i < len(pairs); i += 2 {
+		hset = hset.FieldValue(pairs[i], pairs[i+1])
 	}
 	return r.Client.Do(ctx, hset.Build()).Error()
+}
+
+// fencedErr names a write the fence refused as utils.ErrMoneyFenced.
+func fencedErr(err error) error {
+	if err != nil && strings.HasPrefix(err.Error(), utils.ErrMoneyFenced.Error()) {
+		return fmt.Errorf("%w: %v", utils.ErrMoneyFenced, err)
+	}
+	return err
 }
 
 func (r *RedisCredit) decidedKey(a contract.AccountRef, callID string) string {
 	return r.Prefix + "decided:" + a.Tenant + ":" + a.Account + ":" + callID
 }
 
+// fencedDelete is DeleteCall's write under the fence KEYS[1] (as fencedHset): the call ARGV[2] leaves the hash
+// KEYS[2], and its decisions (ARGV[4..] field, value pairs) go to KEYS[3], kept ARGV[3] ms (0: for good).
+var fencedDelete = rueidis.NewLuaScript(`
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local gen = tonumber(ARGV[1])
+if cur > gen then return redis.error_reply('MONEY_FENCED ' .. cur) end
+if cur < gen then redis.call('SET', KEYS[1], ARGV[1]) end
+if #ARGV > 3 then
+  redis.call('HSET', KEYS[3], unpack(ARGV, 4))
+  if tonumber(ARGV[3]) > 0 then redis.call('PEXPIRE', KEYS[3], ARGV[3]) end
+end
+return redis.call('HDEL', KEYS[2], ARGV[2])`)
+
 // DeleteCall implements CreditStore: the call's decisions go to the hash Prefix+"decided:"+tenant+":"+account+":"+
 // callID, by sequence, in the same transaction as the call leaves Prefix+"calls".
 func (r *RedisCredit) DeleteCall(ctx context.Context, c Call, keep time.Duration) error {
-	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
+	key := r.decidedKey(c.Account, c.CallID)
+	var pairs []string
 	if len(c.Grants) > 0 {
-		key := r.decidedKey(c.Account, c.CallID)
-		hset := r.Client.B().Hset().Key(key).FieldValue()
 		for seq, d := range c.decisions() {
 			b, err := json.Marshal(d)
 			if err != nil {
 				return err
 			}
-			hset = hset.FieldValue(strconv.Itoa(seq), string(b))
+			pairs = append(pairs, strconv.Itoa(seq), string(b))
+		}
+	}
+	if gen := r.Fence.value(); gen != "" {
+		args := append([]string{gen, c.CallID, strconv.FormatInt(max(keep.Milliseconds(), 0), 10)}, pairs...)
+		return fencedErr(fencedDelete.Exec(ctx, r.Client, []string{r.Fence.Key, r.Prefix + "calls", key}, args).Error())
+	}
+	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
+	if len(pairs) > 0 {
+		hset := r.Client.B().Hset().Key(key).FieldValue()
+		for i := 0; i < len(pairs); i += 2 {
+			hset = hset.FieldValue(pairs[i], pairs[i+1])
 		}
 		cmds = append(cmds, hset.Build())
 		if keep > 0 {

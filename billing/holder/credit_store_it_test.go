@@ -5,12 +5,14 @@
 package holder
 
 import (
+	"errors"
 	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/utils"
 	"github.com/redis/rueidis"
 )
 
@@ -211,6 +213,58 @@ func TestRedisKeepsAnAccountsCallTime(t *testing.T) {
 
 // TestRedisKeepsALetGoCallsDecisions: deleting a call keeps its grants' answers under its account, for keep.
 func TestRedisKeepsALetGoCallsDecisions(t *testing.T) {
+	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, fenced := range []bool{false, true} {
+		t.Run("fenced "+strconv.FormatBool(fenced), func(t *testing.T) {
+			ctx := t.Context()
+			prefix := "decided_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
+			store := &RedisCredit{Client: client, Prefix: prefix}
+			if fenced {
+				store.Fence = &Fence{Client: client, Key: prefix + "fence"}
+				if err := store.Fence.Raise(ctx, 3); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+			reply := contract.GrantReply{V: 1, GrantID: "c1/0", GrantedSeconds: 60}
+			call := Call{CallID: "c1", Account: ref, Rate: 0.01, Grants: map[int]contract.GrantReply{0: reply},
+				GrantHashes: map[int]string{0: "h0"}}
+			if err := store.PutCall(ctx, call); err != nil {
+				t.Fatal(err)
+			}
+			if calls, err := store.Calls(ctx); err != nil || len(calls) != 1 || calls[0].Grants[0] != reply {
+				t.Fatalf("calls %v (%v), want c1", calls, err)
+			}
+			if err := store.DeleteCall(ctx, call, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if calls, err := store.Calls(ctx); err != nil || len(calls) != 0 {
+				t.Fatalf("calls %v (%v), want none", calls, err)
+			}
+			d, err := store.Decided(ctx, ref, "c1", 0)
+			if err != nil || d == nil || d.Hash != "h0" || d.Reply != reply {
+				t.Fatalf("decision %+v (%v), want the grant's", d, err)
+			}
+			if d, err := store.Decided(ctx, contract.AccountRef{Tenant: "other", Account: "a"}, "c1", 0); err != nil ||
+				d != nil {
+				t.Fatalf("another tenant's call of the same id: %+v (%v), want none", d, err)
+			}
+			ttl, err := client.Do(ctx, client.B().Pttl().Key(store.decidedKey(ref, "c1")).Build()).AsInt64()
+			if err != nil || ttl <= 0 || ttl > time.Hour.Milliseconds() {
+				t.Fatalf("decisions kept for %d ms (%v), want at most an hour", ttl, err)
+			}
+		})
+	}
+}
+
+// A holder whose lease another took writes no call: its fence generation is older than the one raised since. A fence
+// that went back (Redis lost the raise) is raised again by the write of the holder whose generation it is.
+func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	ctx := t.Context()
 	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
 		SelectDB: 11, DisableCache: true})
@@ -218,29 +272,38 @@ func TestRedisKeepsALetGoCallsDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	store := &RedisCredit{Client: client, Prefix: "decided_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
-	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
-	reply := contract.GrantReply{V: 1, GrantID: "c1/0", GrantedSeconds: 60}
-	call := Call{CallID: "c1", Account: ref, Rate: 0.01, Grants: map[int]contract.GrantReply{0: reply},
-		GrantHashes: map[int]string{0: "h0"}}
-	if err := store.PutCall(ctx, call); err != nil {
+	prefix := "fenced_calls_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
+	old := &RedisCredit{Client: client, Prefix: prefix, Fence: &Fence{Client: client, Key: prefix + "fence"}}
+	if err := old.Fence.Raise(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteCall(ctx, call, time.Hour); err != nil {
+	current := &RedisCredit{Client: client, Prefix: prefix, Fence: &Fence{Client: client, Key: prefix + "fence"}}
+	if err := current.Fence.Raise(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
-	if calls, err := store.Calls(ctx); err != nil || len(calls) != 0 {
-		t.Fatalf("calls %v (%v), want none", calls, err)
+	call := Call{CallID: "c1", Account: contract.AccountRef{Tenant: "platform", Account: "a"}, Rate: 0.01}
+	if err := current.PutCall(ctx, call); err != nil {
+		t.Fatal(err)
 	}
-	d, err := store.Decided(ctx, ref, "c1", 0)
-	if err != nil || d == nil || d.Hash != "h0" || d.Reply != reply {
-		t.Fatalf("decision %+v (%v), want the grant's", d, err)
+	stale := call
+	stale.Rate = 9
+	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}); !errors.Is(err,
+		utils.ErrMoneyFenced) {
+		t.Fatalf("older lease's write: %v, want fenced", err)
 	}
-	if d, err := store.Decided(ctx, contract.AccountRef{Tenant: "other", Account: "a"}, "c1", 0); err != nil || d != nil {
-		t.Fatalf("another tenant's call of the same id: %+v (%v), want none", d, err)
+	if err := old.DeleteCall(ctx, call, time.Hour); !errors.Is(err, utils.ErrMoneyFenced) {
+		t.Fatalf("older lease's delete: %v, want fenced", err)
 	}
-	ttl, err := client.Do(ctx, client.B().Pttl().Key(store.decidedKey(ref, "c1")).Build()).AsInt64()
-	if err != nil || ttl <= 0 || ttl > time.Hour.Milliseconds() {
-		t.Fatalf("decisions kept for %d ms (%v), want at most an hour", ttl, err)
+	if calls, err := current.Calls(ctx); err != nil || len(calls) != 1 || calls[0].Rate != 0.01 {
+		t.Fatalf("calls %+v (%v), want c1 as the current lease wrote it", calls, err)
+	}
+	if err := client.Do(ctx, client.B().Set().Key(prefix+"fence").Value("1").Build()).Error(); err != nil {
+		t.Fatal(err) // Redis lost the raise to 2
+	}
+	if err := current.PutCall(ctx, call); err != nil {
+		t.Fatalf("current lease after the fence went back: %v", err)
+	}
+	if gen, err := client.Do(ctx, client.B().Get().Key(prefix+"fence").Build()).ToString(); err != nil || gen != "2" {
+		t.Fatalf("fence %q (%v), want raised again to 2", gen, err)
 	}
 }

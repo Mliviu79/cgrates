@@ -35,7 +35,8 @@ type fakeCreditStore struct {
 	// decided are the decisions of calls let go, by tenant:account:call/seq
 	decided map[string]Decision
 	// failDeletes is how many call deletes fail next
-	failDeletes int
+	failDeletes  int
+	failCallTime int // fail the next n AddCallTime
 	// authorizations are the sessions' authorizations, by tenant:account:session/seq
 	authorizations map[string]Authorization
 }
@@ -52,6 +53,10 @@ func (s *fakeCreditStore) CallTime(_ context.Context, a contract.AccountRef) (Ca
 
 func (s *fakeCreditStore) AddCallTime(_ context.Context, a contract.AccountRef, callID string, seconds,
 	credits float64, _ time.Duration) (bool, error) {
+	if s.failCallTime > 0 {
+		s.failCallTime--
+		return false, errors.New("redis unreachable")
+	}
 	if s.seen["calltime:"+callID] {
 		return false, nil
 	}

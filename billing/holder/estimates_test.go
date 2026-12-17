@@ -181,6 +181,35 @@ func TestACallWhoseDropFailedIsCountedOnce(t *testing.T) {
 	}
 }
 
+// A settled call is counted before it is let go from the store: a crash between the two counts it again from the
+// call read back (once, by its marker), never not at all.
+func TestASettledCallStaysStoredUntilCounted(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 100, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1", EndedAt: f.start.Add(50 * time.Second),
+		Answered: true, Tenant: "platform", Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	store := f.credit.Store.(*fakeCreditStore)
+	store.failCallTime = 1
+	if err := f.credit.OnSettled(t.Context(), "c1", Debited{}); err == nil {
+		t.Fatal("settled with call time not counted: no error")
+	}
+	if _, ok := store.calls["c1"]; !ok {
+		t.Fatal("the call was let go from the store before its call time was counted")
+	}
+	if err := f.credit.OnSettled(t.Context(), "c1", Debited{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.callTime[contract.AccountRef{Tenant: "platform", Account: "a"}]; got.Calls != 1 || got.Seconds != 50 {
+		t.Fatalf("call time %+v, want the call once, 50 s", got)
+	}
+	if _, ok := store.calls["c1"]; ok {
+		t.Fatal("a counted, settled call is still stored")
+	}
+}
+
 // A call refused its first grant, and never answered, is let go once its setup would have ended: it does not count
 // as running for good.
 func TestACallRefusedItsFirstGrantIsLetGo(t *testing.T) {

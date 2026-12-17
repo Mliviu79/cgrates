@@ -590,10 +590,11 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return nil
 	}
 	c.dirtyCall(settled)
-	if err := c.writes().delete(ctx, *a.calls[callID], c.Remember); err != nil {
+	// counted before it is let go from the store: a crash between the two counts it again (once, by its marker)
+	if err := c.countCall(ctx, ref, a, a.calls[callID]); err != nil {
 		return err
 	}
-	if err := c.countCall(ctx, ref, a, a.calls[callID]); err != nil {
+	if err := c.writes().delete(ctx, *a.calls[callID], c.Remember); err != nil {
 		return err
 	}
 	delete(a.calls, callID)

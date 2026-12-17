@@ -234,7 +234,8 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	}
 	defer rpc.Close()
 	rc, eng := rueidis.Client(redis), holder.Engine(rpc)
-	var out holder.Publisher = &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}
+	publisher := &holder.NATSPublisher{Conn: nc, JS: js, Entitlements: entitle, Lanes: max(c.workers, 1)}
+	var out holder.Publisher = publisher
 	if c.debugAddr != "" {
 		if err := serveDebug(ctx, c.debugAddr, log); err != nil {
 			return fmt.Errorf("debug listener: %w", err)
@@ -297,5 +298,16 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		h.Archive = &holder.Archiver{Client: rc, Prefix: c.prefix, Store: archive, Window: c.archiveWindow,
 			Batch: c.archiveBatch}
 	}
+	// the outcomes' group commits run as long as the holder; they end after it, so none it waits for is cut off
+	commitCtx, stopCommits := context.WithCancel(context.WithoutCancel(ctx))
+	commits := make(chan struct{})
+	go func() {
+		defer close(commits)
+		publisher.RunOutcomes(commitCtx)
+	}()
+	defer func() {
+		stopCommits()
+		<-commits
+	}()
 	return h.Run(ctx)
 }

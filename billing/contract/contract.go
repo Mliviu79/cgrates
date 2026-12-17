@@ -1003,10 +1003,19 @@ func decodeVersioned(data []byte, into any) error {
 	return nil
 }
 
-// SubjectOutcome carries what the holder decided for each stream message it applied: the charges it made and the
-// engine's rated records of them, in one stored message, for usage history and invoices (billing-api) and the rated
-// record store. A message that made neither has no outcome.
-const SubjectOutcome = "billing.out.outcome"
+// SubjectOutcomes carries what the holder decided for the stream messages it applied (Outcomes): the charges each made
+// and the engine's rated records of them, for usage history and invoices (billing-api) and the rated record store.
+// A message that made neither has no outcome.
+const SubjectOutcomes = "billing.out.outcomes"
+
+// Outcomes is one stored message of outcomes: the holder sends at once every outcome made while its previous one was
+// being stored (a group commit), so one write to disk stores many. Which outcomes share a message says nothing: after
+// a crash the same messages' outcomes may come again grouped otherwise, and a reader keeps each charge and rated
+// record once by its key.
+type Outcomes struct {
+	V        int       `json:"v"`
+	Outcomes []Outcome `json:"outcomes"`
+}
 
 // Outcome is what the holder decided for one stream message. Seq is the message's sequence in the billing stream: an
 // outcome published again for the same message (after a crash, before the holder's position passed it) has the same

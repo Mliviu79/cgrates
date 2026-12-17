@@ -112,7 +112,7 @@ func TestOutputFixturesEncodeUnchanged(t *testing.T) {
 		"out/notice_usage_unpriced.json": new(Notice), "out/notice_usage_waiting.json": new(Notice),
 		"out/notice_limit_warning.json": new(Notice), "out/notice_limit_reached.json": new(Notice),
 		"out/notice_limit_exhausted.json": new(Notice),
-		"out/fill.json":                   new(Fill), "out/outcome.json": new(Outcome)} {
+		"out/fill.json":                   new(Fill), "out/outcomes.json": new(Outcomes)} {
 		data, err := os.ReadFile(filepath.Join("testdata", path))
 		if err != nil {
 			t.Fatal(err)

@@ -103,12 +103,12 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	publish := func(rs ...contract.RatedRecord) {
 		t.Helper()
 		seq++
-		data, err := json.Marshal(contract.Outcome{V: 1, Seq: seq, Rated: rs})
+		data, err := json.Marshal(contract.Outcomes{V: 1, Outcomes: []contract.Outcome{{V: 1, Seq: seq, Rated: rs}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcome, Data: data,
-			Header: nats.Header{jetstream.MsgIDHeader: []string{fmt.Sprintf("outcome/%d", seq)}}}); err != nil {
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcomes, Data: data,
+			Header: nats.Header{jetstream.MsgIDHeader: []string{fmt.Sprintf("outcomes/%d", seq)}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,8 +119,8 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 		rated("long", record("c", strings.Repeat("t", 100), 0.1)), // longer than cdrs.tenant
 		rated("d-1", record("d", "r-acme", 0.1)))
 	// an outcome that is not one: refused whole under its message id
-	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcome, Data: []byte("{"),
-		Header: nats.Header{jetstream.MsgIDHeader: []string{"outcome/broken"}}}); err != nil {
+	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcomes, Data: []byte("{"),
+		Header: nats.Header{jetstream.MsgIDHeader: []string{"outcomes/broken"}}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,7 +164,7 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 1 {
 		t.Errorf("%d conflicts, want 1 (a with another cost)", n)
 	}
-	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long', 'outcome/broken')`); n != 3 {
+	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long', 'outcomes/broken')`); n != 3 {
 		t.Errorf("%d rejected, want 3 (not an event, too long a tenant, not an outcome)", n)
 	}
 }

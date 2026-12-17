@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"sync"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // Subjects the holder publishes on.
@@ -29,6 +31,13 @@ type NATSPublisher struct {
 	Conn         *nats.Conn
 	JS           jetstream.JetStream
 	Entitlements jetstream.KeyValue
+
+	// Lanes is how many group commits run side by side (at least one): each worker's outcomes go to its own lane
+	// (OutcomeLane), so a commit holds one worker's outcomes, in its order.
+	Lanes int
+
+	queueOnce sync.Once
+	outcomes  []chan queuedOutcome // per lane, the outcomes waiting for RunOutcomes to commit them
 }
 
 // CallCommand is the message sent to a running call; Account is the call's account (of the subject's tenant), so a
@@ -82,11 +91,10 @@ func (p *NATSPublisher) NotifyAsync(ctx context.Context, n contract.Notice) (Sto
 	}, nil
 }
 
-// Charged implements Publisher: a message's charges and rated records go out as one outcome (contract.Outcome), one
-// stored message whatever it made, its message id the outcome's sequence, so the stream drops a resend within its
-// duplicate window; a reader keeps one charge per key for any resend after it. Its acknowledgement is awaited by the
-// Stored it returns, so the holder may apply the next messages meanwhile. A message that made neither publishes
-// nothing.
+// Charged implements Publisher: a message's charges and rated records are its outcome (contract.Outcome), stored in
+// the next group commit (RunOutcomes); the Stored it returns waits until that commit is acknowledged, so the holder
+// may apply the next messages meanwhile. It waits while OutcomeQueue outcomes are queued: the holder applies no
+// further ahead of what is stored. A message that made neither publishes nothing.
 func (p *NATSPublisher) Charged(ctx context.Context, seq uint64, cs []contract.Charge,
 	rated []contract.RatedRecord) (Stored, error) {
 	if len(cs) == 0 && len(rated) == 0 {
@@ -96,22 +104,171 @@ func (p *NATSPublisher) Charged(ctx context.Context, seq uint64, cs []contract.C
 	if err != nil {
 		return nil, err
 	}
-	id := "outcome/" + strconv.FormatUint(seq, 10)
-	ack, err := p.JS.PublishMsgAsync(traced(ctx, contract.SubjectOutcome, b), jetstream.WithMsgID(id))
-	if err != nil {
-		return nil, fmt.Errorf("publish outcome %d: %w", seq, err)
+	o := queuedOutcome{seq: seq, data: b, done: make(chan error, 1)}
+	select {
+	case p.outcomeQueue(laneOf(ctx)) <- o:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return func(ctx context.Context) error {
 		select {
-		case <-ack.Ok():
+		case err := <-o.done:
+			if err != nil {
+				o.done <- err // a later wait for the same outcome is told the same
+				return fmt.Errorf("publish outcome %d: %w", seq, err)
+			}
+			o.done <- nil
 			return nil
-		case err := <-ack.Err():
-			return fmt.Errorf("publish outcome %d: %w", seq, err)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}, nil
 }
+
+// Group commit of outcomes. With every write synced to disk the stream stores one message per disk sync, so one
+// message per outcome holds the holder to the disk's sync rate. RunOutcomes instead keeps at most
+// OutcomesInFlight messages unacknowledged and sends, as soon as one is acknowledged, everything queued since as one
+// message: no timer, no minimum batch. Under light load each message holds one outcome and is stored as soon as
+// before; under load an outcome waits at most for the commit in flight and its own.
+const (
+	// OutcomeQueue is how many outcomes may wait for a commit; a full queue holds the workers (backpressure).
+	OutcomeQueue = 4096
+	// OutcomesInFlight is how many outcome messages may be unacknowledged at once.
+	OutcomesInFlight = 2
+	// outcomesMaxBytes keeps a commit under the server's default largest message (1 MiB); an outcome larger than
+	// it goes alone.
+	outcomesMaxBytes = 768 << 10
+)
+
+// queuedOutcome is an outcome waiting for its commit: done is told the commit's result, once.
+type queuedOutcome struct {
+	seq  uint64
+	data []byte
+	done chan error
+}
+
+func (p *NATSPublisher) outcomeQueue(lane int) chan queuedOutcome {
+	p.queueOnce.Do(func() {
+		p.outcomes = make([]chan queuedOutcome, max(p.Lanes, 1))
+		for i := range p.outcomes {
+			p.outcomes[i] = make(chan queuedOutcome, OutcomeQueue)
+		}
+	})
+	return p.outcomes[lane%len(p.outcomes)]
+}
+
+type laneKey struct{}
+
+// OutcomeLane is ctx naming the lane whose group commits store the outcomes published under it.
+func OutcomeLane(ctx context.Context, lane int) context.Context {
+	return context.WithValue(ctx, laneKey{}, lane)
+}
+
+func laneOf(ctx context.Context) int {
+	lane, _ := ctx.Value(laneKey{}).(int)
+	return lane
+}
+
+// RunOutcomes stores the queued outcomes as group commits, one lane beside the other, until ctx ends; an outcome
+// still queued then is never told stored, so its message is applied again after the restart.
+func (p *NATSPublisher) RunOutcomes(ctx context.Context) {
+	p.outcomeQueue(0)
+	var lanes sync.WaitGroup
+	for _, queue := range p.outcomes {
+		lanes.Go(func() { p.runLane(ctx, queue) })
+	}
+	lanes.Wait()
+}
+
+// runLane stores one lane's outcomes as group commits until ctx ends.
+func (p *NATSPublisher) runLane(ctx context.Context, queue <-chan queuedOutcome) {
+	slots := make(chan struct{}, OutcomesInFlight)
+	var acks sync.WaitGroup
+	defer acks.Wait()
+	var carry []queuedOutcome // an outcome that did not fit the last commit, first in the next
+	for {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			tell(carry, ctx.Err())
+			return
+		}
+		batch := carry
+		carry = nil
+		if len(batch) == 0 {
+			select {
+			case o := <-queue:
+				batch = append(batch, o)
+			case <-ctx.Done():
+				return
+			}
+		}
+		size := len(batch[0].data)
+	take: // everything queued now, without waiting for more
+		for {
+			select {
+			case o := <-queue:
+				if size+1+len(o.data) > outcomesMaxBytes {
+					carry = []queuedOutcome{o}
+					break take
+				}
+				batch = append(batch, o)
+				size += 1 + len(o.data)
+			default:
+				break take
+			}
+		}
+		p.commit(ctx, batch, slots, &acks)
+	}
+}
+
+// commit publishes batch as one message and tells each outcome the result once it is acknowledged, freeing its slot.
+func (p *NATSPublisher) commit(ctx context.Context, batch []queuedOutcome, slots <-chan struct{},
+	acks *sync.WaitGroup) {
+	outcomeBatchSize.Record(ctx, int64(len(batch)))
+	data := make([]byte, 0, 32+len(batch)*(len(batch[0].data)+1))
+	data = append(data, `{"v":`...)
+	data = strconv.AppendInt(data, contract.Version, 10)
+	data = append(data, `,"outcomes":[`...)
+	for i, o := range batch {
+		if i > 0 {
+			data = append(data, ',')
+		}
+		data = append(data, o.data...)
+	}
+	data = append(data, "]}"...)
+	// the message id is the outcomes' sequences, so the stream drops the same commit sent again within its window
+	id := "outcomes/" + strconv.FormatUint(batch[0].seq, 10) + "-" + strconv.FormatUint(batch[len(batch)-1].seq, 10) +
+		"/" + strconv.Itoa(len(batch))
+	ack, err := p.JS.PublishMsgAsync(&nats.Msg{Subject: contract.SubjectOutcomes, Data: data},
+		jetstream.WithMsgID(id))
+	if err != nil {
+		<-slots
+		tell(batch, err)
+		return
+	}
+	acks.Go(func() {
+		defer func() { <-slots }()
+		select {
+		case <-ack.Ok():
+			tell(batch, nil)
+		case err := <-ack.Err():
+			tell(batch, err)
+		case <-ctx.Done():
+			tell(batch, ctx.Err())
+		}
+	})
+}
+
+// tell gives each outcome of batch the result of its commit.
+func tell(batch []queuedOutcome, err error) {
+	for _, o := range batch {
+		o.done <- err
+	}
+}
+
+var outcomeBatchSize, _ = telemetry.Meter().Int64Histogram("billing.outcomes.batch_size",
+	metric.WithDescription("Outcomes stored in one message (group commit)."), metric.WithUnit("{outcome}"))
 
 // Filled implements Publisher: the fill key is the message id, as for charges.
 func (p *NATSPublisher) Filled(ctx context.Context, f contract.Fill) error {

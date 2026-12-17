@@ -74,7 +74,7 @@ func (h *Holder) newDispatch(ctx context.Context, applied uint64) *dispatch {
 	for i := range d.queues {
 		d.queues[i] = make(chan job, window)
 		applied := make(chan sentJob, unstored)
-		d.wg.Go(func() { d.work(d.queues[i], applied) })
+		d.wg.Go(func() { d.work(OutcomeLane(ctx, i), d.queues[i], applied) })
 		d.wg.Go(func() { d.stores(applied) })
 	}
 	d.wg.Go(func() { d.commits(applied) })
@@ -139,7 +139,7 @@ func (d *dispatch) hand(j job) error {
 	}
 	d.mu.Unlock()
 	barriers.Add(d.ctx, 1)
-	stored, err := d.run(j)
+	stored, err := d.run(d.ctx, j)
 	if err == nil {
 		err = stored(d.ctx)
 	}
@@ -202,20 +202,21 @@ func treeWorker(tree string, workers int) int {
 }
 
 // work applies a worker's messages in order until the dispatch stops.
-func (d *dispatch) work(queue <-chan job, applied chan<- sentJob) {
+// ctx is the dispatch's, naming the worker's outcome lane.
+func (d *dispatch) work(ctx context.Context, queue <-chan job, applied chan<- sentJob) {
 	for {
 		select {
-		case <-d.ctx.Done():
+		case <-ctx.Done():
 			return
 		case j := <-queue:
-			stored, err := d.run(j)
+			stored, err := d.run(ctx, j)
 			if err != nil {
 				d.cancel(err)
 				return
 			}
 			select {
 			case applied <- sentJob{seq: j.seq, stored: stored}:
-			case <-d.ctx.Done():
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -246,8 +247,8 @@ func (d *dispatch) stores(applied <-chan sentJob) {
 
 // run applies one message and keeps it if refused. Its money and credit are then applied, so its trees' credit
 // decisions no longer wait for it; it is done once the Stored it returns has its charges stored.
-func (d *dispatch) run(j job) (Stored, error) {
-	ctx, span := telemetry.Received(d.ctx, "apply "+j.subject, j.headers,
+func (d *dispatch) run(ctx context.Context, j job) (Stored, error) {
+	ctx, span := telemetry.Received(ctx, "apply "+j.subject, j.headers,
 		attribute.Int64("messaging.nats.stream.sequence", int64(j.seq)))
 	start := time.Now()
 	refused, stored, err := d.h.process(ctx, j.seq, j.subject, j.data)
@@ -258,7 +259,7 @@ func (d *dispatch) run(j job) (Stored, error) {
 	}
 	telemetry.Fail(span, err)
 	span.End()
-	applyTime.Record(d.ctx, time.Since(start).Seconds())
+	applyTime.Record(ctx, time.Since(start).Seconds())
 	if err != nil {
 		return nil, err
 	}

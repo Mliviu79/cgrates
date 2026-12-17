@@ -140,7 +140,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 			Sheets: &NATSSheets{Conn: nc},
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
-				Out:   &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle}},
+				Out:   running(t, &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle})},
 			TickEvery: 100 * time.Millisecond, Conn: nc,
 			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
 			Log:   slog.New(slog.NewTextHandler(log, nil)), CallTimeout: 5 * time.Second,
@@ -300,18 +300,20 @@ func chargesIn(t *testing.T, ctx context.Context, stream jetstream.Stream) map[s
 		if err != nil {
 			t.Fatal(err)
 		}
-		if m.Subject != contract.SubjectOutcome {
+		if m.Subject != contract.SubjectOutcomes {
 			continue
 		}
-		var o contract.Outcome
-		if err := json.Unmarshal(m.Data, &o); err != nil {
-			t.Fatalf("outcome %d: %v", seq, err)
+		var os contract.Outcomes
+		if err := json.Unmarshal(m.Data, &os); err != nil {
+			t.Fatalf("outcomes %d: %v", seq, err)
 		}
-		for _, ch := range o.Charges {
-			if was, ok := out[ch.Key]; ok && !reflect.DeepEqual(was, ch) {
-				t.Fatalf("charge %s came again with other content: %+v, was %+v", ch.Key, ch, was)
+		for _, o := range os.Outcomes {
+			for _, ch := range o.Charges {
+				if was, ok := out[ch.Key]; ok && !reflect.DeepEqual(was, ch) {
+					t.Fatalf("charge %s came again with other content: %+v, was %+v", ch.Key, ch, was)
+				}
+				out[ch.Key] = ch
 			}
-			out[ch.Key] = ch
 		}
 	}
 	return out

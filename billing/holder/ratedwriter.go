@@ -22,7 +22,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// RatedWriter keeps the rated records of the outcomes the holder publishes (contract.SubjectOutcome) in the engine's
+// RatedWriter keeps the rated records of the outcomes the holder publishes (contract.SubjectOutcomes) in the engine's
 // StorDB (table cdrs), so no charging request waits for Postgres. It takes the outcomes pending, up to Batch, with no
 // fixed wait, writes their records in writes of at most BatchBytes, each one statement and one commit, and only then
 // acknowledges the outcomes: a record is lost neither when the writer stops nor when Postgres is down (its outcome
@@ -82,7 +82,7 @@ func (w *RatedWriter) Run(ctx context.Context) error {
 	}
 	cons, err := w.Stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable:       w.Consumer,
-		FilterSubject: contract.SubjectOutcome,
+		FilterSubject: contract.SubjectOutcomes,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       time.Minute,
 		MaxAckPending: 4 * batch,
@@ -165,14 +165,16 @@ type ratedRow struct {
 func (w *RatedWriter) store(ctx context.Context, msgs []jetstream.Msg, maxBytes int) error {
 	var rows []ratedRow
 	for _, m := range msgs {
-		var o contract.Outcome
-		if err := json.Unmarshal(m.Data(), &o); err != nil {
+		var os contract.Outcomes
+		if err := json.Unmarshal(m.Data(), &os); err != nil {
 			rows = append(rows, ratedRow{id: m.Headers().Get(jetstream.MsgIDHeader), body: m.Data(),
-				bad: fmt.Errorf("not an outcome: %w", err)})
+				bad: fmt.Errorf("not outcomes: %w", err)})
 			continue
 		}
-		for _, r := range o.Rated {
-			rows = append(rows, ratedRowOf(r))
+		for _, o := range os.Outcomes {
+			for _, r := range o.Rated {
+				rows = append(rows, ratedRowOf(r))
+			}
 		}
 	}
 	var good []ratedRow
@@ -343,7 +345,7 @@ func (w *RatedWriter) observe(cons jetstream.Consumer) (metric.Registration, err
 		o.ObserveInt64(pending, waiting)
 		age := 0.0
 		if waiting > 0 { // the first outcome past what is acknowledged
-			first, err := w.Stream.GetMsg(ctx, info.AckFloor.Stream+1, jetstream.WithGetMsgSubject(contract.SubjectOutcome))
+			first, err := w.Stream.GetMsg(ctx, info.AckFloor.Stream+1, jetstream.WithGetMsgSubject(contract.SubjectOutcomes))
 			if err != nil {
 				return err
 			}

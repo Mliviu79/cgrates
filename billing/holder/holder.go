@@ -56,7 +56,12 @@ type Holder struct {
 	// Fence, when set, is raised to each lease's generation and named on every money and position write (Fence);
 	// RedisPositions must share it.
 	Fence *Fence
+	// GrantWait bounds how long a grant or reservation waits for the usage published before it to apply before it is
+	// refused with contract.RefusedRetry; 0 is DefaultGrantWait.
+	GrantWait time.Duration
 
+	// progress is the stream position applied, which credit decisions wait on (caughtUp).
+	progress progress
 	// applying keeps a message's apply and an archive sweep apart.
 	applying sync.Mutex
 }
@@ -170,6 +175,7 @@ func (h *Holder) consume(ctx context.Context) error {
 		}
 	}()
 	defer msgs.Stop()
+	h.progress.set(applied)
 	h.Log.Info("applying stream", "from", applied+1)
 	for {
 		msg, err := msgs.Next()
@@ -195,6 +201,7 @@ func (h *Holder) consume(ctx context.Context) error {
 			return err
 		}
 		applied = seq
+		h.progress.set(seq)
 	}
 }
 
@@ -415,9 +422,19 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	grantSub, err := h.Conn.Subscribe(contract.SubjectGrant, func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "grant", m.Header)
 		defer span.End()
-		reply := contract.GrantReply{V: contract.Version, Refused: contract.RefusedInvalid}
+		reply := contract.GrantReply{V: contract.Version}
 		req, err := contract.DecodeGrantRequest(m.Data)
-		if err == nil {
+		if err != nil { // a request that cannot be read never will be: say so rather than leave the caller waiting
+			h.Log.WarnContext(ctx, "grant request refused", "error", err)
+			reply.Refused, err = contract.RefusedInvalid, nil
+		}
+		var caught bool
+		if err == nil && reply.Refused == "" {
+			if caught, err = h.caughtUp(ctx); err == nil && !caught {
+				reply.Refused = contract.RefusedRetry
+			}
+		}
+		if err == nil && caught {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 			if err = stampGrant(callCtx, h.Engine, h.state(), req); errors.Is(err, errRefused) {
 				reply.Refused, err = contract.RefusedInvalid, nil
@@ -435,7 +452,11 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			}
 		}
 		result := "granted"
-		if reply.Refused != "" {
+		switch reply.Refused {
+		case "":
+		case contract.RefusedRetry:
+			result = "retry"
+		default:
 			result = "refused"
 		}
 		grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
@@ -448,6 +469,12 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		ctx, span := telemetry.Received(ctx, "grant report", m.Header)
 		defer span.End()
 		rep, err := contract.DecodeGrantReport(m.Data)
+		if err == nil { // a report is no decision: it is never refused, only left unanswered to be sent again
+			var caught bool
+			if caught, err = h.caughtUp(ctx); err == nil && !caught {
+				return
+			}
+		}
 		if err == nil {
 			callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 			err = h.Credit.Report(callCtx, rep, time.Now())
@@ -476,6 +503,16 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.respond(m, contract.ReserveReply{V: contract.Version, Refused: contract.RefusedInvalid})
 			return
 		}
+		caught, err := h.caughtUp(ctx)
+		if err != nil {
+			telemetry.Fail(span, err)
+			h.Log.ErrorContext(ctx, "reservation failed", "error", err)
+			return // no answer: the caller asks again with the same id
+		}
+		if !caught {
+			h.respond(m, contract.ReserveReply{V: contract.Version, Refused: contract.RefusedRetry})
+			return
+		}
 		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 		reply, err := h.Credit.Reserve(callCtx, req, time.Now())
 		cancel()
@@ -497,6 +534,9 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		if err != nil {
 			h.respond(m, map[string]any{"v": contract.Version, "ok": false, "error": err.Error()})
 			return
+		}
+		if caught, err := h.caughtUp(ctx); err != nil || !caught {
+			return // no answer: the caller may send it again
 		}
 		callCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 		err = h.Credit.Release(callCtx, req)

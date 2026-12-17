@@ -864,20 +864,40 @@ func keepRecord(eng Engine, m *contract.Usage, c contract.Charge, sheetID string
 	}
 	cgrID := lineCGRID(c.Key)
 	usage := time.Duration(math.Round(cost * amountScale))
-	ev := map[string]any{
-		utils.CGRID: cgrID, utils.RunID: utils.MetaDefault, utils.OriginID: c.Key, utils.OriginHost: "billing",
-		utils.ToR: utils.MetaGeneric, utils.RequestType: reqType, utils.Tenant: c.Tenant,
-		utils.AccountField: c.Account, utils.Subject: sheetSubject(sheetID), utils.Category: m.Dimension,
-		utils.Destination: utils.MetaAny, utils.SetupTime: c.AppliedAt, utils.AnswerTime: c.AppliedAt,
-		utils.Usage: usage, utils.Cost: cost, utils.CostSource: "billing",
-		utils.CostDetails: &engine.EventCost{CGRID: cgrID, RunID: utils.MetaDefault, StartTime: c.AppliedAt,
+	data, err := json.Marshal(ratedEvent{
+		Account: c.Account, AnswerTime: c.AppliedAt, CGRID: cgrID, Category: m.Dimension, Cost: cost,
+		CostDetails: &engine.EventCost{CGRID: cgrID, RunID: utils.MetaDefault, StartTime: c.AppliedAt,
 			Usage: &usage, Cost: &cost, AccountSummary: summary},
-	}
-	data, err := json.Marshal(ev)
-	if err != nil { // a map of plain values always encodes
+		CostSource: "billing", Destination: utils.MetaAny, OriginHost: "billing", OriginID: c.Key,
+		RequestType: reqType, RunID: utils.MetaDefault, SetupTime: c.AppliedAt, Subject: sheetSubject(sheetID),
+		Tenant: c.Tenant, ToR: utils.MetaGeneric, Usage: usage,
+	})
+	if err != nil { // plain values always encode
 		return
 	}
 	r.keep([]contract.RatedRecord{{ID: cgrID + "/" + utils.MetaDefault, Data: data}})
+}
+
+// ratedEvent is the rated record keepRecord writes: the engine's CDR event fields (utils.CGRID and the rest), in the
+// order encoding/json gives a map of them, so its bytes are those of the event map the engine's CDRs are made from.
+type ratedEvent struct {
+	Account     string            `json:"Account"`
+	AnswerTime  time.Time         `json:"AnswerTime"`
+	CGRID       string            `json:"CGRID"`
+	Category    string            `json:"Category"`
+	Cost        float64           `json:"Cost"`
+	CostDetails *engine.EventCost `json:"CostDetails"`
+	CostSource  string            `json:"CostSource"`
+	Destination string            `json:"Destination"`
+	OriginHost  string            `json:"OriginHost"`
+	OriginID    string            `json:"OriginID"`
+	RequestType string            `json:"RequestType"`
+	RunID       string            `json:"RunID"`
+	SetupTime   time.Time         `json:"SetupTime"`
+	Subject     string            `json:"Subject"`
+	Tenant      string            `json:"Tenant"`
+	ToR         string            `json:"ToR"`
+	Usage       time.Duration     `json:"Usage"`
 }
 
 // rateByPlaces debits a line's amount at a sheet in the engine, place by place (amountParts): the format of the

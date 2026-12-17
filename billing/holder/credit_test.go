@@ -572,7 +572,7 @@ func TestAMovedCustomersCallStaysWithItsStampedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.account("r-x", "cust", 100, newParent) // moved while c1 runs
-	f.at(501)                                 // 5.01 of wholesale cost: past r1's credit of 5
+	f.at(501)                                // 5.01 of wholesale cost: past r1's credit of 5
 	if got := f.state("platform.r1"); got != StateExhausted {
 		t.Fatalf("old reseller %s, want exhausted by the call stamped on it", got)
 	}

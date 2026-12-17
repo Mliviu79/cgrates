@@ -1235,10 +1235,11 @@ func scaled(d contract.Decimal) (time.Duration, error) {
 	return time.Duration(r.Num().Int64()), nil
 }
 
+// keyEscaper keeps the engine's key separator out of names it builds keys from; built once, safe for concurrent use.
+var keyEscaper = strings.NewReplacer("%", "%25", "/", "%2F", utils.ConcatenatedKeySep, "%3A")
+
 // escape keeps the engine's key separator out of names it builds keys from.
-func escape(s string) string {
-	return strings.NewReplacer("%", "%25", "/", "%2F", utils.ConcatenatedKeySep, "%3A").Replace(s)
-}
+func escape(s string) string { return keyEscaper.Replace(s) }
 
 // lineCGRID is the engine's id of a usage line; the account's money record for it is keyed by this id.
 func lineCGRID(lineID string) string { return utils.Sha1(lineID) }

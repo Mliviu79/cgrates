@@ -308,7 +308,13 @@ func (r *Resource) recordUsage(ru *ResourceUsage) (err error) {
 		*r.tUsage += ru.Units
 	}
 	if !ru.ExpiryTime.IsZero() {
-		r.TTLIdx = append(r.TTLIdx, ru.ID)
+		// kept in expiry order: usages may carry their own ttl (OptsResourcesUsageTTL), so one recorded later can
+		// lapse sooner, and removeExpiredUnits stops at the first one still active
+		at := sort.Search(len(r.TTLIdx), func(i int) bool {
+			u, has := r.Usages[r.TTLIdx[i]]
+			return has && u.ExpiryTime.After(ru.ExpiryTime)
+		})
+		r.TTLIdx = slices.Insert(r.TTLIdx, at, ru.ID)
 	}
 	return
 }

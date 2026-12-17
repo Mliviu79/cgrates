@@ -181,3 +181,27 @@ func TestAChangedLimitKeepsTheLinesHeld(t *testing.T) {
 		t.Fatalf("%d lines held after the limit changed, want the 2 held before", len(r.Usages))
 	}
 }
+
+// TestAShorterUsageLapsesBehindALongerOne: usages with their own ttl, a short one recorded after a long one, lapse
+// each on its own time: the index stays in expiry order.
+func TestAShorterUsageLapsesBehindALongerOne(t *testing.T) {
+	r := &Resource{Tenant: "t", ID: "lines", Usages: map[string]*ResourceUsage{}}
+	record := func(id string, ttl time.Duration) {
+		t.Helper()
+		r.ttl = &ttl
+		if err := r.recordUsage(&ResourceUsage{Tenant: "t", ID: id, Units: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("long", time.Hour)
+	record("short", time.Millisecond)
+	record("mid", time.Minute)
+	time.Sleep(2 * time.Millisecond)
+	r.removeExpiredUnits()
+	if _, has := r.Usages["short"]; has || r.TotalUsage() != 2 {
+		t.Fatalf("usages %v (total %v), want the short one gone and 2 left", r.TTLIdx, r.TotalUsage())
+	}
+	if want := []string{"mid", "long"}; fmt.Sprint(r.TTLIdx) != fmt.Sprint(want) {
+		t.Fatalf("index %v, want %v", r.TTLIdx, want)
+	}
+}

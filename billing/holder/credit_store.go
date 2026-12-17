@@ -234,32 +234,31 @@ func (r *RedisCredit) callTimeKey(a contract.AccountRef) string {
 }
 
 // CallTime implements CreditStore.
-func (r *RedisCredit) CallTime(ctx context.Context, a contract.AccountRef) (int64, float64, error) {
+func (r *RedisCredit) CallTime(ctx context.Context, a contract.AccountRef) (CallStats, error) {
 	m, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.callTimeKey(a)).Build()).AsStrMap()
+	if err != nil || len(m) == 0 {
+		return CallStats{}, err
+	}
+	var st CallStats
+	if st.Calls, err = strconv.ParseInt(m["calls"], 10, 64); err == nil {
+		if st.Seconds, err = strconv.ParseFloat(m["seconds"], 64); err == nil && m["credits"] != "" {
+			st.Credits, err = strconv.ParseFloat(m["credits"], 64)
+		}
+	}
 	if err != nil {
-		return 0, 0, err
+		return CallStats{}, fmt.Errorf("call time of %s/%s: %w", a.Tenant, a.Account, err)
 	}
-	if len(m) == 0 {
-		return 0, 0, nil
-	}
-	calls, err := strconv.ParseInt(m["calls"], 10, 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("call time of %s/%s: %w", a.Tenant, a.Account, err)
-	}
-	seconds, err := strconv.ParseFloat(m["seconds"], 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("call time of %s/%s: %w", a.Tenant, a.Account, err)
-	}
-	return calls, seconds, nil
+	return st, nil
 }
 
 // AddCallTime implements CreditStore.
-func (r *RedisCredit) AddCallTime(ctx context.Context, a contract.AccountRef, seconds float64) error {
+func (r *RedisCredit) AddCallTime(ctx context.Context, a contract.AccountRef, seconds, credits float64) error {
 	key := r.callTimeKey(a)
-	for _, err := range r.Client.DoMulti(ctx,
+	for _, res := range r.Client.DoMulti(ctx,
 		r.Client.B().Hincrby().Key(key).Field("calls").Increment(1).Build(),
-		r.Client.B().Hincrbyfloat().Key(key).Field("seconds").Increment(seconds).Build()) {
-		if err := err.Error(); err != nil {
+		r.Client.B().Hincrbyfloat().Key(key).Field("seconds").Increment(seconds).Build(),
+		r.Client.B().Hincrbyfloat().Key(key).Field("credits").Increment(credits).Build()) {
+		if err := res.Error(); err != nil {
 			return err
 		}
 	}

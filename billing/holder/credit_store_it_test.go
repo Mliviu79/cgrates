@@ -181,7 +181,7 @@ func TestRedisKeepsWhatALineTookPastALimitWithItsCount(t *testing.T) {
 	}
 }
 
-// An account's ended calls and their call time add up in Redis; an account with none reads none.
+// An account's ended calls, their call time and credits add up in Redis; an account with none reads none.
 func TestRedisKeepsAnAccountsCallTime(t *testing.T) {
 	ctx := t.Context()
 	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
@@ -192,15 +192,15 @@ func TestRedisKeepsAnAccountsCallTime(t *testing.T) {
 	defer rc.Close()
 	st := &RedisCredit{Client: rc, Prefix: "calltime_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
 	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
-	if n, secs, err := st.CallTime(ctx, ref); err != nil || n != 0 || secs != 0 {
-		t.Fatalf("no calls yet: %d, %v (%v)", n, secs, err)
+	if got, err := st.CallTime(ctx, ref); err != nil || got != (CallStats{}) {
+		t.Fatalf("no calls yet: %+v (%v)", got, err)
 	}
 	for _, ran := range []float64{20.5, 39.5} {
-		if err := st.AddCallTime(ctx, ref, ran); err != nil {
+		if err := st.AddCallTime(ctx, ref, ran, 0.25); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n, secs, err := st.CallTime(ctx, ref); err != nil || n != 2 || secs != 60 {
-		t.Fatalf("two calls: %d, %v (%v), want 2, 60", n, secs, err)
+	if got, err := st.CallTime(ctx, ref); err != nil || got != (CallStats{Calls: 2, Seconds: 60, Credits: 0.5}) {
+		t.Fatalf("two calls: %+v (%v), want 2 of 60 s and 0.50 credits", got, err)
 	}
 }

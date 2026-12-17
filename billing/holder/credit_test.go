@@ -28,23 +28,22 @@ type fakeCreditStore struct {
 	// seenFor is how long each counted charge is remembered, as asked
 	seenFor []time.Duration
 	// callTime is how many answered calls of each account ended and their call time in all
-	callTime map[contract.AccountRef][2]float64
+	callTime map[contract.AccountRef]CallStats
 }
 
 func newFakeCreditStore() *fakeCreditStore {
 	return &fakeCreditStore{calls: map[string]Call{}, settings: map[contract.AccountRef]Settings{},
 		spent: map[string]float64{}, seen: map[string]bool{}, over: map[string]float64{},
-		reserved: map[contract.AccountRef]map[string]Reservation{}, callTime: map[contract.AccountRef][2]float64{}}
+		reserved: map[contract.AccountRef]map[string]Reservation{}, callTime: map[contract.AccountRef]CallStats{}}
 }
 
-func (s *fakeCreditStore) CallTime(_ context.Context, a contract.AccountRef) (int64, float64, error) {
-	t := s.callTime[a]
-	return int64(t[0]), t[1], nil
+func (s *fakeCreditStore) CallTime(_ context.Context, a contract.AccountRef) (CallStats, error) {
+	return s.callTime[a], nil
 }
 
-func (s *fakeCreditStore) AddCallTime(_ context.Context, a contract.AccountRef, seconds float64) error {
+func (s *fakeCreditStore) AddCallTime(_ context.Context, a contract.AccountRef, seconds, credits float64) error {
 	t := s.callTime[a]
-	s.callTime[a] = [2]float64{t[0] + 1, t[1] + seconds}
+	s.callTime[a] = CallStats{Calls: t.Calls + 1, Seconds: t.Seconds + seconds, Credits: t.Credits + credits}
 	return nil
 }
 
@@ -771,6 +770,7 @@ func TestCreditsAHoldSetAsideAreStillTheAccounts(t *testing.T) {
 
 // One grant covers the account's typical call: its average call length once answered calls of it ended, else the
 // configured window. A grant cut to it is not final: the call asks again. The low threshold counts the same window.
+// A call is counted with the credits its charges took when the credit lets it go.
 func TestAGrantCoversTheAccountsTypicalCall(t *testing.T) {
 	f := newCreditFixture(t)
 	f.account("platform", "a", 10, nil) // 1,000 s at 0.01/s
@@ -786,14 +786,21 @@ func TestAGrantCoversTheAccountsTypicalCall(t *testing.T) {
 			EndedAt: f.start.Add(time.Duration(ran) * time.Second)}); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.credit.OnCharge(t.Context(), contract.Charge{Tenant: "platform", Account: "a", CallID: id,
+			Key: id + "/call_seconds", Cost: "0.25", Billed: true, AppliedAt: f.start}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.credit.OnSettled(t.Context(), id, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	other := grantRequest(0, 600)
 	other.CallID = "g2"
 	if r, err := f.credit.Grant(t.Context(), other, f.start); err != nil || r.GrantedSeconds != 30 || r.Final {
 		t.Fatalf("grant after two calls of 20 and 40 s %+v (%v), want 30 s, not final", r, err)
 	}
-	if n, secs, _ := f.credit.Store.CallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); n != 2 ||
-		secs != 60 {
-		t.Fatalf("call time kept %d calls, %v s; want 2, 60", n, secs)
+	if st, _ := f.credit.Store.CallTime(t.Context(), contract.AccountRef{Tenant: "platform", Account: "a"}); st !=
+		(CallStats{Calls: 2, Seconds: 60, Credits: 0.5}) {
+		t.Fatalf("calls kept %+v; want 2 of 60 s and 0.50 credits in all", st)
 	}
 }

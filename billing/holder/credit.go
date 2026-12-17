@@ -111,10 +111,11 @@ type CreditStore interface {
 	PutReservation(ctx context.Context, a contract.AccountRef, id string, r Reservation) error
 	// DropReservation lets a reservation go; an unknown one is already gone.
 	DropReservation(ctx context.Context, a contract.AccountRef, id string) error
-	// CallTime reads how many answered calls of the account ended and how long they ran in all, in seconds.
-	CallTime(ctx context.Context, a contract.AccountRef) (calls int64, seconds float64, err error)
-	// AddCallTime counts an answered call of the account that ended after running seconds.
-	AddCallTime(ctx context.Context, a contract.AccountRef, seconds float64) error
+	// CallTime reads how many answered calls of the account ended, how long they ran and the credits they took in
+	// all.
+	CallTime(ctx context.Context, a contract.AccountRef) (CallStats, error)
+	// AddCallTime counts an answered call of the account that ran seconds and took credits.
+	AddCallTime(ctx context.Context, a contract.AccountRef, seconds, credits float64) error
 }
 
 // Publisher carries the credit states out.
@@ -150,10 +151,8 @@ type account struct {
 	soon float64
 	// lastRate is the highest rate of a call seen on the account, for the low threshold with no call running.
 	lastRate float64
-	// ended and ranFor are how many answered calls of the account ended and their call time in all, in seconds: its
-	// average call length is the call time one grant covers.
-	ended  int64
-	ranFor float64
+	// done is the account's answered calls that ended: its average call length is the call time one grant covers.
+	done   CallStats
 	credit float64 // what the credits alone had left at the last evaluation
 	own    string  // the state from this account's own credit and account budgets
 	state  string  // the state pushed: the worse of its own and its parent's
@@ -196,6 +195,8 @@ type Credit struct {
 	accounts map[contract.AccountRef]*account
 	calls    callIndex
 	spent    map[string]spentEntry
+	// took is the credits each held call took from its own account so far, by call id, from its billed charges.
+	took map[string]float64
 	// kept is what each running call's holds have left, by call, payer and category: credits its payer's balance
 	// gave up already that no line spent yet, so still the payer's to judge it by.
 	kept map[string]map[contract.AccountRef]map[string]float64
@@ -243,7 +244,7 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a.parent, err = c.Parents.Parent(ctx, ref.Tenant, ref.Account); err != nil {
 		return nil, err
 	}
-	if a.ended, a.ranFor, err = c.Store.CallTime(ctx, ref); err != nil {
+	if a.done, err = c.Store.CallTime(ctx, ref); err != nil {
 		return nil, fmt.Errorf("read the call time of %s/%s: %w", ref.Tenant, ref.Account, err)
 	}
 	money, err := c.read(ctx, ref)
@@ -444,15 +445,6 @@ func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	if err := c.Store.PutCall(ctx, ended); err != nil {
 		return err
 	}
-	if call.EndedAt.IsZero() && !call.AnsweredAt.IsZero() && m.EndedAt.After(call.AnsweredAt) {
-		ran := m.EndedAt.Sub(call.AnsweredAt).Seconds()
-		if err := c.Store.AddCallTime(ctx, ref, ran); err != nil {
-			return err
-		}
-		if a, ok := c.accounts[ref]; ok {
-			a.ended, a.ranFor = a.ended+1, a.ranFor+ran
-		}
-	}
 	*call = ended
 	delete(c.kept, m.CallID) // its holds were let go: what they kept is back in the balance
 	return c.refresh(ctx, ref, time.Now())
@@ -478,6 +470,9 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return nil
 	}
 	if err := c.Store.DeleteCall(ctx, callID); err != nil {
+		return err
+	}
+	if err := c.countCall(ctx, ref, a, a.calls[callID]); err != nil {
 		return err
 	}
 	delete(a.calls, callID)
@@ -577,6 +572,10 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 		}
 		for id, call := range a.calls {
 			if !call.EndedAt.IsZero() && now.Sub(call.EndedAt) > c.Config.SettleGrace {
+				if err := c.countCall(ctx, ref, a, call); err != nil {
+					errs = append(errs, err)
+					continue
+				}
 				if err := c.Store.DeleteCall(ctx, id); err != nil {
 					errs = append(errs, err)
 					continue
@@ -728,11 +727,34 @@ func payerOf(a *account, call *Call) *contract.AccountRef {
 	return nil
 }
 
+// CallStats is an account's answered calls that ended: how many, how long they ran and the credits they took in all.
+type CallStats struct {
+	Calls   int64
+	Seconds float64
+	Credits float64
+}
+
+// countCall counts a call the credit lets go in its account's call statistics, once: an answered call that ended, with
+// the credits its charges took from the account while the credit held it.
+func (c *Credit) countCall(ctx context.Context, ref contract.AccountRef, a *account, call *Call) error {
+	took := c.took[call.CallID]
+	delete(c.took, call.CallID)
+	if call.AnsweredAt.IsZero() || !call.EndedAt.After(call.AnsweredAt) {
+		return nil
+	}
+	ran := call.EndedAt.Sub(call.AnsweredAt).Seconds()
+	if err := c.Store.AddCallTime(ctx, ref, ran, took); err != nil {
+		return err
+	}
+	a.done.Calls, a.done.Seconds, a.done.Credits = a.done.Calls+1, a.done.Seconds+ran, a.done.Credits+took
+	return nil
+}
+
 // window is the call time, in seconds, one grant of the account covers: its average call length once answered calls
 // of it ended, else the configured grant window.
 func (c *Credit) window(a *account) float64 {
-	if a.ended > 0 {
-		return max(a.ranFor/float64(a.ended), 1)
+	if a.done.Calls > 0 {
+		return max(a.done.Seconds/float64(a.done.Calls), 1)
 	}
 	return c.Config.GrantWindow.Seconds()
 }

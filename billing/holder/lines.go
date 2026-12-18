@@ -51,7 +51,7 @@ func planID(a contract.AccountRef) string { return linesID(a) + "/plan" }
 func linesField(a contract.AccountRef) string { return "L" + hex.EncodeToString([]byte(linesID(a))) }
 
 // linesUsage is a session's usage id: the consumer's session id within its tenant and account, so sessions of the
-// same id of two accounts are two sessions (the engine also caches matches by usage id).
+// same id of two accounts are two sessions.
 func linesUsage(a contract.AccountRef, session string) string { return linesID(a) + ":" + session }
 
 // EngineLines keeps lines in the engine's ResourceS (its *allMatched option: a claim is taken only when every

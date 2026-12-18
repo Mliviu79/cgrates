@@ -33,7 +33,8 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
   counts it for nothing.
 - ResourceS (`resources.enabled`, with `*allMatched`) when the holder counts lines (`-count-lines`, as production):
   each account's lines and plan lines are two resource profiles in tenant `billing.lines`, which Authorize claims by
-  id (`*rsProfileIDs`). Without it Authorize claims no line and refuses nothing for lines.
+  id (`*rsProfileIDs`); a claim naming a resource that is not there is refused (`lines_unconfigured`). Without
+  `-count-lines` the holder does not answer `billing.authorize`.
 - `APIerSv1.DebitAmount` (this fork): takes an amount the holder priced, once per charge key, from the account's
   monetary balances in spending order, below zero on the default balance, counting units and running the account's
   action triggers after the debit is stored (and again when the same charge is asked again, for a trigger a crash

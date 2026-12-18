@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -271,7 +272,26 @@ func TestClaimsNamingTheirResourcesTakeTheSameLines(t *testing.T) {
 	ev := lineClaim("p2", "acc0", "named-x", true)
 	ev.APIOpts[utils.OptsResourcesProfileIDs] = []string{"parent"}
 	var reply string
-	if err := rS.V1AllocateResources(context.Background(), ev, &reply); err != utils.ErrNotFound {
+	if err := rS.V1AllocateResources(context.Background(), ev, &reply); !errors.Is(err, utils.ErrNotFound) {
 		t.Fatalf("claim of a resource its filters refuse: %v, want %v", err, utils.ErrNotFound)
+	}
+	// a claim naming a resource that is not there is refused, and leaves none it found locked: the parent's next
+	// claim is answered (with no locking timeout it would wait for good)
+	ev = lineClaim("p1", "acc1", "named-missing", true)
+	ev.APIOpts[utils.OptsResourcesProfileIDs] = []string{"parent", "zz-gone"}
+	if err := rS.V1AllocateResources(context.Background(), ev, &reply); !errors.Is(err, utils.ErrNotFound) {
+		t.Fatalf("claim naming a missing resource: %v, want %v", err, utils.ErrNotFound)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		ev := lineClaim("p1", "acc2", "named-after", true)
+		ev.APIOpts[utils.OptsResourcesProfileIDs] = []string{"acc2", "parent"}
+		var reply string
+		answered <- rS.V1AllocateResources(context.Background(), ev, &reply)
+	}()
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the parent stayed locked after a claim naming a missing resource")
 	}
 }

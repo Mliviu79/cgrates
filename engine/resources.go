@@ -812,10 +812,14 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 		if rPrf, err = rS.dm.GetResourceProfile(tnt, id,
 			true, true, utils.NonTransactional); err != nil {
 			guardian.Guardian.UnguardIDs(lkPrflID)
-			if err == utils.ErrNotFound {
+			if err == utils.ErrNotFound && !named {
+				err = nil // matched by a stale index: no such resource
 				continue
 			}
 			rs.unlock()
+			if err == utils.ErrNotFound { // a claim taken without a resource it names would skip its limit
+				return nil, fmt.Errorf("resource profile %s of %s: %w", id, tnt, utils.ErrNotFound)
+			}
 			return
 		}
 		rPrf.lock(lkPrflID)
@@ -832,6 +836,11 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 			return nil, err
 		} else if !pass {
 			rPrf.unlock()
+			if named { // as missing: a resource it names whose filters it does not pass is not taken past
+				rs.unlock()
+				return nil, fmt.Errorf("resource profile %s of %s does not match the event: %w", id, tnt,
+					utils.ErrNotFound)
+			}
 			continue
 		}
 		lkID := guardian.Guardian.GuardIDs(utils.EmptyString,

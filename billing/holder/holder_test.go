@@ -356,7 +356,8 @@ func TestOnlyALineThatTookMoneyOrAWithdrawalHasTheBalanceTakenAgain(t *testing.T
 }
 
 // A credit the engine will never take (its id reused with other content, or an amount the balances cannot keep) is
-// kept as refused and the holder goes on to the next message, rather than asking the engine again for good.
+// kept as refused, told to the system of record, and the holder goes on to the next message, rather than asking the
+// engine again for good.
 func TestACreditTheEngineRefusesIsKeptAsRefused(t *testing.T) {
 	for _, engErr := range []error{utils.ErrIDReused, utils.ErrInvalidAmount} {
 		h := newTestHolder(&fakeEngine{err: engErr}, &fakePositions{})
@@ -371,5 +372,27 @@ func TestACreditTheEngineRefusesIsKeptAsRefused(t *testing.T) {
 		if err != nil || refused == nil || refused.Outcome != OutcomeRefused {
 			t.Fatalf("%v: refused %+v, error %v; want the credit kept as refused", engErr, refused, err)
 		}
+		notices := h.Credit.Out.(*fakePublisher).notices
+		if len(notices) != 1 || notices[0].Kind != contract.NoticeCreditRefused || notices[0].CreditID != "c1" {
+			t.Fatalf("%v: notices %+v, want the credit's refusal told", engErr, notices)
+		}
+	}
+}
+
+// A withdrawal the engine will never take is kept as refused and told to the system of record.
+func TestAWithdrawalTheEngineRefusesIsTold(t *testing.T) {
+	h := newTestHolder(&fakeEngine{err: utils.ErrIDReused}, &fakePositions{})
+	data, err := json.Marshal(contract.Withdrawal{V: contract.Version, WithdrawalID: "w1", Tenant: "t", Account: "a",
+		Amount: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	refused, _, err := h.process(ctx, 1, contract.SubjectWithdrawal, data)
+	notices := h.Credit.Out.(*fakePublisher).notices
+	if err != nil || refused == nil || len(notices) != 1 || notices[0].Kind != contract.NoticeCreditRefused ||
+		notices[0].WithdrawalID != "w1" {
+		t.Fatalf("refused %+v, error %v, notices %+v; want it refused and told", refused, err, notices)
 	}
 }

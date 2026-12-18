@@ -1409,6 +1409,10 @@ const (
 	// names the charges made (published as any charge), Line the line and Reason the refusal. What it did not take is
 	// never taken again by the line: a repair is an operator's own operation.
 	NoticePartiallyApplied = "partially_applied"
+	// NoticeCreditRefused: the engine will never take a credit or withdrawal (CreditID or WithdrawalID): its id was
+	// used with other content, its amount is finer than the balances keep, or its decimals are not theirs. Reason
+	// says which. The system of record's ledger holds what the balances do not: an operator's to settle.
+	NoticeCreditRefused = "credit_refused"
 )
 
 // Notice tells an account's owner its credit changed.
@@ -1443,6 +1447,9 @@ type Notice struct {
 	Dimension string `json:"dimension,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 	// Charges are the keys of the charges a partially applied line made.
-	Charges []string  `json:"charges,omitempty"`
-	At      time.Time `json:"at"`
+	Charges []string `json:"charges,omitempty"`
+	// CreditID or WithdrawalID name what a credit_refused notice is about.
+	CreditID     string    `json:"credit_id,omitempty"`
+	WithdrawalID string    `json:"withdrawal_id,omitempty"`
+	At           time.Time `json:"at"`
 }

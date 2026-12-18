@@ -1,0 +1,1 @@
+{"v":1,"tenant":"r-acme","account":"acc-1","kind":"credit_refused","reason":"refused: credit tu-42: the system of record keeps credits to 4 decimals, the engine to 6","credit_id":"tu-42","at":"2026-12-18T00:10:00Z"}

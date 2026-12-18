@@ -294,6 +294,16 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 		sent, sentCharges, sentRated = s, cs, rated
 		return nil
 	}
+	// tellRefused tells the system of record of a credit or withdrawal the engine will never take: its ledger holds
+	// what the balances do not
+	tellRefused := func(ctx context.Context, n contract.Notice) error {
+		w, err := h.Credit.Out.NotifyAsync(ctx, n)
+		if err != nil {
+			return fmt.Errorf("publish refused credit: %w", err)
+		}
+		noticed, sentNotices = append(noticed[:0], w), append(sentNotices[:0], n)
+		return nil
+	}
 	var taken []string // the charges a refused message made before its refusal
 	refuse := func(reason error) (*Refused, Stored, error) {
 		outcome := OutcomeRefused
@@ -318,7 +328,8 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 			fill, err := applyCredit(ctx, h.engine(), c, time.Now().UTC())
 			if errors.Is(err, errRefused) { // the engine will never take it: kept as refused, the position moves
 				refused = err
-				return nil
+				return tellRefused(ctx, contract.Notice{V: contract.Version, Tenant: c.Tenant, Account: c.Account,
+					Kind: contract.NoticeCreditRefused, CreditID: c.CreditID, Reason: err.Error(), At: time.Now().UTC()})
 			}
 			if err != nil {
 				return err
@@ -355,6 +366,13 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 		charges, applyErr := apply(ctx, eng, st, msg)
 		if errors.Is(applyErr, errRefused) {
 			refused = applyErr
+			if w, ok := msg.(*contract.Withdrawal); ok {
+				if err := tellRefused(ctx, contract.Notice{V: contract.Version, Tenant: w.Tenant, Account: w.Account,
+					Kind: contract.NoticeCreditRefused, WithdrawalID: w.WithdrawalID, Reason: applyErr.Error(),
+					At: time.Now().UTC()}); err != nil {
+					return err
+				}
+			}
 			if !st.tookMoney(0) { // rated only: nothing moved, a plain refusal; what was rated is kept
 				return send(ctx, nil, records())
 			}

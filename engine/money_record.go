@@ -172,6 +172,31 @@ type MoneyWriter interface {
 	GetMoneyRecordDrv(key string) (*MoneyRecord, error)
 }
 
+// MoneyInputsReader is a MoneyWriter that reads a request's inputs in one round trip: its money record, or, when
+// there is none, the account it changes (with its version). It returns utils.ErrNotFound when there is neither.
+type MoneyInputsReader interface {
+	GetMoneyRecordOrAccountDrv(recKey, accID string) (*MoneyRecord, *Account, error)
+}
+
+// moneyRecordOrAccount returns a request's money record, or, without one, the account it changes; it returns
+// utils.ErrNotFound for the account when there is neither. A DataDB that cannot read both at once is read twice, and
+// an account kept remotely is fetched as GetAccount fetches it.
+func (dm *DataManager) moneyRecordOrAccount(recKey, accID string) (*MoneyRecord, *Account, error) {
+	if r, ok := dm.dataDB.(MoneyInputsReader); ok && recKey != utils.EmptyString &&
+		!config.CgrConfig().DataDbCfg().Items[utils.MetaAccounts].Remote {
+		return r.GetMoneyRecordOrAccountDrv(recKey, accID)
+	}
+	rec, err := dm.GetMoneyRecord(recKey)
+	if err == nil {
+		return rec, nil, nil
+	}
+	if err != utils.ErrNotFound {
+		return nil, nil, err
+	}
+	acc, err := dm.GetAccount(accID)
+	return nil, acc, err
+}
+
 // moneyWriter returns the DataDB as a MoneyWriter, if it is one.
 func (dm *DataManager) moneyWriter() (MoneyWriter, bool) {
 	if dm == nil {

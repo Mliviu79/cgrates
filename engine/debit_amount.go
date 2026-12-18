@@ -107,7 +107,14 @@ func amountContent(accID string, d AmountDebit) []string {
 }
 
 func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS) (*AmountDebited, error) {
-	if rec, err := dm.GetMoneyRecord(req.Key); err == nil {
+	rec, acc, err := dm.moneyRecordOrAccount(req.Key, accID)
+	if err == utils.ErrNotFound {
+		return nil, utils.ErrAccountNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil {
 		if err := rec.sameRequest(req); err != nil {
 			return nil, err
 		}
@@ -121,15 +128,6 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 			return nil, err
 		}
 		return &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary}, nil
-	} else if err != utils.ErrNotFound {
-		return nil, err
-	}
-	acc, err := dm.GetAccount(accID)
-	if err == utils.ErrNotFound {
-		return nil, utils.ErrAccountNotFound
-	}
-	if err != nil {
-		return nil, err
 	}
 	if acc.Disabled {
 		return nil, utils.ErrAccountDisabled

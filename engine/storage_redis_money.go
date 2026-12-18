@@ -140,3 +140,64 @@ func (rs *RedisStorage) getAccountAndVersion(id string) (account []byte, version
 	}
 	return account, version, nil
 }
+
+// redisRecordOrAccount reads, in one script, a request's money record or, when there is none, the account and its
+// version: a repeat gets its record without the account, a new request the account it debits.
+// KEYS: record, account, version.
+var redisRecordOrAccount = rueidis.NewLuaScript(`
+local rec = redis.call('GET', KEYS[1])
+if rec then return {1, rec} end
+local acc = redis.call('MGET', KEYS[2], KEYS[3])
+return {0, acc[1], acc[2]}`)
+
+// GetMoneyRecordOrAccountDrv implements MoneyInputsReader.
+func (rs *RedisStorage) GetMoneyRecordOrAccountDrv(recKey, accID string) (*MoneyRecord, *Account, error) {
+	vals, err := redisRecordOrAccount.Exec(context.Background(), rs.client,
+		[]string{redisMoneyRecordPrefix + recKey, utils.AccountPrefix + accID, redisAccountVersionPrefix + accID},
+		nil).ToArray()
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(vals) < 2 {
+		return nil, nil, fmt.Errorf("money record or account %s: %d values", accID, len(vals))
+	}
+	found, err := vals[0].AsInt64()
+	if err != nil {
+		return nil, nil, err
+	}
+	if found == 1 {
+		b, err := vals[1].AsBytes()
+		if err != nil {
+			return nil, nil, err
+		}
+		rec := new(MoneyRecord)
+		if err := rs.ms.Unmarshal(b, rec); err != nil {
+			return nil, nil, err
+		}
+		return rec, nil, nil
+	}
+	b, err := vals[1].AsBytes()
+	if rueidis.IsRedisNil(err) {
+		return nil, nil, utils.ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	acc := &Account{ID: accID}
+	if err := rs.ms.Unmarshal(b, acc); err != nil {
+		return nil, nil, err
+	}
+	if len(vals) > 2 {
+		v, err := vals[2].ToString()
+		switch {
+		case rueidis.IsRedisNil(err):
+		case err != nil:
+			return nil, nil, err
+		default:
+			if acc.Version, err = strconv.ParseInt(v, 10, 64); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return nil, acc, nil
+}

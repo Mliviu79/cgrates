@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -887,14 +886,15 @@ func keepRecord(eng Engine, m *contract.Usage, c contract.Charge, sheetID string
 	}
 	cgrID := lineCGRID(c.Key)
 	usage := time.Duration(math.Round(cost * amountScale))
-	data, err := json.Marshal(ratedEvent{
+	e := ratedEvent{
 		Account: c.Account, AnswerTime: c.AppliedAt, CGRID: cgrID, Category: m.Dimension, Cost: cost,
 		CostDetails: &engine.EventCost{CGRID: cgrID, RunID: utils.MetaDefault, StartTime: c.AppliedAt,
 			Usage: &usage, Cost: &cost, AccountSummary: summary},
 		CostSource: "billing", Destination: utils.MetaAny, OriginHost: "billing", OriginID: c.Key,
 		RequestType: reqType, RunID: utils.MetaDefault, SetupTime: c.AppliedAt, Subject: sheetSubject(sheetID),
 		Tenant: c.Tenant, ToR: utils.MetaGeneric, Usage: usage,
-	})
+	}
+	data, err := e.appendJSON(make([]byte, 0, 512))
 	if err != nil { // plain values always encode
 		return
 	}

@@ -189,7 +189,7 @@ type RedisParents struct {
 	Client rueidis.Client
 	Prefix string
 
-	parents kept[contract.AccountRef, string] // the stored JSON, "" for none
+	parents kept[contract.AccountRef, *contract.AccountRef] // the stored parent, read once; nil for none
 	kids    kept[contract.AccountRef, []contract.AccountRef]
 }
 
@@ -206,26 +206,28 @@ func (p *RedisParents) key(tenant, account string) string {
 // Parent implements Parents.
 func (p *RedisParents) Parent(ctx context.Context, tenant, account string) (*contract.AccountRef, error) {
 	ref := contract.AccountRef{Tenant: tenant, Account: account}
-	s, ok := p.parents.get(ref)
+	parent, ok := p.parents.get(ref)
 	if !ok {
-		var err error
-		s, err = p.Client.Do(ctx, p.Client.B().Get().Key(p.key(tenant, account)).Build()).ToString()
+		s, err := p.Client.Do(ctx, p.Client.B().Get().Key(p.key(tenant, account)).Build()).ToString()
 		if rueidis.IsRedisNil(err) {
 			s, err = "", nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		p.parents.put(ref, s)
+		if s != "" {
+			parent = new(contract.AccountRef)
+			if err := json.Unmarshal([]byte(s), parent); err != nil {
+				return nil, fmt.Errorf("parent of %s/%s: %w", tenant, account, err)
+			}
+		}
+		p.parents.put(ref, parent)
 	}
-	if s == "" {
+	if parent == nil {
 		return nil, nil
 	}
-	var parent contract.AccountRef
-	if err := json.Unmarshal([]byte(s), &parent); err != nil {
-		return nil, fmt.Errorf("parent of %s/%s: %w", tenant, account, err)
-	}
-	return &parent, nil
+	c := *parent // the caller's own copy
+	return &c, nil
 }
 
 func (p *RedisParents) children(tenant, account string) string {

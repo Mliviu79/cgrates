@@ -1,0 +1,79 @@
+//go:build integration
+// +build integration
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package engine
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cgrates/cgrates/utils"
+)
+
+// commandCalls is how many times Redis ran each command so far, scripts' commands included.
+func commandCalls(t *testing.T, rs *RedisStorage) map[string]int {
+	t.Helper()
+	info, err := rs.client.Do(context.Background(), rs.client.B().Info().Section("commandstats").Build()).ToString()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]int)
+	for _, l := range strings.Split(info, "\r\n") {
+		name, rest, ok := strings.Cut(strings.TrimPrefix(l, "cmdstat_"), ":calls=")
+		if !ok {
+			continue
+		}
+		n, _ := strconv.Atoi(rest[:strings.IndexByte(rest, ',')])
+		out[name] = n
+	}
+	return out
+}
+
+// written is what one debit made Redis do to resources: keys checked before writing (one per resource written), hash
+// writes and expiries set.
+func written(t *testing.T, rs *RedisStorage, d AmountDebit) (types, hset, pexpireat int) {
+	t.Helper()
+	before := commandCalls(t, rs)
+	if _, err := DebitAmount(d, nil); err != nil {
+		t.Fatal(err)
+	}
+	after := commandCalls(t, rs)
+	return after["type"] - before["type"], after["hset"] - before["hset"], after["pexpireat"] - before["pexpireat"]
+}
+
+// A debit writes only the resources its steps changed, a resource's head only when its Posted moved, and a window's
+// expiry only when the store does not have it yet: a token charge does not rewrite the call's seconds, and the same
+// window's expiry is not set on every debit (D17).
+func TestADebitWritesOnlyWhatChanged(t *testing.T) {
+	rs, _ := allowanceDM(t)
+	if err := dm.SetResourceProfile(&ResourceProfile{Tenant: "cgrates.org", ID: "tokens", Limit: -1, Stored: true,
+		UsageTTL: time.Hour, ThresholdIDs: []string{utils.MetaNone}, ByID: true, WindowRetention: time.Hour,
+		Recurrence: &Recurrence{Interval: "P1D", Anchor: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}, true); err != nil {
+		t.Fatal(err)
+	}
+	both := []string{"seconds", "tokens"}
+	step := func(op string, units map[string]float64) *AllowanceStep {
+		return &AllowanceStep{Op: op, UsageID: "c1", ProfileIDs: both, UnitsOf: units, Time: debitAt}
+	}
+	d := fenced(debit("g1", 0), "7")
+	d.Allowances = []*AllowanceStep{step(AllowanceClaim, map[string]float64{"seconds": 60, "tokens": 100})}
+	if _, err := DebitAmount(d, nil); err != nil {
+		t.Fatal(err)
+	}
+	d = fenced(debit("u1", 0.5), "7")
+	d.Allowances = []*AllowanceStep{step(AllowanceCapture, map[string]float64{"tokens": 40})}
+	if types, hset, exp := written(t, rs, d); types != 1 || hset != 1 || exp != 0 {
+		t.Fatalf("a token charge wrote %d resources, %d hashes, %d expiries; want tokens only (1, 1, 0)", types, hset,
+			exp)
+	}
+	d = fenced(debit("u2", 0.5), "7")
+	d.Allowances = []*AllowanceStep{step(AllowanceCapture, map[string]float64{"seconds": 0, "tokens": 0})}
+	if types, hset, exp := written(t, rs, d); types+hset+exp != 0 {
+		t.Fatalf("a capture of nothing wrote %d resources, %d hashes, %d expiries; want none", types, hset, exp)
+	}
+}

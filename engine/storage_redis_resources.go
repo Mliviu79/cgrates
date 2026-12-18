@@ -67,15 +67,17 @@ func (rs *RedisStorage) storesAllowancesWithMoney() {}
 // resourceChanges is what storing r writes: whether its key is rewritten whole, the head and changed usages as field
 // and value pairs, and the fields of the usages gone.
 func (rs *RedisStorage) resourceChanges(r *Resource) (whole bool, set, gone []string, err error) {
-	head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted})
-	if err != nil {
-		return false, nil, nil, err
-	}
 	ids, known := r.Changed()
 	if !known {
 		ids = slices.Collect(maps.Keys(r.Usages))
 	}
-	set = []string{redisResourceField, string(head)}
+	if !known || r.headChanged { // the head is Posted: written whole, or when it changed
+		head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted})
+		if err != nil {
+			return false, nil, nil, err
+		}
+		set = []string{redisResourceField, string(head)}
+	}
 	for _, id := range ids {
 		ru, has := r.Usages[id]
 		if !has {
@@ -101,7 +103,7 @@ func (rs *RedisStorage) redisResourceArgs(args []string, r *Resource) ([]string,
 	if whole {
 		replace = "1"
 	}
-	if !r.keepUntil.IsZero() {
+	if r.expiryUnstored() {
 		expire = strconv.FormatInt(r.keepUntil.UnixMilli(), 10)
 	}
 	args = append(args, replace, expire, strconv.Itoa(len(set)/2))
@@ -131,11 +133,13 @@ func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
 		if whole {
 			cmds = append(cmds, rs.client.B().Del().Key(key).Build())
 		}
-		cmds = append(cmds, set.Build())
+		if len(fields) != 0 {
+			cmds = append(cmds, set.Build())
+		}
 		if len(gone) != 0 {
 			cmds = append(cmds, rs.client.B().Hdel().Key(key).Field(gone...).Build())
 		}
-		if !r.keepUntil.IsZero() { // a window's record goes once usage reported late can no longer reach it
+		if r.expiryUnstored() { // a window's record goes once usage reported late can no longer reach it
 			cmds = append(cmds, rs.client.B().Pexpireat().Key(key).MillisecondsTimestamp(r.keepUntil.UnixMilli()).
 				Build())
 		}

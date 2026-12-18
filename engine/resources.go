@@ -185,6 +185,10 @@ type Resource struct {
 	// changed holds the IDs of the usages recorded or cleared since the resource was last loaded or stored, so a
 	// store that keeps each usage on its own writes only those; nil when that is not known: everything is written
 	changed map[string]bool
+	// headChanged is whether Posted changed since the resource was loaded or stored: its head is written only then.
+	// expiresAt is the expiry the store's copy has (zero: none known), so an unchanged one is not set again.
+	headChanged bool
+	expiresAt   time.Time
 	// windowEnd is when the window this resource counts ends (ResourceProfile.Recurrence), zero for no window: a
 	// usage recorded lapses then at the latest. keepUntil is when its record may go (WindowRetention), zero: kept.
 	windowEnd, keepUntil time.Time
@@ -217,7 +221,20 @@ func (r *Resource) Changed() (ids []string, known bool) {
 }
 
 // Stored marks the resource as written as it is: what changes next is all a store needs to write.
-func (r *Resource) Stored() { r.changed = map[string]bool{} }
+func (r *Resource) Stored() {
+	r.changed, r.headChanged, r.expiresAt = map[string]bool{}, false, r.keepUntil
+}
+
+// unstored is whether the resource holds anything its store's copy does not: a usage recorded or cleared, its
+// Posted, its expiry, or changes not known.
+func (r *Resource) unstored() bool {
+	return r.changed == nil || len(r.changed) != 0 || r.headChanged || r.expiryUnstored()
+}
+
+// expiryUnstored is whether the store's copy lacks the resource's expiry.
+func (r *Resource) expiryUnstored() bool {
+	return !r.keepUntil.IsZero() && !r.keepUntil.Equal(r.expiresAt)
+}
 
 // Clone clones *Resource (lkID excluded)
 func (r *Resource) Clone() *Resource {
@@ -259,6 +276,7 @@ func (r *Resource) Clone() *Resource {
 	if r.changed != nil {
 		clone.changed = maps.Clone(r.changed)
 	}
+	clone.headChanged, clone.expiresAt = r.headChanged, r.expiresAt
 	return clone
 }
 
@@ -781,8 +799,9 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 		if ru != nil {
 			before[len(before)-1].units = ru.Units
 		}
-		if !r.rPrf.Ledger { // a ledger's use is the debit, already in the balance its limit is
+		if !r.rPrf.Ledger && used != 0 { // a ledger's use is the debit, already in the balance its limit is
 			r.Posted += used
+			r.headChanged = true
 		}
 		taken := used
 		if ru == nil {

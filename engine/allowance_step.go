@@ -293,8 +293,12 @@ func applyAllowances(per []Resources, steps []*AllowanceStep, tnt, own string,
 			return nil, nil, nil, err
 		}
 		done[i], undos = d, append(undos, u)
-		for _, r := range per[i] {
-			if !slices.Contains(changed, r) {
+	}
+	// only what the steps left unstored is written with the money (Resource.Changed): a step that took a
+	// resource without changing it (a capture of 0 units) writes nothing of it
+	for _, rs := range per {
+		for _, r := range rs {
+			if r.unstored() && !slices.Contains(changed, r) {
 				changed = append(changed, r)
 			}
 		}

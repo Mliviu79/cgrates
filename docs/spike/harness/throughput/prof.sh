@@ -25,15 +25,24 @@ cp "$root"/data/storage/postgres/create_cdrs_tables.sql "$root"/data/storage/pos
 export OTEL_SDK_DISABLED=true OTEL_METRICS_EXPORTER=none OTEL_TRACES_EXPORTER=none OTEL_LOGS_EXPORTER=none
 export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?sslmode=disable'
 holderflags="${HOLDER_FLAGS:-}"
+# NATS_SYNC: always (default, as production) or default (JetStream's own periodic sync), to tell disk contention apart.
+natsconf=nats.conf; [ "${NATS_SYNC:-always}" = default ] && natsconf=nats-defaultsync.conf
+# REDIS_MODE: everysec (default, as production), always (AOF fsync before each reply) or memory (no AOF, no snapshots).
+case "${REDIS_MODE:-everysec}" in
+  everysec) redispersist=(--appendonly yes --appendfsync everysec) ;;
+  always) redispersist=(--appendonly yes --appendfsync always) ;;
+  memory) redispersist=(--appendonly no --save "") ;;
+  *) echo "REDIS_MODE: everysec, always or memory"; exit 1 ;;
+esac
 stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
 stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 if [ "${HOSTNET:-0}" = 1 ]; then # host networking: no docker port proxy in the path (it costs CPU on a small box)
-  docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 --appendonly yes --appendfsync everysec >/dev/null
-  docker run -d --name cgrtp-nats --network host -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
+  docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 "${redispersist[@]}" >/dev/null
+  docker run -d --name cgrtp-nats --network host -v "$PWD/$natsconf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
   docker run -d --name cgrtp-pg --network host -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates -e PGPORT=25432 postgres:17-alpine -c listen_addresses=127.0.0.1 >/dev/null
 else
-  docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
-  docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
+  docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server "${redispersist[@]}" >/dev/null
+  docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/$natsconf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
   docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
 fi
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
@@ -189,4 +198,5 @@ while [ $same -lt 6 ]; do
 done
 echo "rated records in cdrs: $cdrs, writer done $(python3 -c "print(f'{max(0,$last-$applied):.1f}')") s after the holder" | tee -a "$out/summary.txt"
 echo "commit $(git -C "$root" rev-parse --short HEAD), $(nproc) cpu" | tee -a "$out/summary.txt"
+echo "redis ${REDIS_MODE:-everysec}, nats sync ${NATS_SYNC:-always}" | tee -a "$out/summary.txt"
 stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1

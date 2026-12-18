@@ -475,11 +475,12 @@ type AttrDebitAmount struct {
 	Legs []*engine.AmountLeg
 }
 
-// DebitAmountIf is DebitAmount with a Condition or an Allowance step it needs: a caller that must not have its condition ignored calls
-// it, so an engine that predates conditions fails the call (no such method) instead of debiting unchecked.
+// DebitAmountIf is DebitAmount with a Condition, an Allowance step or a Leg it needs: a caller that must not have
+// them ignored calls it, so an engine that predates them fails the call (no such method) instead of debiting without.
 func (apierSv1 *APIerSv1) DebitAmountIf(ctx *context.Context, attr *AttrDebitAmount, reply *engine.AmountDebited) error {
-	if attr.Condition == nil && len(attr.Allowances) == 0 {
-		return fmt.Errorf("%w: DebitAmountIf needs a condition or an allowance step", utils.ErrMoneyConditionInvalid)
+	if attr.Condition == nil && len(attr.Allowances) == 0 && len(attr.Legs) == 0 {
+		return fmt.Errorf("%w: DebitAmountIf needs a condition, an allowance step or a leg",
+			utils.ErrMoneyConditionInvalid)
 	}
 	return apierSv1.DebitAmount(ctx, attr, reply)
 }

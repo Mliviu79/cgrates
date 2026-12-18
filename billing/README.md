@@ -14,8 +14,10 @@ change is checked against it.
 - Billing knows the AI-call domain in full and knows nothing about how a consumer organises users, configuration or
   screens around calls.
 - Nothing is added to Billing that only one consumer's application needs.
-- Admission boundary: Billing decides how many lines have been purchased; the consumer's runtime decides whether a
-  call is admitted. The engine charges burst seconds.
+- Admission boundary (owner's ruling, 2026-12-17): Billing authorizes each call. It counts an account's lines (plan
+  lines, then burst lines) through the engine's ResourceS and refuses a call when they are full or its credit cannot
+  cover it. The consumer's runtime asks before it admits a call and may still refuse it for its own reasons. The
+  engine charges burst seconds.
 - Concept admission test: a concept belongs in Billing if any platform selling AI calls on this engine would need it
   and the engine or the invoice acts on it.
 
@@ -314,6 +316,10 @@ still pay for, held from both until spent or released by a final `billing.grant.
 call id and sequence) gets the same reply; a grant is also capped by what the org's and each of the call's resources' budgets
 leave. Refusals: `insufficient_credit`, `budget_exhausted`, `limit_exhausted`, `suspended`, `invalid_request`. Grants
 are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
+
+From a call's second grant, its replies are kept in the call's decision hash (`<prefix>decided:<tenant>:<account>:<call>`)
+and the call record keeps only the newest. A holder older than this layout (before 36d9e1dc8) cannot answer a repeat
+from that hash: do not roll back to one while calls with indexed grants are running; let them end first.
 
 ## Stream and bucket
 

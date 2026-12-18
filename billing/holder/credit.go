@@ -1503,7 +1503,7 @@ func worse(a, b string) string {
 	return a
 }
 
-func money(v float64) string { return strconv.FormatFloat(v, 'f', 6, 64) }
+func money(v float64) string { return strconv.FormatFloat(v, 'f', RoundingDecimals, 64) }
 
 // marshalCall and unmarshalCall keep calls in the store as JSON.
 func marshalCall(c Call) (string, error) {

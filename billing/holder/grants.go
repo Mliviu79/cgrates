@@ -238,9 +238,8 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 		// until then, and for the replay window once let go
 		next.SetupUntil = now.Add(c.Config.SetupWindow)
 	}
-	// A single grant needs no separate index. Once indexed, keep going
-	// across restarts even with the flag off. Never discard an unconfirmed
-	// write, an out-of-order sequence, or a legacy reply without a hash.
+	// A single grant needs no separate index; from the second one, replies go to the call's decision hash. Never
+	// discard an unconfirmed write, an out-of-order sequence, or a reply without a hash.
 	cutoff := 0
 	if call.Indexed > 0 && !c.writes().unstored(req.CallID) {
 		cutoff = call.Indexed

@@ -154,6 +154,11 @@ func (h *Holder) Run(ctx context.Context) error {
 			return fmt.Errorf("list the calls in Redis for the archive: %w", err)
 		}
 	}
+	if lag, err := h.observeLag(); err != nil {
+		h.Log.Warn("the holder's lag is not observed", "error", err)
+	} else {
+		defer func() { _ = lag.Unregister() }()
+	}
 	h.answering.open()
 	subs, err := h.answerGrants(runCtx)
 	if err != nil {
@@ -440,6 +445,36 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 	return nil, stored, nil
 }
 
+// observeLag reports how far the holder is behind its stream: the messages stored past its applied position.
+func (h *Holder) observeLag() (metric.Registration, error) {
+	if h.Stream == nil {
+		return nil, errors.New("no stream")
+	}
+	m := telemetry.Meter()
+	lag, err := m.Int64ObservableGauge("billing.holder.lag",
+		metric.WithDescription("Billing stream messages stored past the holder's applied position."),
+		metric.WithUnit("{message}"))
+	if err != nil {
+		return nil, err
+	}
+	return m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		applied, err := h.Positions.Applied(ctx)
+		if err != nil {
+			return err
+		}
+		info, err := h.Stream.Info(ctx)
+		if err != nil {
+			return err
+		}
+		behind := int64(0)
+		if last := info.State.LastSeq; last > applied {
+			behind = int64(last - applied)
+		}
+		o.ObserveInt64(lag, behind)
+		return nil
+	}, lag)
+}
+
 var (
 	// messages counts the stream's messages by result: applied or refused.
 	messages, _ = telemetry.Meter().Int64Counter("billing.holder.messages",
@@ -462,6 +497,12 @@ var (
 	authorizeds, _ = telemetry.Meter().Int64Counter("billing.holder.authorizations",
 		metric.WithDescription("Authorize requests, by result: authorized, refused or unanswered."),
 		metric.WithUnit("{request}"))
+	// grantTime and authorizeTime are how long a grant or Authorize request took to answer, by result.
+	grantTime, _ = telemetry.Meter().Float64Histogram("billing.holder.grant.duration",
+		metric.WithDescription("Time from a grant request's arrival to its answer, by result."), metric.WithUnit("s"))
+	authorizeTime, _ = telemetry.Meter().Float64Histogram("billing.holder.authorize.duration",
+		metric.WithDescription("Time from an Authorize request's arrival to its answer, by result."),
+		metric.WithUnit("s"))
 	// unsettled counts the answered calls let go before their duration line was charged (CreditConfig.SettleGrace).
 	unsettled, _ = telemetry.Meter().Int64Counter("billing.holder.calls.unsettled",
 		metric.WithDescription("Answered calls whose estimate stopped counting before their duration line was charged."),
@@ -618,6 +659,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	grantSub, err := h.Conn.Subscribe(contract.SubjectGrant, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "grant", m.Header)
 		defer span.End()
+		start := time.Now()
 		reply := contract.GrantReply{V: contract.Version}
 		req, err := contract.DecodeGrantRequest(m.Data)
 		if err != nil { // a request that cannot be read never will be: say so rather than leave the caller waiting
@@ -639,6 +681,8 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.Log.ErrorContext(ctx, "grant request failed", "error", err)
 			if reply.GrantedSeconds == 0 && reply.Refused == "" {
 				grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "unanswered")))
+				grantTime.Record(ctx, time.Since(start).Seconds(),
+					metric.WithAttributes(attribute.String("result", "unanswered")))
 				return // no answer: the caller retries the same request
 			}
 		}
@@ -648,6 +692,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		}
 		grants.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 		h.respond(m, reply)
+		grantTime.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attribute.String("result", result)))
 	}))
 	if err != nil {
 		return nil, fmt.Errorf("answer grants: %w", err)
@@ -655,6 +700,7 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 	authorizations, err := h.Conn.Subscribe(contract.SubjectAuthorize, apart(func(m *nats.Msg) {
 		ctx, span := telemetry.Received(ctx, "authorize", m.Header)
 		defer span.End()
+		start := time.Now()
 		reply := contract.AuthorizeReply{GrantReply: contract.GrantReply{V: contract.Version}}
 		req, err := contract.DecodeGrantRequest(m.Data)
 		if err != nil {
@@ -675,6 +721,8 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 			h.Log.ErrorContext(ctx, "authorize request failed", "error", err)
 			if reply.Refused == "" {
 				authorizeds.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "unanswered")))
+				authorizeTime.Record(ctx, time.Since(start).Seconds(),
+					metric.WithAttributes(attribute.String("result", "unanswered")))
 				return // no answer: the caller asks again, and the authorization carries on
 			}
 		}
@@ -684,6 +732,8 @@ func (h *Holder) answerGrants(ctx context.Context) ([]*nats.Subscription, error)
 		}
 		authorizeds.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 		h.respond(m, reply)
+		authorizeTime.Record(ctx, time.Since(start).Seconds(),
+			metric.WithAttributes(attribute.String("result", result)))
 	}))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("answer authorizations: %w", err), grantSub.Unsubscribe())

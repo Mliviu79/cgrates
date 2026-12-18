@@ -56,8 +56,14 @@ func main() {
 	engineJSON := fs.String("engine-json", "127.0.0.1:32012", "debits: the engine's JSON-RPC address")
 	workers := fs.Int("workers", 16, "debits: clients side by side")
 	n := fs.Int("n", 50000, "debits: amount debits made")
+	listen := fs.String("listen", "127.0.0.1:32014", "record: where the holder calls the engine")
+	fixtures := fs.String("fixtures", "engine-calls.jsonl", "record and replay: the engine calls, one per line")
 	fs.Parse(os.Args[2:])
 	tenant := *tenantFlag
+	if mode == "replay" { // straight to the engine: no NATS
+		replay(*engineJSON, *fixtures, *workers)
+		return
+	}
 	nc, err := nats.Connect(*url)
 	must(err)
 	defer nc.Close()
@@ -330,6 +336,9 @@ func main() {
 		}
 		fmt.Printf("authorize parent=%v workers %d samples %d: %.0f/s; latency p50 %s p90 %s p99 %s; %v\n", *parent,
 			*workers, len(lat), float64(len(lat))/took.Seconds(), q(0.5), q(0.9), q(0.99), answers)
+	case "record":
+		// passes the holder's engine calls (JSON-RPC) through to the engine, writing each to -fixtures
+		record(*listen, *engineJSON, *fixtures)
 	case "debits":
 		// the strict accounting ceiling: amount debits straight to the engine (APIerSv1.DebitAmount over JSON-RPC),
 		// no holder, from -workers clients over -accounts accounts made here with a balance each

@@ -8,6 +8,7 @@
 # PROF_AT and PROF_SECS: the profiles start PROF_AT seconds into the run (default 0) and last PROF_SECS (default 15); a
 # goroutine dump of the holder is taken halfway through them. HOSTNET=1 runs the containers on the host network.
 # GRANTS="0 1000 10000" measures grant latency with that many messages queued (doc 36 B1) instead; SAMPLES per line.
+# RECORD=1 writes every engine call the holder makes to run/prof-<label>/engine-calls.jsonl (engine_ceiling.sh replays it).
 # AUTHORIZE="1 16" measures a session's Authorize (line + first grant) from that many clients side by side, each
 # session on its own account (with PARENT=1 all within one parent); HOLDER_FLAGS must hold -count-lines.
 # FIRSTGRANTS="1 3 5 10" measures a call's first grant (priced: the models' sheets in one request) and its second, by model count;
@@ -35,7 +36,7 @@ case "${REDIS_MODE:-everysec}" in
   memory) redispersist=(--appendonly no --save "") ;;
   *) echo "REDIS_MODE: everysec, always or memory"; exit 1 ;;
 esac
-stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; sleep 2; }
+stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/cgr-billing -write-rated"; pkill -f "bin/cgr-engine -config_path=run/conf"; pkill -f "bin/load prices"; pkill -f "bin/load record"; sleep 2; }
 stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 if [ "${HOSTNET:-0}" = 1 ]; then # host networking: no docker port proxy in the path (it costs CPU on a small box)
   docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 "${redispersist[@]}" >/dev/null
@@ -53,7 +54,12 @@ sed -i 's/"store_cdrs": true/"store_cdrs": false/' run/conf/cgrates.json
 (./bin/cgr-engine -config_path=run/conf -logger='*stdout' > "$out/engine.log" 2>&1 &); sleep 4
 pricesflag=""; [ "${UNPRICED:-0}" = 1 ] && pricesflag=-unpriced-recording
 ./bin/load setup >/dev/null && (./bin/load prices $pricesflag > "$out/prices.log" 2>&1 &)
-(./bin/cgr-billing -nats nats://127.0.0.1:24222 -engine 127.0.0.1:32013 -redis 127.0.0.1:26379 -redis-db 10 \
+engineflags="-engine 127.0.0.1:32013"
+if [ "${RECORD:-0}" = 1 ]; then # the holder's engine calls go through a recorder (JSON-RPC) into $out/engine-calls.jsonl
+  (./bin/load record -listen 127.0.0.1:32014 -engine-json 127.0.0.1:32012 -fixtures "$out/engine-calls.jsonl" > "$out/record.log" 2>&1 &)
+  sleep 1; engineflags="-engine 127.0.0.1:32014 -engine-codec json"
+fi
+(./bin/cgr-billing -nats nats://127.0.0.1:24222 $engineflags -redis 127.0.0.1:26379 -redis-db 10 \
   -name throughput -debug-addr 127.0.0.1:36060 $holderflags > "$out/holder.log" 2>&1 &); sleep 3
 (./bin/cgr-billing -write-rated -nats nats://127.0.0.1:24222 > "$out/writer.log" 2>&1 &)
 parentflag=""; parentmsgs=0; [ "${PARENT:-0}" = 1 ] && parentflag=-parent && parentmsgs=2 # the parent account and its credit

@@ -258,7 +258,7 @@ func TestArchiverListsTheCallsAlreadyInRedis(t *testing.T) {
 // emptyArchive is an archive holding no call.
 type emptyArchive struct{}
 
-func (emptyArchive) Save(context.Context, string, Evidence, time.Time) error { return nil }
+func (emptyArchive) Save(context.Context, []CallEvidence, time.Time) error { return nil }
 
 func (emptyArchive) Load(context.Context, string) (*Evidence, error) { return nil, nil }
 

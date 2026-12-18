@@ -54,8 +54,8 @@ func TestArchivedCallsAreListedSoNewCallsReadNoArchive(t *testing.T) {
 	now := time.Now()
 	stamp := `{"card":"card-1"}`
 	// archived before the archived set came: only the archive has it
-	if err := pg.Save(ctx, old, Evidence{Keys: map[string]EvidenceKey{"stamp:" + old: {String: &stamp}}},
-		now.Add(-time.Hour)); err != nil {
+	if err := pg.Save(ctx, []CallEvidence{{Call: old, Evidence: Evidence{Keys: map[string]EvidenceKey{
+		"stamp:" + old: {String: &stamp}}}}}, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	a := &Archiver{Client: rc, Prefix: prefix, Store: store, Window: time.Hour, Batch: 10}

@@ -37,8 +37,8 @@ type EvidenceKey struct {
 
 // CallArchive keeps finished calls' evidence durably.
 type CallArchive interface {
-	// Save stores the call's evidence, replacing what was stored for it before.
-	Save(ctx context.Context, call string, ev Evidence, at time.Time) error
+	// Save stores the calls' evidence in one write, replacing what was stored for them before.
+	Save(ctx context.Context, calls []CallEvidence, at time.Time) error
 	// Load returns the call's stored evidence, nil when none is stored.
 	Load(ctx context.Context, call string) (*Evidence, error)
 	// Calls lists every stored call with when it was archived.
@@ -59,15 +59,27 @@ func (p *PostgresArchive) Prepare(ctx context.Context) error {
 }
 
 // Save implements CallArchive.
-func (p *PostgresArchive) Save(ctx context.Context, call string, ev Evidence, at time.Time) error {
-	b, err := json.Marshal(ev)
-	if err != nil {
-		return err
+func (p *PostgresArchive) Save(ctx context.Context, calls []CallEvidence, at time.Time) error {
+	ids := make([]string, len(calls))
+	evs := make([][]byte, len(calls))
+	for i, c := range calls {
+		b, err := json.Marshal(c.Evidence)
+		if err != nil {
+			return err
+		}
+		ids[i], evs[i] = c.Call, b
 	}
-	_, err = p.Pool.Exec(ctx, `INSERT INTO billing_calls (call, evidence, archived_at) VALUES ($1, $2, $3)
+	_, err := p.Pool.Exec(ctx, `INSERT INTO billing_calls (call, evidence, archived_at)
+		SELECT c, e, $3 FROM unnest($1::text[], $2::jsonb[]) AS t(c, e)
 		ON CONFLICT (call) DO UPDATE SET evidence = excluded.evidence, archived_at = excluded.archived_at`,
-		call, b, at)
+		ids, evs, at)
 	return err
+}
+
+// CallEvidence is one call's evidence, to archive.
+type CallEvidence struct {
+	Call     string
+	Evidence Evidence
 }
 
 // Load implements CallArchive.
@@ -274,36 +286,137 @@ type touched struct {
 }
 
 // move archives the calls, but those with lines waiting for their answer and those touched since they were chosen,
-// and returns how many it moved.
+// and returns how many it moved. The batch takes four round trips whatever its size: one pipelined read of the calls'
+// waiting marks and tier keys, one pipelined read of their evidence, one archive write, one pipelined drop.
 func (a *Archiver) move(ctx context.Context, calls []touched, now time.Time) (int, error) {
-	moved := 0
+	if len(calls) == 0 {
+		return 0, nil
+	}
+	cmds := make(rueidis.Commands, 0, 2*len(calls))
 	for _, t := range calls {
-		err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.Prefix+"waiting").Member(t.call).Build()).Error()
-		if err == nil {
+		cmds = append(cmds, a.Client.B().Zscore().Key(a.Prefix+"waiting").Member(t.call).Build(),
+			a.Client.B().Smembers().Key(callKeysKey(a.Prefix, t.call)).Build())
+	}
+	marks := a.Client.DoMulti(ctx, cmds...)
+	var take []touched
+	var names [][]string
+	for i, t := range calls {
+		if err := marks[2*i].Error(); err == nil {
 			continue // its lines wait for the answer
+		} else if !rueidis.IsRedisNil(err) {
+			return 0, err
 		}
-		if !rueidis.IsRedisNil(err) {
-			return moved, err
-		}
-		ev, keys, err := a.evidence(ctx, t.call)
+		tiers, err := marks[2*i+1].AsStrSlice()
 		if err != nil {
-			return moved, fmt.Errorf("read the call %s: %w", t.call, err)
+			return 0, fmt.Errorf("read the tier keys of call %s: %w", t.call, err)
 		}
-		if err := a.Store.Save(ctx, t.call, ev, now); err != nil {
-			return moved, fmt.Errorf("archive the call %s: %w", t.call, err)
+		n := evidenceNames(t.call)
+		for _, k := range tiers {
+			n = append(n, strings.TrimPrefix(k, a.Prefix))
 		}
-		left, err := archiveCall.Exec(ctx, a.Client, append([]string{a.touchedKey(), a.archivedKey(),
-			a.Prefix + "waiting"}, keys...), []string{t.call, strconv.FormatInt(t.at, 10),
-			strconv.FormatInt(now.Unix(), 10)}).AsInt64()
+		take, names = append(take, t), append(names, n)
+	}
+	if len(take) == 0 {
+		return 0, nil
+	}
+	reads := make([]rueidis.LuaExec, len(take))
+	keys := make([][]string, len(take))
+	for i := range take {
+		keys[i] = make([]string, len(names[i]))
+		for j, n := range names[i] {
+			keys[i][j] = a.Prefix + n
+		}
+		reads[i] = rueidis.LuaExec{Keys: keys[i]}
+	}
+	got := readEvidence.ExecMulti(ctx, a.Client, reads...)
+	evs := make([]CallEvidence, len(take))
+	for i, t := range take {
+		ev, err := evidenceOf(got[i], names[i])
 		if err != nil {
-			return moved, fmt.Errorf("drop the archived call %s: %w", t.call, err)
+			return 0, fmt.Errorf("read the call %s: %w", t.call, err)
+		}
+		evs[i] = CallEvidence{Call: t.call, Evidence: ev}
+	}
+	if err := a.Store.Save(ctx, evs, now); err != nil {
+		return 0, fmt.Errorf("archive %d calls: %w", len(evs), err)
+	}
+	drops := make([]rueidis.LuaExec, len(take))
+	at := strconv.FormatInt(now.Unix(), 10)
+	for i, t := range take {
+		drops[i] = rueidis.LuaExec{Keys: append([]string{a.touchedKey(), a.archivedKey(), a.Prefix + "waiting"},
+			keys[i]...), Args: []string{t.call, strconv.FormatInt(t.at, 10), at}}
+	}
+	moved := 0
+	for i, r := range archiveCall.ExecMulti(ctx, a.Client, drops...) {
+		left, err := r.AsInt64()
+		if err != nil {
+			return moved, fmt.Errorf("drop the archived call %s: %w", take[i].call, err)
 		}
 		if left == 1 {
-			a.recent.drop(t.call)
+			a.recent.drop(take[i].call)
 			moved++
 		}
 	}
 	return moved, nil
+}
+
+// readEvidence reads every key (KEYS) of a call: for each, its type and its value (a string, a hash's field-value
+// list or a set's members), the type alone when it is none or another.
+var readEvidence = rueidis.NewLuaScript(`
+local out = {}
+for i, k in ipairs(KEYS) do
+  local t = redis.call('TYPE', k)['ok']
+  if t == 'string' then out[i] = {t, redis.call('GET', k)}
+  elseif t == 'hash' then out[i] = {t, redis.call('HGETALL', k)}
+  elseif t == 'set' then out[i] = {t, redis.call('SMEMBERS', k)}
+  else out[i] = {t} end
+end
+return out`)
+
+// evidenceOf decodes readEvidence's answer for the keys named names.
+func evidenceOf(r rueidis.RedisResult, names []string) (Evidence, error) {
+	ev := Evidence{Keys: map[string]EvidenceKey{}}
+	got, err := r.ToArray()
+	if err != nil {
+		return ev, err
+	}
+	if len(got) != len(names) {
+		return ev, fmt.Errorf("%d keys read, %d asked", len(got), len(names))
+	}
+	for i, k := range got {
+		pair, err := k.ToArray()
+		if err != nil || len(pair) == 0 {
+			return ev, fmt.Errorf("key %s: %v", names[i], err)
+		}
+		typ, err := pair[0].ToString()
+		if err != nil {
+			return ev, err
+		}
+		switch typ {
+		case "none":
+		case "string":
+			v, err := pair[1].ToString()
+			if err != nil {
+				return ev, err
+			}
+			ev.Keys[names[i]] = EvidenceKey{String: &v}
+		case "hash":
+			m, err := pair[1].AsStrMap()
+			if err != nil {
+				return ev, err
+			}
+			ev.Keys[names[i]] = EvidenceKey{Hash: m}
+		case "set":
+			v, err := pair[1].AsStrSlice()
+			if err != nil {
+				return ev, err
+			}
+			ev.Keys[names[i]] = EvidenceKey{Set: v}
+		default:
+			return ev, fmt.Errorf("key %s is a %s", names[i], typ)
+		}
+	}
+	return ev, nil
 }
 
 // touchHeld touches a call listed as touched (KEYS[1]) at ARGV[1], and answers whether it was listed.
@@ -327,52 +440,6 @@ for i = 4, #KEYS do redis.call('DEL', KEYS[i]) end
 redis.call('ZREM', KEYS[1], ARGV[1])
 redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
 return 1`)
-
-// evidence reads the call's keys and returns them with their full names.
-func (a *Archiver) evidence(ctx context.Context, call string) (Evidence, []string, error) {
-	ev := Evidence{Keys: map[string]EvidenceKey{}}
-	tiers, err := a.Client.Do(ctx, a.Client.B().Smembers().Key(callKeysKey(a.Prefix, call)).Build()).AsStrSlice()
-	if err != nil {
-		return ev, nil, err
-	}
-	names := evidenceNames(call)
-	for _, t := range tiers {
-		names = append(names, strings.TrimPrefix(t, a.Prefix))
-	}
-	keys := make([]string, 0, len(names))
-	for _, name := range names {
-		key := a.Prefix + name
-		keys = append(keys, key)
-		typ, err := a.Client.Do(ctx, a.Client.B().Type().Key(key).Build()).ToString()
-		if err != nil {
-			return ev, nil, err
-		}
-		switch typ {
-		case "none":
-		case "string":
-			s, err := a.Client.Do(ctx, a.Client.B().Get().Key(key).Build()).ToString()
-			if err != nil {
-				return ev, nil, err
-			}
-			ev.Keys[name] = EvidenceKey{String: &s}
-		case "hash":
-			m, err := a.Client.Do(ctx, a.Client.B().Hgetall().Key(key).Build()).AsStrMap()
-			if err != nil {
-				return ev, nil, err
-			}
-			ev.Keys[name] = EvidenceKey{Hash: m}
-		case "set":
-			s, err := a.Client.Do(ctx, a.Client.B().Smembers().Key(key).Build()).AsStrSlice()
-			if err != nil {
-				return ev, nil, err
-			}
-			ev.Keys[name] = EvidenceKey{Set: s}
-		default:
-			return ev, nil, fmt.Errorf("key %s is a %s", key, typ)
-		}
-	}
-	return ev, keys, nil
-}
 
 // Index lists, once each: the calls already in Redis (those kept before the archive came), each as touched now,
 // with their per-call tier counts; and the calls archived before the archived set came, from the archive. Until both

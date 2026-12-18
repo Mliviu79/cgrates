@@ -87,9 +87,12 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	if limited {
 		c.dirty(ref)
 	}
-	err = c.markCounted(ctx, ref, u)
+	done, err := c.markCounted(ctx, ref, u)
 	c.mu.Unlock()
 	if err != nil {
+		return 0, err
+	}
+	if err := wait(ctx, done); err != nil {
 		return 0, err
 	}
 	for _, n := range notices {
@@ -103,26 +106,24 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	return beyond, c.Store.DropReservation(ctx, ref, u.Reservation)
 }
 
-// markCounted marks the usage's call counted once its call_seconds line is counted. Callers hold c.mu.
-func (c *Credit) markCounted(ctx context.Context, ref contract.AccountRef, u contract.Usage) error {
+// markCounted marks the usage's call counted once its call_seconds line is counted, returning the call's write to wait
+// for after the lock (nil for none). A call whose last write failed is written again. Callers hold c.mu.
+func (c *Credit) markCounted(ctx context.Context, ref contract.AccountRef, u contract.Usage) (<-chan error, error) {
 	if u.Dimension != contract.DimensionCallSeconds {
-		return nil
+		return nil, nil
 	}
 	a, err := c.account(ctx, ref)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	call, ok := a.calls[u.CallID]
-	if !ok || call.Counted {
-		return nil
+	if !ok || call.Counted && !c.writes().unstored(u.CallID) {
+		return nil, nil
 	}
 	counted := *call
 	counted.Counted = true
-	if err := c.writes().put(ctx, counted); err != nil {
-		return err
-	}
 	*call = counted
-	return nil
+	return c.writes().enqueue(callWrite{call: counted}), nil
 }
 
 // spentTotal is a day, week or cycle limit's count as CountLimit returned it, kept until its period ends.

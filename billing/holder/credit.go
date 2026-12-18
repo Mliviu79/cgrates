@@ -569,28 +569,39 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef, debited D
 	return c.refresh(ctx, ref, time.Now())
 }
 
-// OnAnswered starts counting a call's cost against its account.
+// OnAnswered starts counting a call's cost against its account. The call's write is enqueued under the lock its state
+// changed under and waited for after letting it go (callWriter.enqueue): a failed write fails the message, applied
+// again.
 func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error {
+	done, err := c.answered(ctx, m)
+	if err != nil {
+		return err
+	}
+	return wait(ctx, done)
+}
+
+// answered is OnAnswered under the lock, returning its call's write to wait for.
+func (c *Credit) answered(ctx context.Context, m *contract.CallAnswered) (<-chan error, error) {
 	rate, err := strconv.ParseFloat(string(m.Rate), 64)
 	if err != nil {
-		return fmt.Errorf("rate: %w", err)
+		return nil, fmt.Errorf("rate: %w", err)
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	call := Call{CallID: m.CallID, Account: ref, Resources: m.Resources, Rate: rate, AnsweredAt: m.AnsweredAt}
 	if m.WholesaleRate != "" {
 		if call.WholesaleRate, err = strconv.ParseFloat(string(m.WholesaleRate), 64); err != nil {
-			return fmt.Errorf("wholesale_rate: %w", err)
+			return nil, fmt.Errorf("wholesale_rate: %w", err)
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	a.lastRate = max(a.lastRate, rate)
 	if call.Parent, err = c.stampedParent(ctx, a, call.CallID); err != nil {
-		return err
+		return nil, err
 	}
 	if granted, ok := a.calls[call.CallID]; ok { // granted before it was answered
 		call.GrantedUntil, call.GrantedFrom, call.Grants = granted.GrantedUntil, granted.GrantedFrom, granted.Grants
@@ -605,9 +616,7 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 			call.GrantedUntil = m.AnsweredAt.Add(span)
 		}
 	}
-	if err := c.writes().put(ctx, call); err != nil {
-		return err
-	}
+	done := c.writes().enqueue(callWrite{call: call})
 	if granted, ok := a.calls[call.CallID]; ok {
 		c.dirtyCall(granted)
 	}
@@ -615,27 +624,27 @@ func (c *Credit) OnAnswered(ctx context.Context, m *contract.CallAnswered) error
 	a.fresh[call.CallID] = true
 	c.calls.put(ref, &call)
 	c.dirtyCall(&call)
-	return c.refresh(ctx, ref, time.Now())
+	return done, c.refresh(ctx, ref, time.Now())
 }
 
 // OnEnded stops a call's cost from growing and forgets its holds; it still counts until its duration line is charged (OnSettled), or for
 // SettleGrace at most.
 func (c *Credit) OnEnded(ctx context.Context, m *contract.CallEnded) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	ref, a, call, ok := c.callOf(m.CallID)
 	if !ok {
+		c.mu.Unlock()
 		return nil // never answered, or already settled
 	}
 	c.dirtyCall(call)
 	ended := *call
 	ended.EndedAt = m.EndedAt
-	if err := c.writes().put(ctx, ended); err != nil {
-		return err
-	}
+	done := c.writes().enqueue(callWrite{call: ended}) // waited for after the lock, as OnAnswered's
 	*call = ended
 	a.fresh[m.CallID] = true
-	return c.refresh(ctx, ref, time.Now())
+	err := c.refresh(ctx, ref, time.Now())
+	c.mu.Unlock()
+	return errors.Join(err, wait(ctx, done))
 }
 
 // OnSettled drops a call whose duration line was charged: the charge is in the balance now, so the call's estimate

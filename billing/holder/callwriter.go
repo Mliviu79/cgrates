@@ -189,8 +189,11 @@ func (w *callWriter) write(ctx context.Context, cw callWrite) error {
 	return wait(ctx, w.enqueue(cw))
 }
 
-// wait waits for a write enqueued.
+// wait waits for a write enqueued; nil is none.
 func wait(ctx context.Context, done <-chan error) error {
+	if done == nil {
+		return nil
+	}
 	select {
 	case err := <-done:
 		return err

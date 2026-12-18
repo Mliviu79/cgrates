@@ -296,13 +296,14 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 		return fmt.Errorf("%w: grant %s is not of call %s", contract.ErrInvalid, rep.GrantID, rep.CallID)
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	ref, _, call, ok := c.callOf(rep.CallID)
 	if !ok {
+		c.mu.Unlock()
 		return nil
 	}
 	c.dirtyCall(call)
 	if rep.Accounts != nil && !slices.Contains(rep.Accounts, ref.Account) {
+		c.mu.Unlock()
 		return fmt.Errorf("%w: grant %s is not of the reporter's accounts", contract.ErrInvalid, rep.GrantID)
 	}
 	next := *call
@@ -310,11 +311,11 @@ func (c *Credit) Report(ctx context.Context, rep *contract.GrantReport, now time
 	if next.EndedAt.IsZero() { // the call's last report: it ended
 		next.EndedAt = now
 	}
-	if err := c.writes().put(ctx, next); err != nil {
-		return err
-	}
+	done := c.writes().enqueue(callWrite{call: next}) // waited for after the lock: a failed one fails the report
 	*call = next
-	return c.refresh(ctx, ref, now)
+	err := c.refresh(ctx, ref, now)
+	c.mu.Unlock()
+	return errors.Join(err, wait(ctx, done))
 }
 
 // errNotHeld is a grant asked without a rate for a call the credit does not hold: its cards price it first (grant).

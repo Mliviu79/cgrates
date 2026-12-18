@@ -276,6 +276,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 	accs := make([]*Account, len(accIDs))
 	spendable := make(map[string]float64, len(accIDs))
 	var priced []*PricedDone
+	var unchanged map[string]bool
 	if len(d.Priced) != 0 {
 		var err error
 		if amounts, priced, err = priceQuantities(d, allowances, amounts); err != nil {
@@ -288,10 +289,16 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 			return nil, err
 		}
 		accs[i] = took[i].acc
+		if amounts[i] == 0 { // nothing taken: the account is as read (debitOne)
+			if unchanged == nil {
+				unchanged = make(map[string]bool, len(accIDs))
+			}
+			unchanged[accID] = true
+		}
 		spendable[accID] = spendableSteps(took[i].acc, d.Category, d.At)
 	}
 	rec := &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: took[0].cc, CreatedAt: time.Now(), fence: req.fence,
-		condition: d.Condition, Priced: priced}
+		condition: d.Condition, Priced: priced, unchanged: unchanged}
 	for _, t := range took[1:] {
 		rec.Legs = append(rec.Legs, t.cc)
 	}

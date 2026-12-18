@@ -109,3 +109,51 @@ func TestARepeatWithTheSameIdentityIsAnsweredFromItsRecord(t *testing.T) {
 		t.Fatalf("another operation under the key answered %v, want %v", err, utils.ErrIDReused)
 	}
 }
+
+// A debit that takes nothing from an account (a claim or a release, credits unmoved) checks the account's version
+// with its write but does not rewrite it; one that takes credits rewrites it (D17c).
+func TestADebitOfNothingLeavesItsAccountUnwritten(t *testing.T) {
+	rs, _ := allowanceDM(t)
+	units := map[string]float64{"seconds": 60, "credit": 0}
+	sets := func(d AmountDebit) int {
+		t.Helper()
+		before := commandCalls(t, rs)
+		if _, err := DebitAmount(d, nil); err != nil {
+			t.Fatal(err)
+		}
+		return commandCalls(t, rs)["set"] - before["set"]
+	}
+	if n := sets(stepDebit("g1", 0, AllowanceClaim, "c1", units)); n != 1 {
+		t.Fatalf("a claim moving no credits ran %d SETs, want 1 (its record only)", n)
+	}
+	if n := sets(stepDebit("u1", 0.5, AllowanceCapture, "c1", units)); n != 3 {
+		t.Fatalf("a charge ran %d SETs, want 3 (account, version, record)", n)
+	}
+	if s := spent(t); s != 0.5 {
+		t.Fatalf("account spent %v, want 0.5", s)
+	}
+}
+
+// An account only checked by a write is still refused when it changed since it was read, and keeps its version when
+// the write passes (D17c).
+func TestAnAccountOnlyCheckedStillRefusesWhenStale(t *testing.T) {
+	rs, _ := allowanceDM(t)
+	acc, err := dm.GetAccount("cgrates.org:1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := *acc
+	stale.Version--
+	rec := &MoneyRecord{Key: "check-stale", unchanged: map[string]bool{acc.ID: true}}
+	if err := rs.SetAccountsWithRecordDrv([]*Account{&stale}, rec); !errors.Is(err, utils.ErrAccountChanged) {
+		t.Fatalf("a stale checked account: %v, want %v", err, utils.ErrAccountChanged)
+	}
+	rec = &MoneyRecord{Key: "check-current", unchanged: map[string]bool{acc.ID: true}}
+	version := acc.Version
+	if err := rs.SetAccountsWithRecordDrv([]*Account{acc}, rec); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := rs.GetAccountDrv(acc.ID); err != nil || again.Version != version || acc.Version != version {
+		t.Fatalf("checked account: stored %+v (%v), kept version %d, want both %d", again, err, acc.Version, version)
+	}
+}

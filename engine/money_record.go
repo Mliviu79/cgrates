@@ -43,6 +43,10 @@ type MoneyRecord struct {
 	condition *MoneyCondition // checked and written with it (DebitAmount's Condition); not stored
 	resources Resources       // the allowances an AllowanceStep changed, written with it; not stored
 	fence     moneyFence      // the fence its write must pass; not stored
+	// unchanged are the accounts the request read but did not change (a debit of nothing): their versions are
+	// checked with the write, so a request judged on a stale account is still refused, but they are not rewritten;
+	// not stored
+	unchanged map[string]bool
 }
 
 // moneyFence is a request's fence (utils.OptsMoneyFenceKey, utils.OptsMoneyFence): its money is written only while

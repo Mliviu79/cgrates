@@ -24,7 +24,7 @@ const (
 // money condition, if any (MoneyCondition).
 // KEYS: record, fence, then account and version key per account, then the condition's keys, then the key of each
 // resource an AllowanceStep changed.
-// ARGV: record (empty for none), then the version read and the new account per account, then four per condition
+// ARGV: record (empty for none), then the version read and the new account per account (empty for one only checked), then four per condition
 // step (kind, the index of its key among the condition's keys, field, value), then per resource (redisResourceArgs)
 // whether it is rewritten whole (1 or 0), when it expires (Unix ms, 0 for never), the number of fields set and the
 // fields and values, the number of fields deleted and the fields; then the number of resource keys, the number of
@@ -73,8 +73,10 @@ for i = 1, n do
   if v ~= ARGV[2 * i] then return 'ACCOUNT_CHANGED' end
 end
 for i = 1, n do
-  redis.call('SET', KEYS[2 * i + 1], ARGV[2 * i + 1])
-  redis.call('SET', KEYS[2 * i + 2], tostring(tonumber(ARGV[2 * i]) + 1))
+  if ARGV[2 * i + 1] ~= '' then
+    redis.call('SET', KEYS[2 * i + 1], ARGV[2 * i + 1])
+    redis.call('SET', KEYS[2 * i + 2], tostring(tonumber(ARGV[2 * i]) + 1))
+  end
 end
 if ARGV[1] ~= '' then
   local ttl = tonumber(ARGV[#ARGV])
@@ -132,7 +134,16 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		args[0] = string(b)
 	}
 	now := time.Now()
+	var unchanged map[string]bool
+	if rec != nil {
+		unchanged = rec.unchanged
+	}
 	for _, acc := range accs {
+		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
+		if unchanged[acc.ID] { // version checked, not rewritten
+			args = append(args, strconv.FormatInt(acc.Version, 10), utils.EmptyString)
+			continue
+		}
 		next := *acc
 		next.Version = acc.Version + 1
 		next.UpdateTime = now
@@ -140,7 +151,6 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		if err != nil {
 			return err
 		}
-		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
 		args = append(args, strconv.FormatInt(acc.Version, 10), string(b))
 	}
 	var condKeys int
@@ -181,8 +191,10 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		return fmt.Errorf("unexpected money write reply %q", res)
 	}
 	for _, acc := range accs {
-		acc.Version++
-		acc.UpdateTime = now
+		if !unchanged[acc.ID] {
+			acc.Version++
+			acc.UpdateTime = now
+		}
 	}
 	return nil
 }

@@ -103,7 +103,7 @@ func TestAGrantRedisLostComesBackFromTheStream(t *testing.T) {
 			Sheets: &NATSSheets{Conn: nc},
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: prefix}, Out: out, Journal: out},
-			TickEvery: 100 * time.Millisecond, Conn: nc,
+			Conn:  nc,
 			Lease: &Lease{KV: kv, Holder: "journal", TTL: 3 * time.Second},
 			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 50 * time.Millisecond}

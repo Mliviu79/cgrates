@@ -4,7 +4,6 @@ package holder
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -383,30 +382,20 @@ func callLimitLeft(a *account, call *Call, now time.Time, granted bool) (float64
 	return 0, false, nil
 }
 
-// stopLimited stops the account's running calls that spent their call_seconds limit per call, Max plus Burst, once.
-func (c *Credit) stopLimited(ctx context.Context, a *account, now time.Time) error {
-	for id := range a.limitStopped {
-		if _, ok := a.calls[id]; !ok {
-			delete(a.limitStopped, id)
-		}
+// stopLimited stops a running call of the account that spent its call_seconds limit per call, Max plus Burst, once.
+func (c *Credit) stopLimited(ctx context.Context, a *account, call *Call, now time.Time) error {
+	if !call.EndedAt.IsZero() || a.limitStopped[call.CallID] {
+		return nil
 	}
-	var errs []error
-	for id, call := range a.calls {
-		if !call.EndedAt.IsZero() || a.limitStopped[id] {
-			continue
-		}
-		left, ok, err := callLimitLeft(a, call, now, false)
-		if err != nil || !ok || left > 0 {
-			errs = append(errs, err)
-			continue
-		}
-		if err := c.Out.Command(ctx, call.Account, id, CmdStop, contract.RefusedLimit); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		a.limitStopped[id] = true
+	left, ok, err := callLimitLeft(a, call, now, false)
+	if err != nil || !ok || left > 0 {
+		return err
 	}
-	return errors.Join(errs...)
+	if err := c.Out.Command(ctx, call.Account, call.CallID, CmdStop, contract.RefusedLimit); err != nil {
+		return err
+	}
+	a.limitStopped[call.CallID] = true
+	return nil
 }
 
 // Reservation is a quantity of a metric held against the limits (Keys, the usage each counts in) it was reserved

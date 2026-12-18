@@ -213,15 +213,25 @@ func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (boo
 	return true, nil
 }
 
-// Sweep archives the calls untouched for the window, at most Batch of them, and returns how many it moved. A call
-// with lines waiting for its answer stays. Each call is saved before its keys go, so a crash between the two leaves
-// it in both places, which the next sweep sets right.
-func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, error) {
+// Sweep archives the calls untouched for the window, at most Batch of them, and returns how many it moved and when
+// the next sweep has calls to move (nextSweep). A call with lines waiting for its answer stays. Each call is saved
+// before its keys go, so a crash between the two leaves it in both places, which the next sweep sets right.
+func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, time.Time, error) {
 	calls, err := a.Client.Do(ctx, a.Client.B().Zrangebyscore().Key(a.touchedKey()).Min("-inf").
 		Max(strconv.FormatInt(now.Add(-a.Window).Unix(), 10)).Limit(0, a.Batch).Build()).AsStrSlice()
 	if err != nil {
-		return 0, err
+		return 0, now.Add(retryAfter), err
 	}
+	moved, err := a.move(ctx, calls, now)
+	if err != nil {
+		return moved, now.Add(retryAfter), err
+	}
+	next, err := a.nextSweep(ctx, now, len(calls))
+	return moved, next, err
+}
+
+// move archives the calls, but those with lines waiting for their answer, and returns how many it moved.
+func (a *Archiver) move(ctx context.Context, calls []string, now time.Time) (int, error) {
 	moved := 0
 	for _, call := range calls {
 		err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.Prefix+"waiting").Member(call).Build()).Error()
@@ -251,6 +261,25 @@ func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, error) {
 		moved++
 	}
 	return moved, nil
+}
+
+// nextSweep is when the next sweep has a call to move: at once when this one took a full batch, else when the
+// earliest call touched after the window this sweep took (now less Window) reaches the window; a call touched later
+// reaches it later still. Calls left for their waiting lines are touched again when their lines go.
+func (a *Archiver) nextSweep(ctx context.Context, now time.Time, took int) (time.Time, error) {
+	if int64(took) >= a.Batch {
+		return now, nil
+	}
+	first, err := a.Client.Do(ctx, a.Client.B().Zrangebyscore().Key(a.touchedKey()).
+		Min("("+strconv.FormatInt(now.Add(-a.Window).Unix(), 10)).Max("+inf").Withscores().Limit(0, 1).
+		Build()).AsZScores()
+	if err != nil {
+		return now.Add(a.Window), err
+	}
+	if len(first) == 0 {
+		return now.Add(a.Window), nil
+	}
+	return time.Unix(int64(first[0].Score), 0).Add(a.Window + time.Second), nil
 }
 
 // evidence reads the call's keys and returns them with their full names.

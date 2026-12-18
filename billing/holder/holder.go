@@ -43,11 +43,9 @@ type Holder struct {
 	Sheets Sheets
 	Credit *Credit
 	// Conn answers grant requests while this holder holds the lease.
-	Conn *nats.Conn
-	// TickEvery is how often running calls are checked against their accounts' credit.
-	TickEvery time.Duration
-	Lease     *Lease
-	Log       *slog.Logger
+	Conn  *nats.Conn
+	Lease *Lease
+	Log   *slog.Logger
 	// CallTimeout bounds the engine calls of one message.
 	CallTimeout time.Duration
 	// MaxBackoff bounds the wait between attempts at a message that failed.
@@ -866,39 +864,55 @@ func (h *Holder) respond(m *nats.Msg, body any) {
 	}
 }
 
-// tick checks running calls against their accounts' credit until ctx ends.
+// tick sleeps until the earliest deadline and handles what is due, until ctx ends: the credit's (Credit.Tick), the
+// notice of lines waiting for their call's answer, and the archive sweep. One timer waits for the earliest of them;
+// the credit wakes it when one of its deadlines comes earlier (Credit.Wake).
 func (h *Holder) tick(ctx context.Context) {
-	t := time.NewTicker(h.TickEvery)
-	defer t.Stop()
-	var swept time.Time
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	var waitDue, sweepDue time.Time // zero: due at start
 	for {
+		now := time.Now()
+		next := earliest(earliest(h.Credit.Next(), waitDue), sweepDue)
+		if waitDue.IsZero() || sweepDue.IsZero() {
+			next = now
+		}
+		timer.Reset(max(next.Sub(now), 0))
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-t.C:
-			tickCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		case <-h.Credit.Wake():
+			timer.Stop() // since Go 1.23 a stopped timer's channel holds no stale value
+			continue
+		case <-timer.C:
+		}
+		now = time.Now()
+		tickCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
+		if due := h.Credit.Next(); !due.IsZero() && !due.After(now) {
 			if err := h.Credit.Tick(tickCtx, now); err != nil {
 				h.Log.Error("credit check failed", "error", err)
 			}
-			if err := h.noticeWaiting(tickCtx, now); err != nil {
+		}
+		if !now.Before(waitDue) {
+			var err error
+			if waitDue, err = h.noticeWaiting(tickCtx, now); err != nil {
 				h.Log.Error("waiting lines not told", "error", err)
 			}
-			cancel()
-			if now.Sub(swept) >= sweepEvery {
-				h.sweep(ctx, now)
-				swept = now
-			}
+		}
+		cancel()
+		if !now.Before(sweepDue) {
+			sweepDue = h.sweep(ctx, now)
 		}
 	}
 }
 
-// sweepEvery is how often quiet calls are archived; each sweep moves at most the archiver's batch.
+// sweepEvery is how often the archive sweeps while each sweep takes a full batch.
 const sweepEvery = 10 * time.Second
 
-// sweep archives the calls quiet for the archive window, between messages.
-func (h *Holder) sweep(ctx context.Context, now time.Time) {
+// sweep archives the calls quiet for the archive window, between messages, and returns when it is due again.
+func (h *Holder) sweep(ctx context.Context, now time.Time) time.Time {
 	if h.Archive == nil {
-		return
+		return now.Add(100 * 365 * 24 * time.Hour)
 	}
 	sweepCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 	defer cancel()
@@ -907,16 +921,17 @@ func (h *Holder) sweep(ctx context.Context, now time.Time) {
 	if h.Lease != nil { // a holder whose lease another took moves no call out of Redis
 		if owns, err := h.Lease.Owns(sweepCtx); err != nil || !owns {
 			h.Log.Warn("calls not archived: the lease is not this holder's", "error", err)
-			return
+			return now.Add(sweepEvery)
 		}
 	}
-	moved, err := h.Archive.Sweep(sweepCtx, now)
+	moved, next, err := h.Archive.Sweep(sweepCtx, now)
 	if err != nil {
 		h.Log.Error("calls not archived", "error", err)
 	}
 	if moved > 0 {
 		archived.Add(sweepCtx, int64(moved))
 	}
+	return latest(next, now.Add(sweepEvery))
 }
 
 func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do func(context.Context) error) error {
@@ -981,16 +996,18 @@ func (h *Holder) raiseOwnFence(ctx context.Context, gen uint64) error {
 const waitingNoticeAfter = time.Hour
 
 // noticeWaiting tells the owners of calls whose lines have waited waitingNoticeAfter for the call's answer or end:
-// the lines are not priced at a guessed time, so they move no money until one comes. Each call is told once.
-func (h *Holder) noticeWaiting(ctx context.Context, now time.Time) error {
+// the lines are not priced at a guessed time, so they move no money until one comes. Each call is told once. It
+// returns when the next notice is due: the earliest call still waiting, or a line that begins waiting from now.
+func (h *Holder) noticeWaiting(ctx context.Context, now time.Time) (time.Time, error) {
+	retry := now.Add(retryAfter)
 	calls, err := h.Calls.Waiting(ctx, now.Add(-waitingNoticeAfter))
 	if err != nil {
-		return fmt.Errorf("read the calls with waiting lines: %w", err)
+		return retry, fmt.Errorf("read the calls with waiting lines: %w", err)
 	}
 	for _, callID := range calls {
 		lines, err := h.Calls.Pending(ctx, callID)
 		if err != nil {
-			return fmt.Errorf("read the waiting lines of call %s: %w", callID, err)
+			return retry, fmt.Errorf("read the waiting lines of call %s: %w", callID, err)
 		}
 		if len(lines) > 0 {
 			first := lines[0]
@@ -998,14 +1015,22 @@ func (h *Holder) noticeWaiting(ctx context.Context, now time.Time) error {
 				Account: first.Account, Kind: contract.NoticeUsageWaiting, CallID: callID, Line: first.LineID,
 				Lines: len(lines), At: now.UTC(), Reason: "no call.answered or call.ended for call " + callID +
 					": its lines wait to be priced at its answer"}); err != nil {
-				return fmt.Errorf("publish waiting lines of call %s: %w", callID, err)
+				return retry, fmt.Errorf("publish waiting lines of call %s: %w", callID, err)
 			}
 		}
 		if err := h.Calls.Noticed(ctx, callID); err != nil {
-			return fmt.Errorf("record the notice of call %s: %w", callID, err)
+			return retry, fmt.Errorf("record the notice of call %s: %w", callID, err)
 		}
 	}
-	return nil
+	next := now.Add(waitingNoticeAfter)
+	first, ok, err := h.Calls.FirstWaiting(ctx)
+	if err != nil {
+		return retry, fmt.Errorf("read the first call with waiting lines: %w", err)
+	}
+	if ok {
+		next = earliest(next, first.Add(waitingNoticeAfter+time.Second))
+	}
+	return next, nil
 }
 
 type storedAtKey struct{}

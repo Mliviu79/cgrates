@@ -39,8 +39,6 @@ const DefaultSettleGrace = 24 * time.Hour
 
 // CreditConfig sets how the credit states are derived.
 type CreditConfig struct {
-	// Horizon is how long what evaluate found of an account stands while nothing changes (DefaultHorizon when 0).
-	Horizon time.Duration
 	// GrantWindow is the call time one grant covers for an account with no answered call ended yet; an account with
 	// such calls is granted its average call length instead. An account is low when what it has left would not cover
 	// one more of its grants for each of its running calls and one new call.
@@ -224,6 +222,7 @@ type Publisher interface {
 }
 
 type account struct {
+	ref      contract.AccountRef
 	settings Settings
 	// money is the account's monetary balances as last read or told by a debit; balance and soon are worked out from
 	// it each time the account's money is taken again.
@@ -271,6 +270,11 @@ type account struct {
 	// nextPeriod is when the next of its budgets' or limits' periods begins: an account with no call is judged again
 	// then (a new period may free it), not on every tick. Zero: not worked out yet.
 	nextPeriod time.Time
+	// due is the account's own deadline, callDues its calls' (deadline); redue names the calls changed since the
+	// account was last judged, whose deadlines are set again then (reschedule).
+	due      *deadline
+	callDues map[string]*deadline
+	redue    map[string]bool
 }
 
 // Credit derives each account's credit state from its balance, its limit and its running calls.
@@ -314,8 +318,12 @@ type Credit struct {
 	// (Authorize) stands while its letGoMark is the same, whatever other accounts let go
 	letGo map[contract.AccountRef]uint64
 	loads uint64
+	// pruneAt is when the spend cache is next pruned (pruneSpent)
+	pruneAt time.Time
 	// prepGen counts the credit's changes: what evaluate found stands while it is the same (changed)
 	prepGen uint64
+	// queueState is the deadlines the clock moves (deadline): Tick handles those due, nothing else.
+	queueState
 }
 
 // letGoMark is how many calls of an account were let go since the credit last loaded (Credit.letGo).
@@ -369,6 +377,11 @@ func (c *Credit) Load(ctx context.Context) error {
 		return fmt.Errorf("wait for the calls being written: %w", err)
 	}
 	c.accounts = make(map[contract.AccountRef]*account)
+	for _, d := range c.queue {
+		d.idx = -1
+	}
+	c.queue = nil
+	c.headChanged()
 	c.letGo, c.loads = nil, c.loads+1 // a decision read before is read again
 	c.calls = newCallIndex()
 	c.spent = make(map[string]spentEntry)
@@ -387,7 +400,9 @@ func (c *Credit) Load(ctx context.Context) error {
 		}
 		a.calls[calls[i].CallID] = &calls[i]
 		a.fresh[calls[i].CallID] = true
+		a.redueCall(calls[i].CallID)
 		c.calls.put(calls[i].Account, &calls[i])
+		c.soon(a)
 	}
 	c.writes().stored()
 	if unreadable != nil {
@@ -401,8 +416,9 @@ func (c *Credit) account(ctx context.Context, ref contract.AccountRef) (*account
 	if a, ok := c.accounts[ref]; ok && a.loaded {
 		return a, nil
 	}
-	a := &account{calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]stopOrder{},
-		told: map[string]string{}, limitStopped: map[string]bool{}, fresh: map[string]bool{}}
+	a := &account{ref: ref, calls: make(map[string]*Call), resOwn: map[string]string{}, stopping: map[string]stopOrder{},
+		told: map[string]string{}, limitStopped: map[string]bool{}, fresh: map[string]bool{},
+		callDues: map[string]*deadline{}}
 	settings, err := c.Store.Settings(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read settings of %s/%s: %w", ref.Tenant, ref.Account, err)
@@ -559,6 +575,10 @@ func (c *Credit) OnAccount(ctx context.Context, m *contract.Account) error {
 	// its state did not.
 	a.settings, a.published = s, false
 	a.parent = parent
+	a.nextPeriod = time.Time{} // its periods are worked out again from the new settings
+	for id := range a.calls {  // a limit per call may have changed
+		a.redueCall(id)
+	}
 	c.takeMoney(a, money)
 	now := time.Now()
 	// a parent's lines go out with each child's entitlement, so its children are pushed again too
@@ -738,85 +758,121 @@ func (c *Credit) callOf(callID string) (contract.AccountRef, *account, *Call, bo
 	return in.account, a, call, ok
 }
 
-// Tick drops settled calls, moves accounts whose running calls drained them into a worse state, and lets accounts
-// with budgets into their next budget period.
+// Tick handles the deadlines due at now (deadline), and nothing else: a call whose setup or settle grace ended is let
+// go, a stop due is sent (again), a call past its call_seconds limit per call is stopped, an account whose credit
+// expires or whose budget or limit period begins takes it, and every account touched, or whose evaluation bends or
+// crosses a threshold, is judged again, its deadlines set from what it was judged on.
 func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var errs []error
-	c.pruneSpent(now)
-	due := make(map[contract.AccountRef]bool)
-	for ref, a := range c.accounts {
-		// credit that expires leaves the balance when it expires, not at the account's next debit or top-up
-		if expiring(a.money) {
-			if balance, soon := c.sumOf(a.money, now); balance != a.balance || soon != a.soon {
-				a.balance, a.soon = balance, soon
-				due[ref] = true
-			}
-		}
-		if len(a.calls) == 0 {
-			// a new budget or limit period may free it: judged when one begins. Anything else that changes it (a
-			// charge, a credit, its settings) judges it as it comes.
-			if (len(a.settings.Budgets) > 0 || len(a.settings.Limits) > 0) && !now.Before(a.nextPeriod) {
-				next, err := nextPeriodOf(a, now)
-				if err != nil {
-					errs = append(errs, err)
-				}
-				a.nextPeriod = next
-				due[ref] = true
-			}
+	if !now.Before(c.pruneAt) {
+		c.pruneSpent(now)
+		c.pruneAt = now.Add(time.Hour)
+	}
+	judge := make(map[contract.AccountRef]*account)
+	for len(c.queue) > 0 && !c.queue[0].at.After(now) {
+		d := c.queue[0]
+		a := d.acct
+		if c.accounts[a.ref] != a { // an account read again since (Load)
+			c.setDeadline(d, time.Time{})
 			continue
 		}
-		for id, call := range a.calls {
-			// a call granted during a setup that never answered holds nothing past it (aheadSeconds): forget it, and
-			// an answer that comes after all starts it again
-			if call.AnsweredAt.IsZero() && call.EndedAt.IsZero() && !call.SetupUntil.IsZero() &&
-				!now.Before(call.SetupUntil) {
-				if err := c.writes().delete(ctx, *call, c.Remember); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				c.dirtyCall(call)
-				delete(a.calls, id)
-				c.letCallGo(ref)
-				c.calls.drop(id)
-				delete(a.told, id)
-				delete(a.stopping, id)
-				continue
-			}
-			if !call.EndedAt.IsZero() && (call.AnsweredAt.IsZero() || now.Sub(call.EndedAt) > c.Config.SettleGrace) {
-				if !call.AnsweredAt.IsZero() {
-					unsettled.Add(ctx, 1)
-				}
-				c.dirtyCall(call) // its call time is counted, then it is let go
-				if err := c.countCall(ctx, ref, a, call); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				if err := c.writes().delete(ctx, *call, c.Remember); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				delete(a.calls, id)
-				c.letCallGo(ref)
-				c.calls.drop(id)
-				delete(a.told, id)
-			}
+		if d.call == "" {
+			c.setDeadline(d, time.Time{}) // set again once judged
+			errs = appendErrs(errs, c.accountDueNow(a, now))
+			judge[a.ref] = a
+			continue
 		}
-		due[ref] = true
-		for _, call := range a.calls { // its calls drain the parents stamped on them too
-			if p := payerOf(a, call); p != nil {
-				due[*p] = true
+		call, ok := a.calls[d.call]
+		if !ok {
+			c.setDeadline(d, time.Time{})
+			delete(a.callDues, d.call)
+			continue
+		}
+		touched, err := c.callDueNow(ctx, a, call, now)
+		if err != nil {
+			errs = append(errs, err)
+			c.setDeadline(d, now.Add(retryAfter))
+			continue
+		}
+		c.rescheduleCall(a, d.call, now)
+		for _, ref := range touched {
+			if t := c.accounts[ref]; t != nil {
+				judge[ref] = t
 			}
 		}
 	}
-	for ref := range due {
-		errs = appendErrs(errs, c.refresh(ctx, ref, now))
-	}
-	for _, a := range c.accounts {
-		errs = appendErrs(errs, c.stopOverrun(ctx, a, now), c.stopLimited(ctx, a, now))
+	for ref, a := range judge {
+		if err := c.refresh(ctx, ref, now); err != nil {
+			errs = append(errs, err)
+			c.setDeadline(a.deadline(), now.Add(retryAfter))
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// accountDueNow takes the account's credit expiring and its next budget or limit period, at now.
+func (c *Credit) accountDueNow(a *account, now time.Time) error {
+	// credit that expires leaves the balance when it expires, not at the account's next debit or top-up
+	if expiring(a.money) {
+		if balance, soon := c.sumOf(a.money, now); balance != a.balance || soon != a.soon {
+			a.balance, a.soon = balance, soon
+			a.prep = nil // judged once the due deadlines are taken (Tick)
+		}
+	}
+	if (len(a.settings.Budgets) > 0 || len(a.settings.Limits) > 0) && !now.Before(a.nextPeriod) {
+		next, err := nextPeriodOf(a, now)
+		a.nextPeriod = next
+		a.prep = nil
+		return err
+	}
+	return nil
+}
+
+// callDueNow does what is due of a call at now, and returns the accounts it changed, to judge again.
+func (c *Credit) callDueNow(ctx context.Context, a *account, call *Call, now time.Time) ([]contract.AccountRef,
+	error) {
+	ref, id := a.ref, call.CallID
+	letGo := func() []contract.AccountRef {
+		touched := []contract.AccountRef{ref}
+		if p := payerOf(a, call); p != nil { // its call drained the parent stamped on it too
+			touched = append(touched, *p)
+		}
+		c.dirtyCall(call)
+		delete(a.calls, id)
+		c.letCallGo(ref)
+		c.calls.drop(id)
+		delete(a.told, id)
+		delete(a.stopping, id)
+		delete(a.limitStopped, id)
+		return touched
+	}
+	// a call granted during a setup that never answered holds nothing past it (aheadSeconds): forget it, and an
+	// answer that comes after all starts it again
+	if call.AnsweredAt.IsZero() && call.EndedAt.IsZero() && !call.SetupUntil.IsZero() && !now.Before(call.SetupUntil) {
+		if err := c.writes().delete(ctx, *call, c.Remember); err != nil {
+			return nil, err
+		}
+		return letGo(), nil
+	}
+	if !call.EndedAt.IsZero() {
+		if !call.AnsweredAt.IsZero() && now.Sub(call.EndedAt) <= c.Config.SettleGrace {
+			return nil, nil
+		}
+		if !call.AnsweredAt.IsZero() {
+			unsettled.Add(ctx, 1)
+		}
+		c.dirtyCall(call) // its call time is counted, then it is let go
+		if err := c.countCall(ctx, ref, a, call); err != nil {
+			return nil, err
+		}
+		if err := c.writes().delete(ctx, *call, c.Remember); err != nil {
+			return nil, err
+		}
+		return letGo(), nil
+	}
+	return nil, errors.Join(c.stopOverrun(ctx, a, call, now), c.stopLimited(ctx, a, call, now))
 }
 
 // scope is what one scope (the account, or one of its budgeted resources) can still spend, and the calls drawing on
@@ -1003,26 +1059,18 @@ func (p *prepared) change(now time.Time, was, next line, resources []string, sta
 	}
 }
 
-// DefaultHorizon is how long what evaluate found of an account stands at most while nothing changes.
-const DefaultHorizon = time.Second
-
-func (c *Credit) horizon() time.Duration {
-	if c.Config.Horizon > 0 {
-		return c.Config.Horizon
-	}
-	return DefaultHorizon
-}
-
 // changed says the credit's state changed: what evaluate found of every account is worked out again when next asked.
 // Under c.mu.
 func (c *Credit) changed() { c.prepGen++ }
 
-// dirty says what evaluate found of these accounts is worked out again when next asked; an account not held is
-// worked out when it is. Under c.mu.
+// dirty says what evaluate found of these accounts is worked out again when next asked, and judged again by the next
+// Tick at the latest (its deadline is due now until it is judged); an account not held is worked out when it is.
+// Under c.mu.
 func (c *Credit) dirty(refs ...contract.AccountRef) {
 	for _, ref := range refs {
 		if a := c.accounts[ref]; a != nil {
 			a.prep = nil
+			c.soon(a)
 		}
 	}
 }
@@ -1036,6 +1084,7 @@ func (c *Credit) dirtyCall(call *Call) {
 	if a == nil {
 		return
 	}
+	a.redueCall(call.CallID)
 	if a.parent != nil {
 		c.dirty(*a.parent)
 	}
@@ -1046,7 +1095,8 @@ func (c *Credit) dirtyCall(call *Call) {
 
 // live is what evaluate found of an account while it stands, else nil.
 func (c *Credit) live(a *account, now time.Time) *prepared {
-	if a == nil || a.prep == nil || a.prep.gen != c.prepGen || now.Before(a.prep.from) || !now.Before(a.prep.until) {
+	if a == nil || a.prep == nil || a.prep.gen != c.prepGen || now.Before(a.prep.from) ||
+		!a.prep.until.IsZero() && !now.Before(a.prep.until) {
 		return nil
 	}
 	return a.prep
@@ -1057,7 +1107,7 @@ func (c *Credit) live(a *account, now time.Time) *prepared {
 // budgets, and each budgeted resource's calls and budgets.
 func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) (*prepared,
 	error) {
-	p := &prepared{gen: c.prepGen, from: now, until: now.Add(c.horizon()), camps: map[string]*campPrep{}}
+	p := &prepared{gen: c.prepGen, from: now, camps: map[string]*campPrep{}}
 	for _, id := range resourcesOf(a) {
 		p.camps[id] = &campPrep{}
 	}
@@ -1108,8 +1158,8 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 		for _, l := range p.limits {
 			p.until = earliest(p.until, l.end)
 		}
-		// within the horizon only: a far limit's time left as a duration could overflow
-		if gone := seconds / p.growth; !a.limitOut && p.growth > 0 && gone < c.horizon().Seconds() {
+		// a far limit's time left as a duration could overflow: one past maxCrossSeconds is judged again before
+		if gone := seconds / p.growth; !a.limitOut && p.growth > 0 && gone < maxCrossSeconds {
 			p.until = earliest(p.until, now.Add(time.Duration(gone*float64(time.Second))))
 		}
 	}
@@ -1340,14 +1390,7 @@ func (c *Credit) judge(prev string, s scope, lastRate, window float64) string {
 	if s.avail <= 0 {
 		return StateExhausted
 	}
-	rate := s.maxRate
-	if rate == 0 {
-		rate = lastRate
-	}
-	if rate == 0 {
-		rate = c.Config.IdleRate
-	}
-	threshold := (s.running + 1) * rate * window
+	threshold := c.threshold(s, lastRate, window)
 	if prev == StateHealthy || prev == "" {
 		if s.lowAvail < threshold {
 			return StateLow
@@ -1358,6 +1401,19 @@ func (c *Credit) judge(prev string, s scope, lastRate, window float64) string {
 		return StateHealthy
 	}
 	return StateLow
+}
+
+// threshold is the low threshold of a scope: one more grant window for each running call and one new call, at the
+// highest running rate (with none running, the highest rate the account has seen, else IdleRate).
+func (c *Credit) threshold(s scope, lastRate, window float64) float64 {
+	rate := s.maxRate
+	if rate == 0 {
+		rate = lastRate
+	}
+	if rate == 0 {
+		rate = c.Config.IdleRate
+	}
+	return (s.running + 1) * rate * window
 }
 
 // ownState derives the account's own state and each budgeted resource's own state (never better than the
@@ -1414,6 +1470,7 @@ func (c *Credit) refresh(ctx context.Context, ref contract.AccountRef, now time.
 	if a.own != prevOwn && prevOwn != "" {
 		errs = appendErrs(errs, c.refreshChildren(ctx, ref, a.own, now))
 	}
+	c.reschedule(a, now)
 	return errors.Join(errs...)
 }
 
@@ -1448,6 +1505,7 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 			continue
 		}
 		errs = appendErrs(errs, c.push(ctx, childRef, child, worse(child.own, parentOwn), acct.avail, now))
+		c.reschedule(child, now)
 	}
 	return errors.Join(errs...)
 }
@@ -1551,8 +1609,9 @@ func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[s
 			return
 		}
 		after := effective(call.Resources)
-		if after != StateExhausted {
+		if _, ok := a.stopping[id]; ok && after != StateExhausted {
 			delete(a.stopping, id)
+			a.redueCall(id)
 		}
 		before, told := a.told[id]
 		if !told {
@@ -1585,6 +1644,7 @@ func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[s
 				order.sent = now
 			}
 			a.stopping[id] = order
+			a.redueCall(id)
 		case after == StateLow && before == StateHealthy:
 			errs = appendErrs(errs, c.Out.Command(ctx, call.Account, id, CmdGrantRequired, "credit_low"))
 		}
@@ -1619,30 +1679,19 @@ type stopOrder struct {
 	sent    time.Time // when the stop was last sent; zero while not sent yet
 }
 
-// stopOverrun stops the account's calls whose state is exhausted once the grant that covered them has run out, and
-// sends the stop again every StopAgain to a call that still runs.
-func (c *Credit) stopOverrun(ctx context.Context, a *account, now time.Time) error {
-	var errs []error
-	for id, order := range a.stopping {
-		call, ok := a.calls[id]
-		if !ok || !call.EndedAt.IsZero() {
-			delete(a.stopping, id)
-			continue
-		}
-		if order.covered && call.GrantedUntil.After(now) {
-			continue
-		}
-		if !order.sent.IsZero() && now.Sub(order.sent) < StopAgain {
-			continue
-		}
-		if err := c.Out.Command(ctx, call.Account, id, CmdStop, order.reason); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		order.sent = now
-		a.stopping[id] = order
+// stopOverrun stops a call of the account whose state is exhausted once the grant that covered it has run out, and
+// sends the stop again every StopAgain while the call still runs.
+func (c *Credit) stopOverrun(ctx context.Context, a *account, call *Call, now time.Time) error {
+	order, ok := a.stopping[call.CallID]
+	if !ok || order.covered && call.GrantedUntil.After(now) || !order.sent.IsZero() && now.Sub(order.sent) < StopAgain {
+		return nil
 	}
-	return errors.Join(errs...)
+	if err := c.Out.Command(ctx, call.Account, call.CallID, CmdStop, order.reason); err != nil {
+		return err
+	}
+	order.sent = now
+	a.stopping[call.CallID] = order
+	return nil
 }
 
 var stateRank = map[string]int{"": 0, StateHealthy: 0, StateLow: 1, StateExhausted: 2}

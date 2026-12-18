@@ -39,6 +39,8 @@ type CallLines interface {
 	// (its lines keep waiting for its answer or end).
 	Waiting(ctx context.Context, before time.Time) ([]string, error)
 	Noticed(ctx context.Context, callID string) error
+	// FirstWaiting is when the earliest call still listed began waiting; false with none.
+	FirstWaiting(ctx context.Context) (time.Time, bool, error)
 }
 
 // RedisCallLines keeps each call's lines in the hash Prefix+"call:"+callID: field "duration", one field
@@ -262,6 +264,16 @@ func (r *RedisCallLines) EndedUnanswered(ctx context.Context, callID string) (bo
 func (r *RedisCallLines) Waiting(ctx context.Context, before time.Time) ([]string, error) {
 	return r.Client.Do(ctx, r.Client.B().Zrangebyscore().Key(r.waitingKey()).Min("-inf").
 		Max(strconv.FormatInt(before.Unix(), 10)).Build()).AsStrSlice()
+}
+
+// FirstWaiting implements CallLines.
+func (r *RedisCallLines) FirstWaiting(ctx context.Context) (time.Time, bool, error) {
+	first, err := r.Client.Do(ctx, r.Client.B().Zrange().Key(r.waitingKey()).Min("0").Max("0").Withscores().
+		Build()).AsZScores()
+	if err != nil || len(first) == 0 {
+		return time.Time{}, false, err
+	}
+	return time.Unix(int64(first[0].Score), 0), true, nil
 }
 
 // Noticed implements CallLines.

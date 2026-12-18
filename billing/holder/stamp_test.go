@@ -459,7 +459,7 @@ func TestLinesWaitingForAnAnswerAreToldOnceThenPricedByIt(t *testing.T) {
 	}
 	now := time.Now()
 	for _, at := range []time.Time{now, now.Add(2 * time.Hour), now.Add(3 * time.Hour)} {
-		if err := h.noticeWaiting(t.Context(), at); err != nil {
+		if _, err := h.noticeWaiting(t.Context(), at); err != nil {
 			t.Fatal(err)
 		}
 	}

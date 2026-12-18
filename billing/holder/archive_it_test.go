@@ -128,7 +128,7 @@ func TestHolderArchivesAQuietCallAndBringsItBackForALateLine(t *testing.T) {
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: prefix},
 				Out:   running(t, &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle})},
-			TickEvery: 100 * time.Millisecond, Conn: nc,
+			Conn:  nc,
 			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
 			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 100 * time.Millisecond, Archive: archive}
@@ -172,10 +172,10 @@ func TestHolderArchivesAQuietCallAndBringsItBackForALateLine(t *testing.T) {
 	}
 
 	// still busy within the window; quiet past it: its evidence moves to the archive
-	if moved, err := archive.Sweep(ctx, time.Now()); err != nil || moved != 0 {
+	if moved, _, err := archive.Sweep(ctx, time.Now()); err != nil || moved != 0 {
 		t.Fatalf("a busy call was archived: %d, %v", moved, err)
 	}
-	if moved, err := archive.Sweep(ctx, time.Now().Add(2*time.Hour)); err != nil || moved != 1 {
+	if moved, _, err := archive.Sweep(ctx, time.Now().Add(2*time.Hour)); err != nil || moved != 1 {
 		t.Fatalf("archived %d calls (%v), want 1", moved, err)
 	}
 	for _, key := range append([]string{"stamp:" + call, "call:" + call, "sheets:" + call, "applied:" + call,

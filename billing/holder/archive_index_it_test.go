@@ -69,7 +69,7 @@ func TestArchivedCallsAreListedSoNewCallsReadNoArchive(t *testing.T) {
 	if err := a.Touch(ctx, quiet, now.Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := a.Sweep(ctx, now); err != nil || moved != 1 {
+	if moved, _, err := a.Sweep(ctx, now); err != nil || moved != 1 {
 		t.Fatalf("sweep moved %d, %v; want the quiet call", moved, err)
 	}
 

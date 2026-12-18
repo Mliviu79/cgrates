@@ -374,6 +374,7 @@ func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *a
 // prepTake changes what evaluate found of a call's account, and of the parent that pays its wholesale part, by what
 // a grant changed of the call, so the next decision reads them without going over every call again. Under c.mu.
 func (c *Credit) prepTake(a *account, was, next *Call, known bool, now time.Time) {
+	a.redueCall(next.CallID) // its grant moves its deadlines
 	var wasEstimate, wasHeld line
 	if known {
 		wasEstimate, wasHeld = c.estimateLine(a, was, now), was.heldLine(now)

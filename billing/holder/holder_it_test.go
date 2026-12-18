@@ -126,7 +126,7 @@ func TestHolderAppliesTheStreamOnceAndReplays(t *testing.T) {
 			Credit: &Credit{Config: testCreditConfig, Engine: eng, Parents: parents,
 				Store: &RedisCredit{Client: rc, Prefix: positions.Prefix},
 				Out:   running(t, &NATSPublisher{Conn: nc, JS: js, Entitlements: entitle})},
-			TickEvery: 100 * time.Millisecond, Conn: nc,
+			Conn:  nc,
 			Lease: &Lease{KV: kv, Holder: name, TTL: 3 * time.Second},
 			Log:   slog.New(slog.NewTextHandler(log, nil)), CallTimeout: 5 * time.Second,
 			MaxBackoff: 100 * time.Millisecond}

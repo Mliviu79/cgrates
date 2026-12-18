@@ -74,6 +74,16 @@ func (f *fakeCallLines) Waiting(_ context.Context, before time.Time) ([]string, 
 	return out, nil
 }
 
+func (f *fakeCallLines) FirstWaiting(context.Context) (time.Time, bool, error) {
+	var first time.Time
+	for _, at := range f.waiting {
+		if first.IsZero() || at.Before(first) {
+			first = at
+		}
+	}
+	return first, !first.IsZero(), nil
+}
+
 func (f *fakeCallLines) Noticed(_ context.Context, callID string) error {
 	delete(f.waiting, callID)
 	return nil

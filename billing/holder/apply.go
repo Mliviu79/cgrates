@@ -417,7 +417,7 @@ func applyLine(ctx context.Context, pr pricing, m *contract.Usage, payers []paye
 			return nil, fmt.Errorf("read the call's models: %w", err)
 		}
 		for _, model := range models {
-			charges, err := chargeMinutes(ctx, pr, payers, &duration, &model)
+			charges, err := chargeMinutes(ctx, pr, payers, m.LineID, &duration, &model)
 			if err != nil {
 				return nil, err
 			}
@@ -462,7 +462,7 @@ func applyLine(ctx context.Context, pr pricing, m *contract.Usage, payers []paye
 		return nil, fmt.Errorf("record the call's model: %w", err)
 	}
 	if duration != nil {
-		charges, err := chargeMinutes(ctx, pr, payers, duration, m)
+		charges, err := chargeMinutes(ctx, pr, payers, m.LineID, duration, m)
 		if err != nil {
 			return nil, err
 		}
@@ -643,8 +643,18 @@ func chargeItem(ctx context.Context, pr pricing, payers []payer, m *contract.Usa
 // chargeMinutes prices the call's duration at a model's per-minute row, once per call and model (the key). The
 // model's line says who paid for it: a model on the tenant's own key adds nothing to take. The card decides what a
 // minute of each model costs: a model it has no per-minute row for (a carrier's seconds, say) adds nothing.
-func chargeMinutes(ctx context.Context, pr pricing, payers []payer, duration,
+// The minutes are the duration's whichever line brings them (the duration line, or a model's line after it, every one
+// of which asks for them again): they are taken as of when the duration line was applied, so a replay that reaches
+// their key from another line, or in another order, makes the same charge.
+func chargeMinutes(ctx context.Context, pr pricing, payers []payer, lineID string, duration,
 	model *contract.Usage) ([]contract.Charge, error) {
+	if duration.LineID != lineID {
+		applied, _, err := pr.st.Cards.Applied(ctx, pr.callID, duration.LineID, pr.applied)
+		if err != nil {
+			return nil, fmt.Errorf("read when the duration %s was applied: %w", duration.LineID, err)
+		}
+		pr.applied = applied
+	}
 	item := *duration
 	item.Role, item.Provider, item.Model, item.KeyOwner = model.Role, model.Provider, model.Model, model.KeyOwner
 	out := make([]contract.Charge, 0, len(payers))

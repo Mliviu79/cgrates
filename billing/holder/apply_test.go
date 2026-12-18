@@ -753,3 +753,35 @@ func TestADebitTellingPartOfWhatItTookMissesEvidence(t *testing.T) {
 		})
 	}
 }
+
+// A model's minutes are the call's duration's: whichever line brings them, first or again, they carry the time the
+// duration line was applied, so a replay reaching their key from another line or in another order charges the same.
+func TestModelMinutesCarryTheDurationsAppliedTime(t *testing.T) {
+	eng := &fakeEngine{cost: 0.01}
+	s := stMethod(contract.MethodMinute)
+	clock := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return clock }
+	durationAt := clock
+	if _, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, "usage_call_seconds.json")); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"usage.json", "usage_rated.json"} {
+		clock = clock.Add(time.Duration(i+1) * time.Minute)
+		charges, err := apply(t.Context(), eng, s, decodeFixture(t, contract.SubjectUsage, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		minutes := 0
+		for _, c := range charges {
+			if c.Key == "01JF8Z5Q3T/call_seconds/llm/gpt-4o-mini" {
+				minutes++
+				if !c.AppliedAt.Equal(durationAt) {
+					t.Fatalf("%s: minutes applied at %v, the duration at %v", name, c.AppliedAt, durationAt)
+				}
+			}
+		}
+		if minutes != 1 {
+			t.Fatalf("%s: %d minute charges", name, minutes)
+		}
+	}
+}

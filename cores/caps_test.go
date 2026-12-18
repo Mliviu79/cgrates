@@ -193,11 +193,11 @@ func TestNewCapsGOBBiRPCCodec(t *testing.T) {
 	conn := new(mockConn)
 	cr := engine.NewCaps(0, utils.MetaBusy)
 	anz := &analyzers.AnalyzerService{}
-	exp := birpc.NewGobBirpcCodec(conn)
+	var exp birpc.BirpcCodec = gobBirpcCodec{birpc.NewGobBirpcCodec(conn)}
 	if r := newCapsBiRPCGOBCodec(conn, cr, nil); !reflect.DeepEqual(r, exp) {
 		t.Errorf("Expected: %v ,received:%v", exp, r)
 	}
-	exp = analyzers.NewAnalyzerBiRPCCodec(birpc.NewGobBirpcCodec(conn), anz, rpcclient.BiRPCGOB, utils.Local, utils.Local)
+	exp = analyzers.NewAnalyzerBiRPCCodec(gobBirpcCodec{birpc.NewGobBirpcCodec(conn)}, anz, rpcclient.BiRPCGOB, utils.Local, utils.Local)
 	if r := newCapsBiRPCGOBCodec(conn, cr, anz); !reflect.DeepEqual(r, exp) {
 		t.Errorf("Expected: %v ,received:%v", exp, r)
 	}

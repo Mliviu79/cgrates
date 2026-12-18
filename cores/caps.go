@@ -23,7 +23,7 @@ type conn interface {
 }
 
 func newCapsGOBCodec(conn conn, caps *engine.Caps, anz *analyzers.AnalyzerService) (r birpc.ServerCodec) {
-	r = newCapsServerCodec(birpc.NewServerCodec(conn), caps)
+	r = newCapsServerCodec(gobServerCodec{birpc.NewServerCodec(conn)}, caps)
 	if anz != nil {
 		from := conn.RemoteAddr()
 		var fromstr string
@@ -94,7 +94,7 @@ func (c *capsServerCodec) WriteResponse(r *birpc.Response, x any) error {
 func (c *capsServerCodec) Close() error { return c.sc.Close() }
 
 func newCapsBiRPCGOBCodec(conn conn, caps *engine.Caps, anz *analyzers.AnalyzerService) (r birpc.BirpcCodec) {
-	r = newCapsBiRPCCodec(birpc.NewGobBirpcCodec(conn), caps)
+	r = newCapsBiRPCCodec(gobBirpcCodec{birpc.NewGobBirpcCodec(conn)}, caps)
 	if anz != nil {
 		from := conn.RemoteAddr()
 		var fromstr string

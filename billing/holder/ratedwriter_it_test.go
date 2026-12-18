@@ -119,6 +119,21 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	publish(rated("bad", map[string]any{utils.CGRID: "x", utils.Usage: "not a duration"}), // one bad record of an outcome
 		rated("long", record("c", strings.Repeat("t", 100), 0.1)), // longer than cdrs.tenant
 		rated("d-1", record("d", "r-acme", 0.1)))
+	// a record with what its debit took from each balance: applied again after Redis lost its last writes, the balances
+	// read with it may be others (debits of later lines kept), and that is no conflict; another split is
+	spent := func(balances ...[3]any) map[string]any {
+		r := record("e", "r-acme", 0.5)
+		var bs []map[string]any
+		for _, b := range balances {
+			bs = append(bs, map[string]any{"ID": b[0], "Type": utils.MetaMonetary, "Initial": b[1], "Value": b[2]})
+		}
+		r[utils.CostDetails] = map[string]any{"Cost": 0.5, "AccountSummary": map[string]any{"Tenant": "r-acme",
+			"AccountID": "acc-1", "BalanceSummaries": bs}}
+		return r
+	}
+	publish(rated("e-1", spent([3]any{"main", 10.0, 9.5})))
+	publish(rated("e-2", spent([3]any{"main", 8.25, 7.75})))                              // the same debit, later balances
+	publish(rated("e-3", spent([3]any{"main", 10.0, 9.8}, [3]any{"credit:x", 1.0, 0.7}))) // another split: a conflict
 	// an outcome that is not one: refused whole under its message id
 	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcomes, Data: []byte("{"),
 		Header: nats.Header{jetstream.MsgIDHeader: []string{"outcomes/broken"}}}); err != nil {
@@ -156,14 +171,14 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	}
 	cancel()
 	<-done
-	if n := count(`SELECT count(*) FROM cdrs`); n != 3 {
-		t.Errorf("%d records written, want 3 (a, b, d)", n)
+	if n := count(`SELECT count(*) FROM cdrs`); n != 4 {
+		t.Errorf("%d records written, want 4 (a, b, d, e)", n)
 	}
 	if n := count(`SELECT count(*) FROM cdrs WHERE origin_id = 'a' AND cost = 0.5`); n != 1 {
 		t.Errorf("record a: %d as first sent, want 1", n)
 	}
-	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 1 {
-		t.Errorf("%d conflicts, want 1 (a with another cost, kept once however often it comes)", n)
+	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 2 {
+		t.Errorf("%d conflicts, want 2 (a with another cost, kept once however often it comes; e split otherwise)", n)
 	}
 	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long', 'outcomes/broken')`); n != 3 {
 		t.Errorf("%d rejected, want 3 (not an event, too long a tenant, not an outcome)", n)

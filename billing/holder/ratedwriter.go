@@ -47,10 +47,19 @@ var ratedColumns = []string{"cgrid", "run_id", "origin_host", "source", "origin_
 	"category", "account", "subject", "destination", "setup_time", "answer_time", "usage", "extra_fields",
 	"cost_source", "cost", "cost_details", "extra_info", "created_at"}
 
-// ratedBillingFields are what a record's money is: two records of one CGRID and run that differ in one conflict.
-const ratedBillingFields = `(t.tenant, t.account, t.subject, t.category, t.destination, t.request_type, t.usage,
-	t.cost, t.answer_time, t.cost_details->'AccountSummary') IS DISTINCT FROM (c.tenant, c.account, c.subject,
-	c.category, c.destination, c.request_type, c.usage, c.cost, c.answer_time, c.cost_details->'AccountSummary')`
+// ratedBillingFields are what a record's money is: two records of one CGRID and run that differ in one conflict. Of
+// its account summary that is what the debit took from each balance, not the balances read with it: a line applied
+// again after Redis lost its last writes reads balances other lines' kept debits moved since.
+var ratedBillingFields = `(t.tenant, t.account, t.subject, t.category, t.destination, t.request_type, t.usage,
+	t.cost, t.answer_time, ` + ratedDebits("t") + `) IS DISTINCT FROM (c.tenant, c.account, c.subject,
+	c.category, c.destination, c.request_type, c.usage, c.cost, c.answer_time, ` + ratedDebits("c") + `)`
+
+// ratedDebits is, for the record of table alias, what its debit took from each balance of its account summary, by
+// balance id (Initial less Value).
+func ratedDebits(alias string) string {
+	return `(SELECT jsonb_object_agg(b->>'ID', round((b->>'Initial')::numeric - (b->>'Value')::numeric, 9))
+	FROM jsonb_array_elements(` + alias + `.cost_details->'AccountSummary'->'BalanceSummaries') b)`
+}
 
 // PrepareRated makes the writer's own tables beside cdrs; writers starting together make them once.
 func PrepareRated(ctx context.Context, pool *pgxpool.Pool) error {

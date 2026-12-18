@@ -142,11 +142,8 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 		r.hints.put(acc, hintOf(next))
 		pr.applied, pr.first = at, true
 		pr.st.debited(contract.AccountRef{Tenant: p.tenant, Account: p.account}, moneyOfSummary(out.AccountSummary, p.tenant, p.account))
-		c := chargeOf(m, tenantAccount{p.tenant, p.account}, key, at, true, out.Cost, debitsOfSummary(out.AccountSummary))
-		c.EvidenceMissing = !debitsAddUpTo(c.Debits, c.Cost)
-		keepRecord(pr.eng, m, c, id, out.AccountSummary)
-		stampPriced(&c, p)
-		withAdjustment(&c, adjustment)
+		c := finalCharge(pr.eng, m, p, key, id, at, true, true, out.Cost, debitsOfSummary(out.AccountSummary),
+			out.AccountSummary, adjustment)
 		pr.read = &firstRead{key: key, paid: &c}
 		return true, nil
 	}

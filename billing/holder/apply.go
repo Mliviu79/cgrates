@@ -815,8 +815,7 @@ func finishPriced(ctx context.Context, pr pricing, m *contract.Usage, p payer, k
 	ref := contract.AccountRef{Tenant: p.tenant, Account: p.account}
 	debited := func(known Money) { pr.st.debited(ref, known) }
 	var c contract.Charge
-	c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited, tier)
-	stampPriced(&c, p)
+	c, err = rate(ctx, pr.eng, m, billionths, p, sheet.id, key, pr.applied, bill, debited, tier, adjustment)
 	if err != nil && errors.Is(err, errRefused) {
 		if c.Key != "" {
 			c.Partial = true
@@ -847,24 +846,26 @@ func finishPriced(ctx context.Context, pr pricing, m *contract.Usage, p payer, k
 	if err := count(ctx); err != nil {
 		return contract.Charge{}, err
 	}
-	withAdjustment(&c, adjustment)
 	pr.st.took(c)
 	return c, nil
 }
 
-// stampPriced says on a charge the card version and the layer it was priced at. Every path that prices a charge
-// stamps it here, so a line charged on the conditional path and the same line replayed on the normal one publish the
-// same charge.
-func stampPriced(c *contract.Charge, p payer) {
-	c.CardVersion = p.card
-	c.Layer = p.layer
-}
-
-// withAdjustment says on a charge the adjustment its accumulation made, if any.
-func withAdjustment(c *contract.Charge, adjustment *big.Rat) {
-	if adjustment.Sign() != 0 {
+// finalCharge is the one place a charge is made, whichever path priced and took it (the normal path, the conditional
+// debit, a line only rated): what it cost and took, the card version and layer it was priced at, the adjustment its
+// accumulation made, and its rated record. A line charged on one path and replayed on another publishes the same
+// charge. debited says the engine took it (debits and summary are then its answer).
+func finalCharge(eng Engine, m *contract.Usage, p payer, key, sheetID string, applied time.Time, billed, debited bool,
+	cost float64, debits []contract.Debit, summary *engine.AccountSummary, adjustment *big.Rat) contract.Charge {
+	c := chargeOf(m, tenantAccount{p.tenant, p.account}, key, applied, billed, cost, debits)
+	if debited {
+		c.EvidenceMissing = !debitsAddUpTo(debits, c.Cost)
+	}
+	c.CardVersion, c.Layer = p.card, p.layer
+	if adjustment != nil && adjustment.Sign() != 0 {
 		c.Adjustment = contract.Decimal(fixedString(adjustment, RoundingDecimals))
 	}
+	keepRecord(eng, m, c, sheetID, summary)
+	return c
 }
 
 // rate takes a line's amount for a payer. A billed line is one exact debit in the engine (APIerSv1.DebitAmount),
@@ -873,24 +874,19 @@ func withAdjustment(c *contract.Charge, adjustment *big.Rat) {
 // The debit judges which credits are spendable at applied, when the line is applied, never when the usage happened:
 // a late line spends what is spendable now, never a credit whose period has closed.
 // debited is told what the debit left the account with (nil when it did not tell: answered from its record).
-func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, tenant, account, sheetID,
-	key string, applied time.Time, bill bool, debited func(Money), tier *optionalTier) (contract.Charge, error) {
+func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, p payer, sheetID, key string,
+	applied time.Time, bill bool, debited func(Money), tier *optionalTier, adjustment *big.Rat) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	amount := float64(billionths) / amountScale
-	to := tenantAccount{tenant, account}
 	if !billed || billionths == 0 {
-		c := chargeOf(m, to, key, applied, billed, amount, nil)
-		keepRecord(eng, m, c, sheetID, nil)
-		return c, nil
+		return finalCharge(eng, m, p, key, sheetID, applied, billed, false, amount, nil, nil, adjustment), nil
 	}
-	cost, debits, summary, err := debitAmount(ctx, eng, tenant, account, key, m.Dimension, amount, applied, debited, tier)
+	cost, debits, summary, err := debitAmount(ctx, eng, p.tenant, p.account, key, m.Dimension, amount, applied,
+		debited, tier)
 	if err != nil {
 		return contract.Charge{}, err
 	}
-	c := chargeOf(m, to, key, applied, true, cost, debits)
-	c.EvidenceMissing = !debitsAddUpTo(debits, c.Cost)
-	keepRecord(eng, m, c, sheetID, summary)
-	return c, nil
+	return finalCharge(eng, m, p, key, sheetID, applied, true, true, cost, debits, summary, adjustment), nil
 }
 
 // debitAmount takes amount from the account once per key (APIerSv1.DebitAmount) and returns what it cost, what it

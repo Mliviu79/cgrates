@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -229,5 +230,48 @@ func TestALabelCountsButNeedsNoRoom(t *testing.T) {
 	}
 	if plan.TotalUsage() != 3 || capped.TotalUsage() != 3 {
 		t.Fatalf("plan %v cap %v, want both 3", plan.TotalUsage(), capped.TotalUsage())
+	}
+}
+
+// Claims naming their resources (OptsResourcesProfileIDs) take the same lines as matched ones, still pass the
+// profiles' filters, and leave nothing cached per session: no event's match, no index looked up for its usage id.
+func TestClaimsNamingTheirResourcesTakeTheSameLines(t *testing.T) {
+	rS := linesService(t)
+	var mu sync.Mutex
+	var won []string
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Go(func() {
+			call := fmt.Sprintf("named-%d", i)
+			ev := lineClaim("p1", fmt.Sprintf("acc%d", i), call, true)
+			ev.APIOpts[utils.OptsResourcesProfileIDs] = []string{fmt.Sprintf("acc%d", i), "parent"}
+			var reply string
+			if rS.V1AllocateResources(context.Background(), ev, &reply) == nil {
+				mu.Lock()
+				won = append(won, call)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if len(won) != 1 {
+		t.Fatalf("%d named claims got the parent's last line (%v), want exactly 1", len(won), won)
+	}
+	for i := range 10 {
+		if _, has := Cache.Get(utils.CacheEventResources, fmt.Sprintf("named-%d", i)); has {
+			t.Fatalf("named-%d left its match cached", i)
+		}
+	}
+	for _, key := range Cache.GetItemIDs(utils.CacheResourceFilterIndexes, "") {
+		if strings.Contains(key, "named-") {
+			t.Fatalf("index %s looked up for a named claim", key)
+		}
+	}
+	// a named resource whose filters the event does not pass is not taken
+	ev := lineClaim("p2", "acc0", "named-x", true)
+	ev.APIOpts[utils.OptsResourcesProfileIDs] = []string{"parent"}
+	var reply string
+	if err := rS.V1AllocateResources(context.Background(), ev, &reply); err != utils.ErrNotFound {
+		t.Fatalf("claim of a resource its filters refuse: %v, want %v", err, utils.ErrNotFound)
 	}
 }

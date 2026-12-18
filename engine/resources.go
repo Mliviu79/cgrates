@@ -761,7 +761,14 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 		utils.MetaOpts: ev.APIOpts,
 	}
 	var itemIDs []string
-	if x, ok := Cache.Get(utils.CacheEventResources, evUUID); ok { // The ResourceIDs were cached as utils.StringSet{"resID":bool}
+	var named bool // the event names its profiles: nothing is matched by index nor cached for it
+	if itemIDs, err = utils.GetStringSliceOpts(ev, nil, utils.OptsResourcesProfileIDs); err != nil {
+		return nil, err
+	}
+	if named = len(itemIDs) != 0; named {
+		itemIDs = slices.Sorted(slices.Values(itemIDs)) // locked in sorted order, as matched ones are
+		itemIDs = slices.Compact(itemIDs)
+	} else if x, ok := Cache.Get(utils.CacheEventResources, evUUID); ok { // The ResourceIDs were cached as utils.StringSet{"resID":bool}
 		if x == nil {
 			return nil, utils.ErrNotFound
 		}
@@ -862,6 +869,9 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 			rs = rs[:i+1]
 			break
 		}
+	}
+	if named {
+		return
 	}
 	if err = Cache.Set(utils.CacheEventResources, evUUID, itemIDs, nil, true, ""); err != nil {
 		rs.unlock()

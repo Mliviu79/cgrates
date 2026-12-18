@@ -123,13 +123,18 @@ func (l *EngineLines) configured(ctx context.Context, chain []contract.AccountRe
 	return nil
 }
 
-// claimEvent names every account of chain.
+// claimEvent names every account of chain, and its resources: the engine takes them by id rather than looking the
+// session's usage id up in its filter indexes, which misses for every new session and is read under a lock every
+// tenant's matches share, and keeps no match cached per session.
 func claimEvent(chain []contract.AccountRef, session string, opts map[string]any) *utils.CGREvent {
 	event := make(map[string]any, len(chain))
+	ids := make([]string, 0, 2*len(chain))
 	for _, a := range chain {
 		event[linesField(a)] = "1"
+		ids = append(ids, linesID(a), planID(a))
 	}
 	opts[utils.OptsResourcesUsageID] = linesUsage(chain[0], session)
+	opts[utils.OptsResourcesProfileIDs] = ids
 	return &utils.CGREvent{Tenant: linesTenant, ID: linesUsage(chain[0], session), Event: event, APIOpts: opts}
 }
 

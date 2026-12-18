@@ -2917,7 +2917,7 @@ var CGROptionsSet = NewStringSet([]string{OptsSessionsTTL,
 	OptsRoutesProfileCount, OptsDispatchersProfilesCount, OptsAttributesProfileRuns,
 	OptsAttributesProfileIgnoreFilters, OptsStatsProfileIDs, OptsStatsProfileIgnoreFilters,
 	OptsThresholdsProfileIDs, OptsThresholdsProfileIgnoreFilters, OptsResourcesUsageID, OptsResourcesUsageTTL,
-	OptsResourcesUnits, OptsResourcesAllMatched, OptsResourcesLabels, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
+	OptsResourcesUnits, OptsResourcesAllMatched, OptsResourcesLabels, OptsResourcesProfileIDs, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
 	OptsStatS, OptsRALs, OptsRerate, OptsRefund, MetaAccountID})
 
 // EventExporter metrics
@@ -2976,6 +2976,9 @@ const (
 	// with the units, joined by commas, or empty when none is: a call past its plan's lines is told apart from one
 	// within them, as the line it took.
 	OptsResourcesLabels = "*rsLabels"
+	// OptsResourcesProfileIDs names the resource profiles an event takes, as ThresholdS's *thdProfileIDs does: they
+	// are matched by their filters alone, without the filter indexes or the event's cached match.
+	OptsResourcesProfileIDs = "*rsProfileIDs"
 
 	// IPs
 	OptsIPsAllocationID = "*ipAllocationID"

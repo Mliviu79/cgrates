@@ -118,6 +118,9 @@ func (h *Holder) Run(ctx context.Context) error {
 	h.Log.Info("lease taken", "holder", h.Lease.Holder, "generation", rev)
 	h.forget() // what an earlier lease of this process read may have been changed by another holder since
 	runCtx, cancel := context.WithCancelCause(ctx)
+	h.estimates.mu.Lock()
+	h.estimates.life = runCtx // background price asks end with the run
+	h.estimates.mu.Unlock()
 	defer cancel(nil)
 	kept := make(chan struct{})
 	go func() {

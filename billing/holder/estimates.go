@@ -31,6 +31,9 @@ type rateCache struct {
 	mu     sync.Mutex
 	m      map[string]*keptRate
 	asking int // background asks under way (maxEstimateAsks)
+	// life ends the background asks: the holder's run (Holder.Run sets it before anything asks); nil leaves each ask
+	// to its own timeout
+	life context.Context
 }
 
 type keptRate struct {
@@ -58,7 +61,11 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 		if !k.asking && now.Sub(k.at) >= EstimateFresh && r.asking < maxEstimateAsks {
 			k.asking = true
 			r.asking++
-			go r.ask(context.WithoutCancel(ctx), key, price)
+			life := r.life
+			if life == nil {
+				life = context.WithoutCancel(ctx)
+			}
+			go r.ask(life, key, price)
 		}
 	}
 	r.mu.Unlock()

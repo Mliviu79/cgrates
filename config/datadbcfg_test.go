@@ -676,3 +676,32 @@ func TestDataDBOptsToTransCacheOpts(t *testing.T) {
 		})
 	}
 }
+
+// The prefixes a money condition may name are read, kept apart from the JSON they came from, cloned and told back; an
+// empty list is none.
+func TestDataDbCfgMoneyConditionPrefixes(t *testing.T) {
+	cfg := NewDefaultCGRConfig().DataDbCfg()
+	if cfg.Opts.RedisMoneyCondPrefixes != nil {
+		t.Fatalf("default %v, want none", cfg.Opts.RedisMoneyCondPrefixes)
+	}
+	in := []string{"billing_holder:"}
+	if err := cfg.Opts.loadFromJSONCfg(&DBOptsJson{RedisMoneyCondPrefixes: &in}); err != nil {
+		t.Fatal(err)
+	}
+	in[0] = "changed"
+	cln := cfg.Clone()
+	cfg.Opts.RedisMoneyCondPrefixes[0] = "changed too"
+	if got := cln.Opts.RedisMoneyCondPrefixes; !reflect.DeepEqual(got, []string{"billing_holder:"}) {
+		t.Fatalf("clone %v", got)
+	}
+	opts := cln.AsMapInterface()[utils.OptsCfg].(map[string]any)
+	if got := opts[utils.RedisMoneyCondPrefixesCfg]; !reflect.DeepEqual(got, []string{"billing_holder:"}) {
+		t.Fatalf("told %v", got)
+	}
+	if err := cln.Opts.loadFromJSONCfg(&DBOptsJson{RedisMoneyCondPrefixes: &[]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if cln.Opts.RedisMoneyCondPrefixes != nil {
+		t.Fatalf("an empty list kept %v, want none", cln.Opts.RedisMoneyCondPrefixes)
+	}
+}

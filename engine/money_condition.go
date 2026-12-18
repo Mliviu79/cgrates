@@ -17,8 +17,9 @@ import (
 // otherwise, and nothing is written). The engine gives no meaning to the keys or the values: a caller keeps its own
 // state in step with the money it took, so a crash between the two cannot leave one without the other.
 // A conditional write needs a fence (utils.OptsMoneyFence) whose key is under an allowed prefix and that no write of
-// the condition names: only the caller holding it writes its keys. The engine's RPC is otherwise trusted as it is for
-// every money request (any caller that reaches it can debit or top up any account).
+// the condition names. The fence orders the writers that share it (a holder and the one that replaces it); it does
+// not tie keys to a caller: the engine's RPC is trusted as it is for every money request (any caller that reaches it
+// can debit or top up any account).
 type MoneyCondition struct {
 	Checks []KeyCheck
 	Writes []KeyWrite
@@ -52,6 +53,10 @@ const (
 	WritePersist             = "persist"                // Key no longer expires
 )
 
+// stepType is the Redis type a step needs its key to have (or not to exist): none for a step that needs no type.
+var stepType = map[string]string{CheckFieldAbsent: "hash", CheckFieldEquals: "hash", CheckFieldEqualsOrAbsent: "hash",
+	WriteHashSet: "hash", WriteSetAdd: "set", WriteSet: "string"}
+
 // maxMoneyConditionSteps bounds the checks and writes of one condition.
 const maxMoneyConditionSteps = 64
 
@@ -64,14 +69,43 @@ type moneyConditioner interface {
 // moneyConditionPrefixes implements moneyConditioner.
 func (rs *RedisStorage) moneyConditionPrefixes() []string { return rs.moneyCondPrefixes }
 
-// engineKeyPrefixes are prefixes of the engine's own money keys: an allowed prefix that one of them starts with would
-// let a condition write the engine's own state.
-var engineKeyPrefixes = []string{utils.AccountPrefix, redisAccountVersionPrefix, redisMoneyRecordPrefix}
+// setMoneyConditionPrefixes sets the prefixes a money condition may name (data_db.opts.redisMoneyConditionPrefixes).
+// It refuses an empty prefix and one that overlaps a key prefix of the engine's own (either a prefix of the other):
+// a condition could otherwise write the engine's accounts, money records or any other state it keeps.
+func (rs *RedisStorage) setMoneyConditionPrefixes(prefixes []string) error {
+	for _, p := range prefixes {
+		if p == utils.EmptyString {
+			return fmt.Errorf("data_db.opts.%s: an empty prefix", utils.RedisMoneyCondPrefixesCfg)
+		}
+		for _, own := range engineKeyPrefixes() {
+			if strings.HasPrefix(own, p) || strings.HasPrefix(p, own) {
+				return fmt.Errorf("data_db.opts.%s: %q overlaps the engine's own keys %q",
+					utils.RedisMoneyCondPrefixesCfg, p, own)
+			}
+		}
+	}
+	rs.moneyCondPrefixes = slices.Clone(prefixes)
+	return nil
+}
+
+// engineKeyPrefixes are the prefixes of the keys the engine keeps in its DataDB.
+func engineKeyPrefixes() []string {
+	own := []string{utils.AccountPrefix, redisAccountVersionPrefix, redisMoneyRecordPrefix, utils.ActionPlanPrefix,
+		utils.AccountActionPlansPrefix, utils.ActionTriggerPrefix, utils.ActionPrefix, utils.SharedGroupPrefix,
+		utils.VersionPrefix, utils.TBLVersions, utils.LoadIDPrefix, utils.SessionsBackupPrefix}
+	for _, p := range utils.CacheInstanceToPrefix {
+		own = append(own, p)
+	}
+	return own
+}
 
 // checkMoneyCondition refuses a condition the DataDB cannot store or a request cannot send: it needs a
 // moneyConditioner DataDB, a fence, known kinds and keys under an allowed prefix. A DataDB that takes no condition is
 // utils.ErrNotImplemented; a condition it cannot take as sent, utils.ErrMoneyConditionInvalid.
 func checkMoneyCondition(c *MoneyCondition, fence moneyFence) error {
+	if dm == nil {
+		return fmt.Errorf("%w: no DataDB", utils.ErrNotImplemented)
+	}
 	mc, ok := dm.dataDB.(moneyConditioner)
 	if !ok || len(mc.moneyConditionPrefixes()) == 0 {
 		return fmt.Errorf("%w: the DataDB takes no money condition", utils.ErrNotImplemented)
@@ -85,17 +119,23 @@ func checkMoneyCondition(c *MoneyCondition, fence moneyFence) error {
 	if n := len(c.Checks) + len(c.Writes); n == 0 || n > maxMoneyConditionSteps {
 		return invalid("%d checks and writes, want 1 to %d", n, maxMoneyConditionSteps)
 	}
-	allowed := func(key string) bool {
-		for _, p := range mc.moneyConditionPrefixes() {
-			if p == utils.EmptyString || !strings.HasPrefix(key, p) || len(key) == len(p) {
-				continue
-			}
-			if slices.ContainsFunc(engineKeyPrefixes, func(own string) bool { return strings.HasPrefix(own, p) }) {
-				continue
-			}
-			return true
+	allowed := func(key string) bool { // the prefixes were checked against the engine's own keys when set
+		return slices.ContainsFunc(mc.moneyConditionPrefixes(), func(p string) bool {
+			return len(key) > len(p) && strings.HasPrefix(key, p)
+		})
+	}
+	// every step on a key needs the same type of it: the script checks each key's type before it writes, so a
+	// condition whose own writes would change a key's type could fail halfway, after the money was written
+	types := make(map[string]string)
+	sameType := func(key, typ string) error {
+		if typ == utils.EmptyString {
+			return nil
 		}
-		return false
+		if had, ok := types[key]; ok && had != typ {
+			return invalid("key %q is used as a %s and as a %s", key, had, typ)
+		}
+		types[key] = typ
+		return nil
 	}
 	// the fence is the caller's own key: under an allowed prefix, and never written by a condition, so a condition
 	// cannot raise a fence it then writes under
@@ -115,6 +155,9 @@ func checkMoneyCondition(c *MoneyCondition, fence moneyFence) error {
 		if !allowed(k.Key) {
 			return invalid("key %q is outside the allowed prefixes", k.Key)
 		}
+		if err := sameType(k.Key, stepType[k.Kind]); err != nil {
+			return err
+		}
 	}
 	for _, w := range c.Writes {
 		switch w.Kind {
@@ -131,6 +174,9 @@ func checkMoneyCondition(c *MoneyCondition, fence moneyFence) error {
 		}
 		if w.Key == fence.Key {
 			return invalid("a money condition cannot write its fence %q", w.Key)
+		}
+		if err := sameType(w.Key, stepType[w.Kind]); err != nil {
+			return err
 		}
 	}
 	return nil

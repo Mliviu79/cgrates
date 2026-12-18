@@ -21,7 +21,9 @@ func conditionDM(t *testing.T) (*RedisStorage, *DataManager) {
 	t.Helper()
 	mw, dmMoney := newMoneyDM(t, utils.MetaRedis)
 	rs := mw.(*RedisStorage)
-	rs.moneyCondPrefixes = []string{"holder:"}
+	if err := rs.setMoneyConditionPrefixes([]string{"holder:"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := rs.client.Do(context.Background(), rs.client.B().Set().Key("holder:fence").Value("7").Build()).
 		Error(); err != nil {
 		t.Fatal(err)
@@ -197,13 +199,25 @@ func TestRedisMoneyConditionIsChecked(t *testing.T) {
 	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrMoneyConditionInvalid) {
 		t.Errorf("a fence outside the prefixes: %v, want %v", err, utils.ErrMoneyConditionInvalid)
 	}
-	rs.moneyCondPrefixes = []string{"acc"} // covers the engine's own account keys
-	d = fenced(debit("c1/cover", 1), "7")
-	d.Condition = &MoneyCondition{Writes: []KeyWrite{{Kind: WriteSet, Key: "acc_x", Value: "1"}}}
+	// two writes that would give one key two types: refused before anything is read
+	d = fenced(debit("c1/types", 1), "7")
+	d.Condition = &MoneyCondition{Writes: []KeyWrite{{Kind: WriteSet, Key: "holder:x", Value: "1"},
+		{Kind: WriteHashSet, Key: "holder:x", Field: "f", Value: "1"}}}
 	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrMoneyConditionInvalid) {
-		t.Errorf("a prefix covering the engine's keys: %v, want %v", err, utils.ErrMoneyConditionInvalid)
+		t.Errorf("one key as a string and a hash: %v, want %v", err, utils.ErrMoneyConditionInvalid)
 	}
-	rs.moneyCondPrefixes = nil
+	// a prefix that overlaps the engine's own keys, either way, is refused when set
+	for _, p := range []string{"acc", "acc_cgrates.org:", "mnyrec_amount:", "accver_", "act_", "versions", ""} {
+		if err := rs.setMoneyConditionPrefixes([]string{"holder:", p}); err == nil {
+			t.Errorf("prefix %q overlapping the engine's keys was taken", p)
+		}
+	}
+	if got := rs.moneyConditionPrefixes(); len(got) != 1 || got[0] != "holder:" {
+		t.Errorf("a refused list changed the prefixes: %v", got)
+	}
+	if err := rs.setMoneyConditionPrefixes(nil); err != nil {
+		t.Fatal(err)
+	}
 	d.Condition = countCondition("0", "1")
 	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrNotImplemented) {
 		t.Errorf("no prefixes allowed: %v, want %v", err, utils.ErrNotImplemented)

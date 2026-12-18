@@ -129,7 +129,10 @@ func (dbOpts *DataDBOpts) loadFromJSONCfg(jsnCfg *DBOptsJson) (err error) {
 		}
 	}
 	if jsnCfg.RedisMoneyCondPrefixes != nil {
-		dbOpts.RedisMoneyCondPrefixes = slices.Clone(*jsnCfg.RedisMoneyCondPrefixes)
+		dbOpts.RedisMoneyCondPrefixes = nil // none, as when not set
+		if len(*jsnCfg.RedisMoneyCondPrefixes) != 0 {
+			dbOpts.RedisMoneyCondPrefixes = slices.Clone(*jsnCfg.RedisMoneyCondPrefixes)
+		}
 	}
 	if jsnCfg.RedisMoneyRecordTTL != nil {
 		if dbOpts.RedisMoneyRecordTTL, err = utils.ParseDurationWithNanosecs(*jsnCfg.RedisMoneyRecordTTL); err != nil {

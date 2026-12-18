@@ -5,6 +5,7 @@ package services
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/cgrates/cgrates/config"
@@ -169,7 +170,8 @@ func (db *DataDBService) needsConnectionReload() bool {
 			db.oldDBCfg.Opts.RedisClusterOndownDelay != db.cfg.DataDbCfg().Opts.RedisClusterOndownDelay ||
 			db.oldDBCfg.Opts.RedisConnectTimeout != db.cfg.DataDbCfg().Opts.RedisConnectTimeout ||
 			db.oldDBCfg.Opts.RedisPoolPipelineWindow != db.cfg.DataDbCfg().Opts.RedisPoolPipelineWindow ||
-			db.oldDBCfg.Opts.RedisPoolPipelineLimit != db.cfg.DataDbCfg().Opts.RedisPoolPipelineLimit)
+			db.oldDBCfg.Opts.RedisPoolPipelineLimit != db.cfg.DataDbCfg().Opts.RedisPoolPipelineLimit ||
+			!slices.Equal(db.oldDBCfg.Opts.RedisMoneyCondPrefixes, db.cfg.DataDbCfg().Opts.RedisMoneyCondPrefixes))
 }
 
 // GetDMChan returns the DataManager chanel

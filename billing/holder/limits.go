@@ -111,7 +111,7 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage, charges []contra
 	}
 	if u.Reservation != "" { // the line is counted: what it held is used, no longer held
 		if a, ok := c.accounts[ref]; ok && a.reserved != nil {
-			delete(a.reserved, u.Reservation)
+			a.reserved.drop(u.Reservation)
 		}
 	}
 	done, err := c.markCounted(ctx, ref, u)
@@ -465,7 +465,7 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 	if err := c.loadReserved(ctx, a); err != nil {
 		return reply, err
 	}
-	if r, ok := a.reserved[req.ID]; ok && now.Before(r.Until) {
+	if r, ok := a.reserved.byID[req.ID]; ok && now.Before(r.Until) {
 		return contract.ReserveReply{V: contract.Version, Allowed: true,
 			Remaining: contract.Decimal(r.Remaining), Period: r.Period, ValidUntil: r.Until}, nil
 	}
@@ -540,7 +540,7 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 		a.reserved = nil // the write may have happened: read the store again before the next decision
 		return reply, err
 	}
-	a.reserved[req.ID] = r
+	a.reserved.put(req.ID, r)
 	return reply, nil
 }
 
@@ -555,7 +555,7 @@ func (c *Credit) Release(ctx context.Context, req *contract.ReleaseRequest) erro
 		if err != nil {
 			a.reserved = nil // it may still be held: read the store again before the next decision
 		} else {
-			delete(a.reserved, req.ID)
+			a.reserved.drop(req.ID)
 		}
 	}
 	return err
@@ -570,33 +570,72 @@ func (c *Credit) loadReserved(ctx context.Context, a *account) error {
 	if err != nil {
 		return err
 	}
-	if held == nil {
-		held = make(map[string]Reservation)
+	h := &holds{byID: make(map[string]Reservation, len(held)), sum: make(map[string]float64)}
+	for id, r := range held {
+		h.put(id, r)
 	}
-	a.reserved = held
+	a.reserved = h
 	return nil
 }
 
-// reservedOn is what the account's reservations not lapsed at now hold, by the limit key each counts in; lapsed ones
-// are forgotten (the store lets them go on its own). Under c.mu.
+// reservedOn is what the account's reservations not lapsed at now hold, by the limit key each counts in. Under c.mu.
 func (c *Credit) reservedOn(ctx context.Context, a *account, now time.Time) (map[string]float64, error) {
 	if err := c.loadReserved(ctx, a); err != nil {
 		return nil, err
 	}
-	var held map[string]float64
-	for id, r := range a.reserved {
-		if !now.Before(r.Until) {
-			delete(a.reserved, id)
-			continue
-		}
-		if held == nil {
-			held = make(map[string]float64)
-		}
-		for _, k := range r.Keys {
-			held[k] += r.Quantity
+	a.reserved.lapse(now)
+	return a.reserved.sum, nil
+}
+
+// holds is an account's reservations by id and what they hold by limit key, kept as each is put or dropped; only a
+// reservation lapsing (its Until passed: the store lets it go on its own) walks them again, once.
+type holds struct {
+	byID map[string]Reservation
+	sum  map[string]float64
+	// next is the earliest Until of the reservations held; zero with none
+	next time.Time
+}
+
+func (h *holds) put(id string, r Reservation) {
+	h.drop(id)
+	h.byID[id] = r
+	for _, k := range r.Keys {
+		h.sum[k] += r.Quantity
+	}
+	if h.next.IsZero() || r.Until.Before(h.next) {
+		h.next = r.Until
+	}
+}
+
+func (h *holds) drop(id string) {
+	r, ok := h.byID[id]
+	if !ok {
+		return
+	}
+	delete(h.byID, id)
+	for _, k := range r.Keys {
+		if h.sum[k] -= r.Quantity; h.sum[k] <= 0 || len(h.byID) == 0 {
+			delete(h.sum, k)
 		}
 	}
-	return held, nil
+	if len(h.byID) == 0 {
+		h.next = time.Time{}
+	}
+}
+
+// lapse lets go of the reservations lapsed at now, if any can be.
+func (h *holds) lapse(now time.Time) {
+	if h.next.IsZero() || now.Before(h.next) {
+		return
+	}
+	h.next = time.Time{}
+	for id, r := range h.byID {
+		if !now.Before(r.Until) {
+			h.drop(id)
+		} else if h.next.IsZero() || r.Until.Before(h.next) {
+			h.next = r.Until
+		}
+	}
 }
 
 // limitsOn says whether any of the account's limits counts dimension.

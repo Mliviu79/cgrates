@@ -202,6 +202,9 @@ func (dm *DataManager) setAccountsForRequest(accs []*Account, req moneyRequest, 
 // setAccountsWithRecord stores accs together with rec, in one transaction, when the DataDB is a MoneyWriter and rec
 // has a key or a fence; otherwise each account on its own. A fenced write needs a MoneyWriter.
 func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) error {
+	for _, acc := range accs {
+		dropDebitAccount(acc.ID)
+	}
 	mw, ok := dm.moneyWriter()
 	if !ok && rec.fence.set() {
 		return fmt.Errorf("%w: a fenced money write needs a DataDB that stores money records",

@@ -27,6 +27,7 @@ func init() {
 // SetDataStorage is the exported method to set the storage getter.
 func SetDataStorage(dm2 *DataManager) {
 	dm = dm2
+	dropDebitAccounts() // kept from the DataDB before
 }
 
 // SetConnManager is the exported method to set the connectionManager used when operate on an account.

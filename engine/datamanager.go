@@ -616,6 +616,7 @@ func (dm *DataManager) SetAccount(acc *Account) error {
 	if dm == nil {
 		return utils.ErrNoDatabaseConn
 	}
+	dropDebitAccount(acc.ID)
 	if len(acc.BalanceMap) == 0 {
 		if stored, err := dm.dataDB.GetAccountDrv(acc.ID); err == nil && !stored.allBalancesExpired() {
 			stored.ActionTriggers = acc.ActionTriggers
@@ -646,6 +647,7 @@ func (dm *DataManager) RemoveAccount(id string) error {
 	if dm == nil {
 		return utils.ErrNoDatabaseConn
 	}
+	dropDebitAccount(id)
 	if err := dm.dataDB.RemoveAccountDrv(id); err != nil {
 		return err
 	}

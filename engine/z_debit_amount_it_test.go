@@ -21,6 +21,7 @@ func TestDebitAmount(t *testing.T) {
 		"RepeatIsAnsweredFromItsRecord": testDebitAmountRepeatIsAnsweredFromItsRecord,
 		"RefusesWhatItCannotSpend":      testDebitAmountRefusesWhatItCannotSpend,
 		"TellsACreditExpiredSince":      testDebitAmountTellsACreditExpiredSince,
+		"StartsFromAWriteElsewhere":     testDebitAmountStartsFromAWriteElsewhere,
 	}
 	for _, backend := range []string{utils.MetaMongo, utils.MetaRedis} {
 		for name, test := range tests {
@@ -196,5 +197,35 @@ func testDebitAmountTellsACreditExpiredSince(t *testing.T, backend string) {
 	}
 	if b := amountBalances(t, dmMoney); b["main"] != 9.75 || len(b) != 1 {
 		t.Fatalf("balances %v, want main 9.75 and the expired credit dropped", b)
+	}
+}
+
+// A debit starts from the account the last debit of it stored (debitAccounts); an account written since by another
+// writer (here straight to the DataDB, as a replica or another engine writes it) is read again: the debit is taken
+// from what that writer stored, never from the kept copy.
+func testDebitAmountStartsFromAWriteElsewhere(t *testing.T, backend string) {
+	_, dmMoney := newMoneyDM(t, backend)
+	amountAccount(t, dmMoney)
+	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil { // kept: credit_c 0.5 left
+		t.Fatal(err)
+	}
+	acc, err := dmMoney.GetAccount("cgrates.org:1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
+		if b.ID == "credit_c" {
+			b.Value = 4
+		}
+	}
+	acc.Version++
+	if err := dmMoney.DataDB().SetAccountDrv(acc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(debit("c1/l2", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b := amountBalances(t, dmMoney); b["credit_c"] != 3 || b["main"] != 10 {
+		t.Fatalf("balances %v, want credit_c 3 (the 4 written elsewhere less 1) and main 10", b)
 	}
 }

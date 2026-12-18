@@ -117,29 +117,47 @@ func amountContent(accID string, d AmountDebit) []string {
 }
 
 func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS) (*AmountDebited, error) {
-	if rec, err := dm.GetMoneyRecord(req.Key); err == nil {
-		if err := rec.sameRequest(req); err != nil {
-			return nil, err
-		}
-		if err := rec.verified(); err != nil {
-			return nil, err
-		}
-		if rec.CallCost == nil {
-			return nil, utils.ErrIDReused
-		}
-		if err := triggersAgain(accID, rec.CallCost.AccountSummary, fltrS); err != nil {
-			return nil, err
-		}
-		return &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary}, nil
-	} else if err != utils.ErrNotFound {
+	// a debit is written without reading its key first: the write refuses a key already recorded (utils.ErrExists)
+	// before it changes anything, and the debit is then answered from its record. The account comes from the last
+	// debit of it when one kept it (debitAccounts), so a debit is one round trip when nothing else wrote the account
+	out, err := debitAmountFresh(accID, d, req, fltrS)
+	if err == nil || err.Error() == utils.ErrAccountChanged.Error() || err.Error() == utils.ErrMoneyFenced.Error() {
+		return out, err
+	}
+	// anything else may be a repeat: one recorded is answered from its record, whatever the account is now
+	rec, rerr := dm.GetMoneyRecord(req.Key)
+	if rerr == utils.ErrNotFound {
 		return nil, err
 	}
-	acc, err := dm.GetAccount(accID)
-	if err == utils.ErrNotFound {
-		return nil, utils.ErrAccountNotFound
+	if rerr != nil {
+		return nil, rerr
 	}
-	if err != nil {
+	if err := rec.sameRequest(req); err != nil {
 		return nil, err
+	}
+	if err := rec.verified(); err != nil {
+		return nil, err
+	}
+	if rec.CallCost == nil {
+		return nil, utils.ErrIDReused
+	}
+	if err := triggersAgain(accID, rec.CallCost.AccountSummary, fltrS); err != nil {
+		return nil, err
+	}
+	return &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary}, nil
+}
+
+// debitAmountFresh debits an amount not recorded yet. It refuses one recorded with utils.ErrExists, before anything
+// is written.
+func debitAmountFresh(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS) (*AmountDebited, error) {
+	acc := takeDebitAccount(accID)
+	if acc == nil {
+		var err error
+		if acc, err = dm.GetAccount(accID); err == utils.ErrNotFound {
+			return nil, utils.ErrAccountNotFound
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if acc.Disabled {
 		return nil, utils.ErrAccountDisabled
@@ -180,7 +198,7 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 	rec := (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc, CreatedAt: time.Now(), fence: req.fence,
 		condition: d.Condition}).sealed()
 	if err := dm.setAccountsWithRecord([]*Account{acc}, rec); err != nil {
-		return nil, err
+		return nil, err // the account taken out is not kept: changed for a debit that did not happen
 	}
 	// the triggers run once, after the units are counted (a rated debit runs them per balance), and only once the
 	// debit is stored with its money record: a trigger that fires stores the account itself, and before the write it
@@ -194,6 +212,8 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 			utils.Logger.Warning(fmt.Sprintf("<%s> account %s keeps its expired balances: %v",
 				utils.RALService, accID, err))
 		}
+	} else if acc.Version == version && len(acc.ActionTriggers) == 0 {
+		keepDebitAccount(acc) // as stored: the next debit of it starts from it
 	}
 	// as a rated debit's balances do, once the debit is stored: to the thresholds and stats rals is connected to
 	initBal := make(map[string]float64, len(initial.BalanceSummaries))

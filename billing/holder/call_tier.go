@@ -3,18 +3,67 @@
 package holder
 
 import (
+	"context"
 	"encoding/json"
-	"os"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 
+	"github.com/cgrates/cgrates/config"
 	"github.com/cgrates/cgrates/engine"
+	"github.com/cgrates/cgrates/utils"
 )
 
-var sendCallTiers = os.Getenv("CGR_LAB_CALL_TIERS") == "1"
+// CheckMoneyConditions tells whether the engine takes a money condition on the holder's keys (prefix, in Redis
+// database db): its DataDB is Redis, in the same database, and data_db.opts.redisMoneyConditionPrefixes lists a
+// prefix of prefix. An engine that predates conditions does not list any. The answer goes in
+// RedisCards.MoneyConditions.
+func CheckMoneyConditions(ctx context.Context, eng Engine, prefix string, db int) (bool, error) {
+	var section map[string]any
+	if err := eng.Call(ctx, utils.ConfigSv1GetConfig,
+		&config.SectionWithAPIOpts{Section: config.DATADB_JSN}, &section); err != nil {
+		return false, fmt.Errorf("read engine data_db config: %w", err)
+	}
+	dataDB, _ := section[config.DATADB_JSN].(map[string]any)
+	if utils.IfaceAsString(dataDB[utils.DataDbTypeCfg]) != utils.MetaRedis ||
+		utils.IfaceAsString(dataDB[utils.DataDbNameCfg]) != fmt.Sprint(db) {
+		return false, nil
+	}
+	opts, _ := dataDB[utils.OptsCfg].(map[string]any)
+	var allowed []string // []string over GOB, []any over JSON
+	switch v := opts[utils.RedisMoneyCondPrefixesCfg].(type) {
+	case []string:
+		allowed = v
+	case []any:
+		for _, p := range v {
+			if s, ok := p.(string); ok {
+				allowed = append(allowed, s)
+			}
+		}
+	}
+	return slices.ContainsFunc(allowed, func(p string) bool { return p != "" && strings.HasPrefix(prefix, p) }), nil
+}
+
+// conditional tells whether a billed charge's count goes to the engine with its debit (MoneyConditions).
+func (r *RedisCards) conditional() bool { return r.MoneyConditions && !r.conditionsOff.Load() }
+
+// conditionsRefused turns the conditions off when the engine refused one (it cannot take them, or predates them):
+// the holder counts each charge after its debit from then on. A condition that only failed (a stale hint) leaves them
+// on.
+func (r *RedisCards) conditionsRefused(err error) {
+	if conditionNotTaken(err) && !strings.Contains(err.Error(), utils.ErrMoneyCondition.Error()) &&
+		r.conditionsOff.CompareAndSwap(false, true) {
+		slog.Warn("the engine refused a money condition: charges are counted after their debit from now on",
+			"error", err)
+	}
+}
 
 // optionalTier is a billed charge's count in its call's accumulation, sent with its debit as the debit's money
 // condition (engine.MoneyCondition), so the engine stores the money and the count in one atomic write; stored says
 // the engine did. Without it the holder counts the charge itself after the debit (Accrue).
 type optionalTier struct {
+	cards  *RedisCards
 	cond   *engine.MoneyCondition
 	stored bool
 }

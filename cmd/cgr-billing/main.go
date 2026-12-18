@@ -317,6 +317,10 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them
 	fence := &holder.Fence{Client: rc, Key: c.prefix + "fence"}
 	cards := &holder.RedisCards{Client: rc, Prefix: c.prefix}
+	if cards.MoneyConditions, err = holder.CheckMoneyConditions(ctx, eng, c.prefix, c.redisDB); err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "engine checked", "money_conditions", cards.MoneyConditions)
 	var lines holder.Lines
 	if c.countLines {
 		lines = &holder.EngineLines{Engine: eng}

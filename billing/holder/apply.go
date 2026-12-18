@@ -792,8 +792,8 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 			m.Dimension, m.Provider, m.Model)
 	}
 	if billed && earlier.done == nil && callTotal(row).Accumulate == contract.AccumulateCall {
-		if _, ok := pr.st.Cards.(*RedisCards); ok && sendCallTiers {
-			earlier.tier = new(optionalTier)
+		if r, ok := pr.st.Cards.(*RedisCards); ok && r.conditional() {
+			earlier.tier = &optionalTier{cards: r}
 		}
 	}
 	amount, adjustment, count, err := accrue(ctx, pr, p, m, callTotal(row), key, billed, earlier)
@@ -909,6 +909,7 @@ func debitAmount(ctx context.Context, eng Engine, tenant, account, key, category
 	}
 	err := eng.Call(ctx, utils.APIerSv1DebitAmount, req, &out)
 	if err != nil && req.Condition != nil && conditionNotTaken(err) {
+		tier.cards.conditionsRefused(err)
 		req.Condition, out = nil, engine.AmountDebited{}
 		err = eng.Call(ctx, utils.APIerSv1DebitAmount, req, &out)
 	}

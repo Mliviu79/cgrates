@@ -57,11 +57,11 @@ return {2,first,stamp,prior,prev}`)
 // limits and derived items keep their original ordering.
 func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at time.Time) (bool, error) {
 	billed := (m.Role == contract.RoleBase || p.method == contract.MethodUsage) && m.KeyOwner == contract.KeyOwnerSeller
-	if m.CallID == "" || m.Dimension == contract.DimensionCallSeconds || (!billed && m.Role == contract.RoleBase) || (billed && !sendCallTiers) {
+	if m.CallID == "" || m.Dimension == contract.DimensionCallSeconds || (!billed && m.Role == contract.RoleBase) {
 		return false, nil
 	}
 	r, ok := pr.st.Cards.(*RedisCards)
-	if !ok {
+	if !ok || (billed && !r.conditional()) {
 		return false, nil
 	}
 	sk := p.tenant + "/" + p.card + "/" + m.Provider + "/" + m.Model
@@ -121,6 +121,7 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 		if e := pr.eng.Call(ctx, utils.APIerSv1DebitAmountIf, req, &out); e != nil {
 			// a stale hint, a condition the engine did not take, or a refusal: nothing was written, and the normal
 			// path reads the line's state and handles its receipt or refusal
+			r.conditionsRefused(e)
 			if conditionNotTaken(e) || idReused(e) || invalidAmount(e) || noAccount(e) || unspendable(e) {
 				return false, nil
 			}

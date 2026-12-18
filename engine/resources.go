@@ -1153,7 +1153,7 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 			continue
 		}
 		var r *Resource
-		if r, err = rS.takeResource(rPrf, ev.Time, usageTTL); err != nil {
+		if r, err = rS.takeResource(rPrf, ev.Time, usageTTL, utils.EmptyString); err != nil {
 			rPrf.unlock()
 			rs.unlock()
 			return nil, err
@@ -1182,9 +1182,10 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 }
 
 // takeResource locks and returns the resource of the locked profile rPrf an event at at takes (now when nil): the
-// profile's own, or with a Recurrence the window at falls in, which starts empty when no event took it yet.
-func (rS *ResourceService) takeResource(rPrf *ResourceProfile, at *time.Time, usageTTL *time.Duration) (*Resource,
-	error) {
+// profile's own, or with a Recurrence the window at falls in, which starts empty when no event took it yet. held, when
+// not empty, is a lock reference the caller already holds on it (and releases).
+func (rS *ResourceService) takeResource(rPrf *ResourceProfile, at *time.Time, usageTTL *time.Duration,
+	held string) (*Resource, error) {
 	rID := rPrf.ID
 	var windowEnd, keepUntil time.Time
 	if rPrf.Recurrence != nil {
@@ -1203,16 +1204,21 @@ func (rS *ResourceService) takeResource(rPrf *ResourceProfile, at *time.Time, us
 			keepUntil = windowEnd.Add(rPrf.WindowRetention)
 		}
 	}
-	lkID := guardian.Guardian.GuardIDs(utils.EmptyString,
-		config.CgrConfig().GeneralCfg().LockingTimeout,
-		resourceLockKey(rPrf.Tenant, rID))
+	lkID := held
+	if held == utils.EmptyString {
+		lkID = guardian.Guardian.GuardIDs(utils.EmptyString,
+			config.CgrConfig().GeneralCfg().LockingTimeout,
+			resourceLockKey(rPrf.Tenant, rID))
+	}
 	r, err := rS.dm.GetResource(rPrf.Tenant, rID, true, true, "")
 	if err == utils.ErrNotFound && rPrf.Recurrence != nil { // a window no event took yet starts empty
 		r = &Resource{Tenant: rPrf.Tenant, ID: rID, Usages: make(map[string]*ResourceUsage)}
 		err = Cache.Set(utils.CacheResources, r.TenantID(), r, nil, true, utils.NonTransactional)
 	}
 	if err != nil {
-		guardian.Guardian.UnguardIDs(lkID)
+		if held == utils.EmptyString {
+			guardian.Guardian.UnguardIDs(lkID)
+		}
 		return nil, err
 	}
 	r.windowEnd, r.keepUntil = windowEnd, keepUntil

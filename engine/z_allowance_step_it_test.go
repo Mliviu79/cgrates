@@ -329,3 +329,27 @@ func TestARenewalAcrossAWindowEnd(t *testing.T) {
 		t.Fatalf("today's window %v, want 20 held", got)
 	}
 }
+
+// A debit's allowances are held under two lock references, one for its profiles and one for its resources, not one
+// per item (each a UUID, a timer and a map entry), and both are released when it unlocks.
+func TestADebitLocksItsAllowancesUnderTwoReferences(t *testing.T) {
+	_, _ = allowanceDM(t)
+	steps := []*AllowanceStep{{Op: AllowanceClaim, UsageID: "c1", ProfileIDs: []string{"seconds", "credit", "daily"},
+		UnitsOf: map[string]float64{"seconds": 1, "credit": 1, "daily": 1}}}
+	per, unlock, err := lockAllowances("cgrates.org", steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make(map[string]bool)
+	for _, r := range per[0] {
+		refs[r.lkID], refs[r.rPrf.lkID] = true, true
+	}
+	unlock()
+	if len(refs) != 2 {
+		t.Fatalf("%d lock references for 3 profiles and 3 resources, want 2", len(refs))
+	}
+	if _, unlock, err = lockAllowances("cgrates.org", steps); err != nil { // released: taken again at once
+		t.Fatal(err)
+	}
+	unlock()
+}

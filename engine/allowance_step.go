@@ -155,29 +155,39 @@ func lockAllowances(tnt string, steps []*AllowanceStep) ([]Resources, func(), er
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	profiles := make(map[string]*ResourceProfile, len(ids))
 	var held Resources
+	// one lock reference for all the profiles and one for all the resources (each in sorted order): a reference per
+	// item cost a UUID, a timer and a map entry each, a debit taking about twenty
+	timeout := config.CgrConfig().GeneralCfg().LockingTimeout
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = resourceProfileLockKey(tnt, id)
+	}
+	profilesLk := guardian.Guardian.GuardIDs("", timeout, keys...)
+	var resourcesLk string
 	unlock := func() {
-		// each resource, then each profile once: Resources.unlock would unlock a profile once per resource of it,
-		// and the second time the lock may already be another request's
+		// the references are released once, after the items stop naming them (each item is unlocked while its lock
+		// is still ours: once released, another request may set its own)
 		for _, r := range held {
-			r.unlock()
+			r.lkID = utils.EmptyString
+		}
+		if resourcesLk != utils.EmptyString {
+			guardian.Guardian.UnguardIDs(resourcesLk)
 		}
 		for _, p := range profiles {
-			p.unlock()
+			p.lkID = utils.EmptyString
 		}
+		guardian.Guardian.UnguardIDs(profilesLk)
 	}
 	fail := func(err error) ([]Resources, func(), error) {
 		unlock()
 		return nil, nil, err
 	}
 	for _, id := range ids {
-		lk := guardian.Guardian.GuardIDs("", config.CgrConfig().GeneralCfg().LockingTimeout,
-			resourceProfileLockKey(tnt, id))
 		p, err := rS.dm.GetResourceProfile(tnt, id, true, true, utils.NonTransactional)
 		if err != nil {
-			guardian.Guardian.UnguardIDs(lk)
 			return fail(fmt.Errorf("resource profile %s of %s: %w", id, tnt, err))
 		}
-		p.lock(lk)
+		p.lock(profilesLk)
 		profiles[id] = p
 	}
 	type want struct {
@@ -207,9 +217,15 @@ func lockAllowances(tnt string, steps []*AllowanceStep) ([]Resources, func(), er
 			wants[rID] = want{p: p, at: at}
 		}
 	}
+	rIDs := slices.Sorted(maps.Keys(wants))
+	resKeys := make([]string, len(rIDs)) // its own: the guardian keeps the slice a reference locked
+	for i, rID := range rIDs {
+		resKeys[i] = resourceLockKey(tnt, rID)
+	}
+	resourcesLk = guardian.Guardian.GuardIDs("", timeout, resKeys...)
 	byID := make(map[string]*Resource, len(wants))
-	for _, rID := range slices.Sorted(maps.Keys(wants)) {
-		r, err := rS.takeResource(wants[rID].p, wants[rID].at, nil)
+	for _, rID := range rIDs {
+		r, err := rS.takeResource(wants[rID].p, wants[rID].at, nil, resourcesLk)
 		if err != nil {
 			return fail(err)
 		}

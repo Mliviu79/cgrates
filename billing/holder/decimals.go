@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/nats-io/nats.go"
@@ -32,4 +33,26 @@ func CheckRecordDecimals(ctx context.Context, nc *nats.Conn) error {
 			"to %d: set them the same", d.CreditDecimals, RoundingDecimals)
 	}
 	return nil
+}
+
+// WaitRecordDecimals asks the system of record its decimals every every until it answers (each ask bounded by
+// timeout): nil when they are the engine's, the mismatch otherwise, ctx's error when ctx ends first. A holder that
+// started before billing-api answered runs it beside applying and stops on a mismatch, rather than refusing every
+// credit from then on.
+func WaitRecordDecimals(ctx context.Context, nc *nats.Conn, every, timeout time.Duration) error {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+		askCtx, done := context.WithTimeout(ctx, timeout)
+		err := CheckRecordDecimals(askCtx, nc)
+		done()
+		if !errors.Is(err, ErrRecordUnanswered) || ctx.Err() != nil {
+			return err
+		}
+	}
 }

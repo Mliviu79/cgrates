@@ -280,8 +280,20 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	err = holder.CheckRecordDecimals(askCtx, nc)
 	done()
 	if errors.Is(err, holder.ErrRecordUnanswered) {
-		// billing-api may be starting: each credit says its decimals and is refused on a mismatch
-		log.WarnContext(ctx, "decimals of the system of record not checked at start", "error", err)
+		// billing-api may be starting: the holder applies meanwhile (each credit says its decimals and is refused on a
+		// mismatch), keeps asking, and stops once billing-api answers other decimals
+		log.WarnContext(ctx, "decimals of the system of record not checked at start: asking again", "error", err)
+		var stopOnMismatch context.CancelCauseFunc
+		ctx, stopOnMismatch = context.WithCancelCause(ctx)
+		defer stopOnMismatch(nil)
+		go func() {
+			if err := holder.WaitRecordDecimals(ctx, nc, recordDecimalsEvery, c.callTimeout); err != nil &&
+				ctx.Err() == nil {
+				stopOnMismatch(err)
+			} else if err == nil {
+				log.InfoContext(ctx, "decimals of the system of record checked")
+			}
+		}()
 	} else if err != nil {
 		return err
 	}
@@ -349,5 +361,12 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		stopCommits()
 		<-commits
 	}()
-	return h.Run(ctx)
+	err = h.Run(ctx)
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause // the system of record keeps other decimals
+	}
+	return err
 }
+
+// recordDecimalsEvery is how often a holder that started before the system of record answered asks it again.
+const recordDecimalsEvery = 10 * time.Second

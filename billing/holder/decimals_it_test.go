@@ -46,3 +46,36 @@ func TestAHolderChecksTheRecordsDecimals(t *testing.T) {
 		t.Fatalf("the engine's decimals: %v", err)
 	}
 }
+
+// A holder that started before the system of record answered keeps asking, and is told the mismatch once it answers
+// other decimals (it then stops, rather than refusing every credit from then on).
+func TestAHolderKeepsAskingTheRecordsDecimalsUntilItAnswers(t *testing.T) {
+	nc, err := nats.Connect(envOr("BILLING_NATS", "127.0.0.1:4222"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	done := make(chan error, 1)
+	go func() { done <- WaitRecordDecimals(t.Context(), nc, 20*time.Millisecond, 100*time.Millisecond) }()
+	time.Sleep(300 * time.Millisecond) // several asks go unanswered
+	select {
+	case err := <-done:
+		t.Fatalf("returned %v with no answerer", err)
+	default:
+	}
+	sub, err := nc.Subscribe(contract.SubjectDecimals, func(m *nats.Msg) {
+		_ = m.Respond([]byte(`{"v":1,"credit_decimals":` + strconv.Itoa(RoundingDecimals+1) + `}`))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, ErrRecordUnanswered) {
+			t.Fatalf("other decimals: %v, want the mismatch", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still asking after the system of record answered")
+	}
+}

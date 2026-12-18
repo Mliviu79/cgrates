@@ -444,13 +444,14 @@ func (h *Holder) callTrees(ctx context.Context, ref contract.AccountRef, callID 
 func treeID(ref contract.AccountRef) string { return ref.Tenant + "/" + ref.Account }
 
 // ErrStreamGap stops a holder whose next message to apply is gone from the stream: Redis came back without the
-// position of messages applied long ago (lost, or restored from a copy older than the stream's oldest message), or
-// the stream dropped messages never applied. Going on would skip them without a trace; an operator who has looked
+// position of messages applied long ago (lost, or restored from a copy older than the stream's oldest message), the
+// stream dropped messages never applied, or the stream was made again under the kept position. Going on would skip them without a trace; an operator who has looked
 // starts the holder with -accept-gap.
 var ErrStreamGap = errors.New("messages never applied are gone from the stream")
 
 // streamGap is the stream's first message when it starts past the one after applied (the messages between are
-// gone), else 0.
+// gone), or when it ends before applied (the stream was made again: its messages up to applied are not the ones
+// applied), else 0.
 func streamGap(ctx context.Context, stream jetstream.Stream, applied uint64) (uint64, error) {
 	info, err := stream.Info(ctx)
 	if err != nil {
@@ -458,6 +459,10 @@ func streamGap(ctx context.Context, stream jetstream.Stream, applied uint64) (ui
 	}
 	if first := info.State.FirstSeq; first > applied+1 {
 		return first, nil
+	}
+	if last := info.State.LastSeq; applied > last {
+		// the stream was made again under the kept position: its messages up to applied were never applied
+		return max(info.State.FirstSeq, 1), nil
 	}
 	return 0, nil
 }

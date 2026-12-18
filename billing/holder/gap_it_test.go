@@ -51,6 +51,9 @@ func TestAHolderStopsWhenItsNextMessageIsGone(t *testing.T) {
 			t.Fatalf("applied %d: gap at %d (%v), want %d", applied, first, err, want)
 		}
 	}
+	if first, err := streamGap(ctx, stream, 5); err != nil || first != 3 { // a stream made again under position 5
+		t.Fatalf("applied 5 of a stream ending at 3: gap at %d (%v), want 3", first, err)
+	}
 	h := &Holder{Stream: stream, Positions: &fakePositions{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := h.consume(ctx); !errors.Is(err, ErrStreamGap) {
 		t.Fatalf("consume = %v, want %v", err, ErrStreamGap)

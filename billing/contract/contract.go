@@ -251,9 +251,9 @@ type Account struct {
 	Anchor   *time.Time `json:"anchor,omitempty"`
 	// Cycle is the subscription's billing cycle; absent, a cycle is a month from the Anchor's anniversaries.
 	Cycle *Cycle `json:"cycle,omitempty"`
-	// Limits are how much of a metric the account's plan allows; the holder counts the account's usage against them
-	// and tells the account's owner (NoticeLimitWarning, NoticeLimitReached). It never stops anything: whoever runs
-	// the metered action decides what reaching a limit means.
+	// Limits are how much of a metric the account's plan allows (Limit): the holder counts the account's usage
+	// against them, tells the account's owner (NoticeLimitWarning, NoticeLimitReached) and, past Max plus Burst,
+	// refuses what would take more.
 	Limits []Limit `json:"limits,omitempty"`
 	// Options are what the account's plan includes (recording, burst lines, events, add-ons, ...), as billing's
 	// operator defines them. The holder does not read them: it hands them to the runtime with the entitlement.

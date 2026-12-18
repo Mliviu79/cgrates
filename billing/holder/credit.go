@@ -277,17 +277,33 @@ type Credit struct {
 	took map[string]float64
 	// writer writes the calls, grouped (callWriter)
 	writer *callWriter
-	// letGo counts the calls let go: a decision read before (Authorize) stands while it is the same
-	letGo uint64
+	// letGo counts the calls let go by account, and loads the Loads: a decision of an account's call read before
+	// (Authorize) stands while its letGoMark is the same, whatever other accounts let go
+	letGo map[contract.AccountRef]uint64
+	loads uint64
 	// prepGen counts the credit's changes: what evaluate found stands while it is the same (changed)
 	prepGen uint64
 }
 
-// lettingGo is how many calls were let go so far (letGo).
-func (c *Credit) lettingGo() uint64 {
+// letGoMark is how many calls of an account were let go since the credit last loaded (Credit.letGo).
+type letGoMark struct{ loads, n uint64 }
+
+// lettingGo is the account's letGoMark now.
+func (c *Credit) lettingGo(ref contract.AccountRef) letGoMark {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.letGo
+	return c.letGoOf(ref)
+}
+
+// letGoOf is lettingGo under c.mu.
+func (c *Credit) letGoOf(ref contract.AccountRef) letGoMark { return letGoMark{c.loads, c.letGo[ref]} }
+
+// letCallGo counts a call of the account let go (letGo), under c.mu.
+func (c *Credit) letCallGo(ref contract.AccountRef) {
+	if c.letGo == nil {
+		c.letGo = make(map[contract.AccountRef]uint64)
+	}
+	c.letGo[ref]++
 }
 
 // writes is the credit's call writer. Under c.mu.
@@ -308,6 +324,7 @@ func (c *Credit) Load(ctx context.Context) error {
 		return fmt.Errorf("wait for the calls being written: %w", err)
 	}
 	c.accounts = make(map[contract.AccountRef]*account)
+	c.letGo, c.loads = nil, c.loads+1 // a decision read before is read again
 	c.calls = newCallIndex()
 	c.spent = make(map[string]spentEntry)
 	calls, err := c.Store.Calls(ctx)
@@ -613,7 +630,7 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 		return err
 	}
 	delete(a.calls, callID)
-	c.letGo++
+	c.letCallGo(ref)
 	delete(a.told, callID)
 	c.calls.drop(callID)
 	c.takeMoney(a, money)
@@ -676,7 +693,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					continue
 				}
 				delete(a.calls, id)
-				c.letGo++
+				c.letCallGo(ref)
 				c.calls.drop(id)
 				delete(a.told, id)
 				delete(a.stopping, id)
@@ -695,7 +712,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					continue
 				}
 				delete(a.calls, id)
-				c.letGo++
+				c.letCallGo(ref)
 				c.calls.drop(id)
 				delete(a.told, id)
 			}

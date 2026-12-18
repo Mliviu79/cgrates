@@ -69,7 +69,7 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 	}
 	// kept pending before anything is taken, in the round trip that reads whether the call was let go decided
 	z := &Authorization{Hash: hash, State: authorizationPending, At: now}
-	letGo := c.lettingGo()
+	letGo := c.lettingGo(ref)
 	kept, decided, err := c.Store.BeginAuthorization(ctx, ref, req.CallID, req.Seq, *z, c.Remember)
 	if err != nil {
 		return contract.AuthorizeReply{}, err

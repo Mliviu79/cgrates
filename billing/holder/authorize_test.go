@@ -641,9 +641,9 @@ func TestADecisionReadBeforeACallWasLetGoIsReadAgain(t *testing.T) {
 	}
 	store.decided["platform:a:s1/0"] = Decision{Hash: hash, Reply: kept}
 	f.credit.mu.Lock()
-	f.credit.letGo++ // let go after the decision was read (as nothing)
+	f.credit.letCallGo(contract.AccountRef{Tenant: "platform", Account: "a"}) // let go after the decision was read
 	f.credit.mu.Unlock()
-	got, err := f.credit.grant(t.Context(), req, *now, grantOpts{decidedRead: true, letGo: 0})
+	got, err := f.credit.grant(t.Context(), req, *now, grantOpts{decidedRead: true})
 	if err != nil || got.GrantedSeconds != 42 {
 		t.Fatalf("grant %+v (%v), want the kept answer", got, err)
 	}
@@ -669,5 +669,41 @@ func TestALaterGrantKeepsTheFirstClaimsBurst(t *testing.T) {
 	defer f.credit.mu.Unlock()
 	if c := f.credit.accounts[ref].calls["s1"]; !c.Burst {
 		t.Fatalf("call %+v, want the first claim's burst", c)
+	}
+}
+
+// A decision read before stands when only another account let a call go, and is read again once the credit loaded:
+// one account's calls ending never sends every other account's grants back to Redis.
+func TestADecisionReadStandsWhileItsAccountLetsNoCallGo(t *testing.T) {
+	f, _, now := authorizeFixture(t, 10, 2)
+	store := f.credit.Store.(*fakeCreditStore)
+	req := authorizeRequest("s1", 60)
+	hash, err := grantHash(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.decided == nil {
+		store.decided = map[string]Decision{}
+	}
+	// kept in Redis but read as nothing: only a read again finds it
+	store.decided["platform:a:s1/0"] = Decision{Hash: hash, Reply: contract.GrantReply{V: contract.Version,
+		GrantedSeconds: 42}}
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	mark := f.credit.lettingGo(ref)
+	f.credit.mu.Lock()
+	f.credit.letCallGo(contract.AccountRef{Tenant: "platform", Account: "other"})
+	f.credit.mu.Unlock()
+	got, err := f.credit.grant(t.Context(), req, *now, grantOpts{decidedRead: true, letGo: mark})
+	if err != nil || got.GrantedSeconds == 42 {
+		t.Fatalf("grant %+v (%v), want decided from the read made, not read again", got, err)
+	}
+	if f.credit.lettingGo(ref) != mark {
+		t.Fatal("the account's mark moved with another account's call")
+	}
+	if err := f.credit.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.credit.lettingGo(ref) == mark {
+		t.Fatal("a load keeps the mark: a decision read before it would stand")
 	}
 }

@@ -40,11 +40,11 @@ type grantOpts struct {
 	// burst is what the line claimed says of the call: one of its plan's burst lines (Authorize); nil without lines
 	burst *bool
 	// decidedRead: decided is the decision of this grant of a call let go, as read already (Authorize reads it in
-	// the round trip that begins the authorization) while the credit had let go letGo calls; read again when it
-	// has let go another since (the call may be one)
+	// the round trip that begins the authorization) while the account's calls let go stood at letGo; read again when
+	// it has let go another since (the call may be one)
 	decidedRead bool
 	decided     *Decision
-	letGo       uint64
+	letGo       letGoMark
 	// authorized is the authorization a grant not refused stands for (Authorize): written with the call, in the same
 	// write, so the authorization is decided once the grant is stored. carried is set when it was.
 	authorized func(contract.GrantReply) Authorization
@@ -132,7 +132,7 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 	} else {
 		// a call let go keeps its grants' answers for the replay window: a late repeat gets its answer
 		kept := o.decided
-		if !o.unheld && (!o.decidedRead || o.letGo != c.letGo) {
+		if !o.unheld && (!o.decidedRead || o.letGo != c.letGoOf(ref)) {
 			if kept, err = c.Store.Decided(ctx, ref, req.CallID, req.Seq); err != nil {
 				return grantDecision{}, err
 			}

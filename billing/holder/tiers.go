@@ -182,11 +182,11 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	}
-	after := Accrued{Count: new(big.Rat).Add(before.Count, quantity), Amount: new(big.Rat).Add(before.Amount, amount)}
+	after := Accrued{Count: addTotal(before.Count, quantity), Amount: addTotal(before.Amount, amount)}
 	after.Amount.Sub(after.Amount, adjustment)
-	a := Accrual{Amount: amount.FloatString(RoundingDecimals), Hash: earlier.hash}
+	a := Accrual{Amount: fixedString(amount, RoundingDecimals), Hash: earlier.hash}
 	if adjustment.Sign() != 0 {
-		a.Adjustment = adjustment.FloatString(RoundingDecimals)
+		a.Adjustment = fixedString(adjustment, RoundingDecimals)
 	}
 	count = func(ctx context.Context) error {
 		if err := pr.st.Cards.Accrue(ctx, acc, key, stampKey(m), after, a, keep); err != nil {
@@ -267,10 +267,10 @@ func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
 }
 
 // tieredCharge is what count more units of a row cost after before, and for a volume row the adjustment owed
-// back to the accumulation's earlier lines. Totals are rounded to nine decimals and a
+// back to the accumulation's earlier lines. Totals are rounded to RoundingDecimals decimals and a
 // line pays the difference of totals, so lines add up to the total of their count.
 func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.Rat, *big.Rat, error) {
-	q1 := new(big.Rat).Add(before.Count, count)
+	q1 := addTotal(before.Count, count)
 	if delta, ok := unitDelta(row, before.Count, q1); ok {
 		return delta, new(big.Rat), nil
 	}
@@ -359,7 +359,7 @@ func blocks(q, unit *big.Rat) *big.Rat {
 	return new(big.Rat).SetInt(i)
 }
 
-// graduated is the total of q units, each range at its tier's price per unit units, rounded to nine decimals.
+// graduated is the total of q units, each range at its tier's price per unit units, rounded to RoundingDecimals decimals.
 func graduated(tiers []contract.Tier, unit, q *big.Rat) (*big.Rat, error) {
 	total, lo := new(big.Rat), new(big.Rat)
 	for i, t := range tiers {
@@ -410,7 +410,7 @@ func volumePrice(tiers []contract.Tier, q *big.Rat) (*big.Rat, error) {
 	return nil, fmt.Errorf("no tier holds %s", q.FloatString(6))
 }
 
-// rounded is r to nine decimals, half away from zero.
+// rounded is r to RoundingDecimals decimals, half away from zero.
 func rounded(r *big.Rat) *big.Rat {
 	if r.IsInt() {
 		return new(big.Rat).Set(r)
@@ -539,6 +539,6 @@ func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey, call string, to
 	}
 	return accrueScript.Exec(ctx, r.Client,
 		[]string{r.accruedKey(key), r.accrualKey(chargeKey), callKeysKey(r.Prefix, call)},
-		[]string{string(b), total.Count.FloatString(6), total.Amount.FloatString(RoundingDecimals),
+		[]string{string(b), fixedString(total.Count, 6), fixedString(total.Amount, RoundingDecimals),
 			strconv.Itoa(int(keep.Seconds())), perCall}).Error()
 }

@@ -279,7 +279,7 @@ func providerCost(ctx context.Context, pr pricing, p payer, s *contract.Sheet, m
 		if err := count(ctx); err != nil { // the line's charges are made: its cost counts
 			return "", nil, err
 		}
-		return contract.Decimal(amount.FloatString(RoundingDecimals)), r.From, nil
+		return contract.Decimal(fixedString(amount, RoundingDecimals)), r.From, nil
 	}
 	return "", nil, nil
 }

@@ -91,3 +91,75 @@ func unitDelta(row contract.SheetRow, before, after *big.Rat) (*big.Rat, bool) {
 	}
 	return big.NewRat(y-x, scale), true
 }
+
+// tenPowers holds 10^0 .. 10^18, the scales fixedString can work in an int64.
+var tenPowers = func() (p [19]int64) {
+	p[0] = 1
+	for i := 1; i < len(p); i++ {
+		p[i] = p[i-1] * 10
+	}
+	return p
+}()
+
+// fixedString is r.FloatString(places) without big arithmetic when r is an exact count of 10^-places that fits an
+// int64; any other value (one that needs rounding, or too large) goes through FloatString.
+func fixedString(r *big.Rat, places int) string {
+	if places < 0 || places >= len(tenPowers) || !r.Num().IsInt64() || !r.Denom().IsInt64() {
+		return r.FloatString(places)
+	}
+	scale, d := tenPowers[places], r.Denom().Int64()
+	if scale%d != 0 {
+		return r.FloatString(places)
+	}
+	n, k := r.Num().Int64(), scale/d
+	if n > math.MaxInt64/k || n < -math.MaxInt64/k {
+		return r.FloatString(places)
+	}
+	return scaledString(n*k, places)
+}
+
+// scaledString writes v counts of 10^-places as a decimal with exactly that many places, the way FloatString does.
+func scaledString(v int64, places int) string {
+	var buf [24]byte
+	i := len(buf)
+	neg := v < 0
+	u := uint64(v)
+	if neg {
+		u = uint64(-v)
+	}
+	for k := 0; k < places; k++ {
+		i--
+		buf[i] = byte('0' + u%10)
+		u /= 10
+	}
+	if places > 0 {
+		i--
+		buf[i] = '.'
+	}
+	for {
+		i--
+		buf[i] = byte('0' + u%10)
+		u /= 10
+		if u == 0 {
+			break
+		}
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
+
+// addTotal is a new a + b; when both are int64 counts of one denominator it skips big multiplication. It never
+// changes a or b and never returns either of them.
+func addTotal(a, b *big.Rat) *big.Rat {
+	if a.Denom().IsInt64() && b.Denom().IsInt64() && a.Num().IsInt64() && b.Num().IsInt64() &&
+		a.Denom().Int64() == b.Denom().Int64() {
+		x, y := a.Num().Int64(), b.Num().Int64()
+		if s := x + y; (s > x) == (y > 0) && y != math.MinInt64 {
+			return new(big.Rat).SetFrac64(s, a.Denom().Int64())
+		}
+	}
+	return new(big.Rat).Add(a, b)
+}

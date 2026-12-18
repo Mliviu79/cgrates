@@ -786,7 +786,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		return contract.Charge{}, err
 	}
 	if adjustment.Sign() != 0 {
-		c.Adjustment = contract.Decimal(adjustment.FloatString(RoundingDecimals))
+		c.Adjustment = contract.Decimal(fixedString(adjustment, RoundingDecimals))
 	}
 	pr.st.took(c)
 	return c, nil

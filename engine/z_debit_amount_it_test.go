@@ -90,10 +90,10 @@ func testDebitAmountSpendsInOrderThenGoesNegative(t *testing.T, backend string) 
 	if !mapsEqual(taken, map[string]float64{"main": 0, "credit_c": 1.5, "credit_p": 1, "credit_old": 0}) {
 		t.Fatalf("summary tells taken %v", taken)
 	}
-	if _, err := DebitAmount(debit("c1/l2", 11.000001), nil); err != nil {
+	if _, err := DebitAmount(debit("c1/l2", 11.00001), nil); err != nil {
 		t.Fatal(err)
 	}
-	want = map[string]float64{"main": 0, "credit_c": 0, "credit_p": 0, "credit_old": 5, utils.MetaDefault: -0.500001}
+	want = map[string]float64{"main": 0, "credit_c": 0, "credit_p": 0, "credit_old": 5, utils.MetaDefault: -0.50001}
 	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
 		t.Fatalf("balances %v, want %v", b, want)
 	}

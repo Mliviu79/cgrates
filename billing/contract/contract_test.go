@@ -148,6 +148,7 @@ func TestSheetFixturesDecodeAndEncodeUnchanged(t *testing.T) {
 		"sheet/unknown_card.json":        func(b []byte) (any, error) { return DecodeSheet(b) },
 		"sheet/sheets_request.json":      func(b []byte) (any, error) { return DecodeSheetsRequest(b) },
 		"sheet/sheets.json":              func(b []byte) (any, error) { return DecodeSheets(b) },
+		"sheet/decimals.json":            func(b []byte) (any, error) { return DecodeDecimals(b) },
 	} {
 		t.Run(path, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("testdata", path))

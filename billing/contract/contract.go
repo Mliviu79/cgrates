@@ -443,6 +443,28 @@ type Sheet struct {
 // at once: a call's models asked in one round trip as the call starts, rather than one request per model.
 const SubjectSheets = "billing.prices.sheets"
 
+// SubjectDecimals is request/reply: the holder asks the system of record, as it starts, the decimals it keeps
+// credits to (Decimals), and stops when they are not the engine's. The request has no body.
+const SubjectDecimals = "billing.decimals"
+
+// Decimals answers SubjectDecimals.
+type Decimals struct {
+	V              int `json:"v"`
+	CreditDecimals int `json:"credit_decimals"`
+}
+
+// DecodeDecimals reads an answer to SubjectDecimals.
+func DecodeDecimals(data []byte) (*Decimals, error) {
+	var m Decimals
+	if err := decodeVersioned(data, &m); err != nil {
+		return nil, err
+	}
+	if m.CreditDecimals < 0 || m.CreditDecimals > 9 {
+		return nil, fmt.Errorf("%w: credit_decimals %d is not 0 to 9", ErrInvalid, m.CreditDecimals)
+	}
+	return &m, nil
+}
+
 // SheetsRequest asks for a card's sheets of several models, each as SheetRequest asks for one, as they stood at At.
 type SheetsRequest struct {
 	V           int          `json:"v"`

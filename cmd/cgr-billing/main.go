@@ -276,6 +276,15 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		case <-time.After(wait):
 		}
 	}
+	askCtx, done := context.WithTimeout(ctx, c.callTimeout)
+	err = holder.CheckRecordDecimals(askCtx, nc)
+	done()
+	if errors.Is(err, holder.ErrRecordUnanswered) {
+		// billing-api may be starting: each credit says its decimals and is refused on a mismatch
+		log.WarnContext(ctx, "decimals of the system of record not checked at start", "error", err)
+	} else if err != nil {
+		return err
+	}
 	info, err := stream.Info(ctx)
 	if err != nil {
 		return fmt.Errorf("stream %s: %w", c.stream, err)

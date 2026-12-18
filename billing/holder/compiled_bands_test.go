@@ -92,14 +92,15 @@ func fuzzRow(volume bool, n, unit uint8, prices, bounds uint64) contract.SheetRo
 // The prepared plan prices every line as chargeAtTotal does, from any hint: any row it takes, any count already
 // accrued and any amount it was charged (a volume price above what the count now costs is owed back).
 func FuzzPreparedEquivalence(f *testing.F) {
-	f.Add(false, uint8(0), uint8(0), uint64(7), uint64(0), uint32(0), uint32(0), uint32(1500), int8(0))  // one tier, unit 1
-	f.Add(true, uint8(0), uint8(1), uint64(0), uint64(0), uint32(10), uint32(0), uint32(20), int8(0))    // one free tier
-	f.Add(true, uint8(2), uint8(1), uint64(0x3c1e0f), uint64(0x0a0a0a), uint32(4000), uint32(900000000), // a refund
-		uint32(1), int8(1))
-	f.Add(false, uint8(3), uint8(2), uint64(0x05140a32), uint64(0x63ff10), uint32(99999), uint32(5), uint32(1),
-		int8(-1)) // on a bound
-	f.Add(true, uint8(5), uint8(4), uint64(0xffeeddccbbaa), uint64(0x010203040506), uint32(0), uint32(0),
-		uint32(4000000), int8(100)) // across every tier
+	// prices are bytes (every multiple of 5 free), bounds bytes added above the bound before (plus one)
+	f.Add(false, uint8(0), uint8(0), uint64(7), uint64(0), uint32(0), uint32(0), uint32(1500), int8(0)) // one tier, unit 1
+	f.Add(true, uint8(0), uint8(1), uint64(5), uint64(0), uint32(10), uint32(0), uint32(20), int8(0))   // one free tier
+	f.Add(true, uint8(2), uint8(1), uint64(0x3d1f0b), uint64(0x0a0a0a), uint32(4000), uint32(900000000),
+		uint32(1), int8(1)) // a volume refund at priced tiers: charged more than the count now costs
+	f.Add(false, uint8(3), uint8(2), uint64(0x0b29170d), uint64(0x63ff10), uint32(16000), uint32(5),
+		uint32(1000), int8(-1)) // graduated, from inside the first band to the first bound (17) exactly
+	f.Add(false, uint8(5), uint8(4), uint64(0xfeecd9c7b3a1), uint64(0x010203040506), uint32(0), uint32(0),
+		uint32(4000000), int8(100)) // graduated across every priced band
 	f.Fuzz(func(t *testing.T, volume bool, n, unit uint8, prices, bounds uint64, oldCount, oldAmount, add uint32,
 		hint int8) {
 		r := fuzzRow(volume, n, unit, prices, bounds)

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,31 +21,50 @@ import (
 	"github.com/redis/rueidis"
 )
 
-// conditionalPrefix is the holder prefix the conditional tests use: the engine at BILLING_CONDITION_ENGINE must allow
-// it (data_db.opts.redisMoneyConditionPrefixes) and keep its DataDB in BILLING_CONDITION_DB of the Redis at
-// BILLING_REDIS.
+// conditionalPrefix is the holder prefix the conditional tests use: the engine at BILLING_CONDITION_ENGINE (GOB,
+// default 127.0.0.1:2013) must allow it (data_db.opts.redisMoneyConditionPrefixes) and keep its DataDB in
+// BILLING_CONDITION_DB (default 12) of the Redis at BILLING_REDIS, as testdata/condition-engine/cgrates.json does:
+//
+//	cgr-engine -config_path=billing/holder/testdata/condition-engine
+//	BILLING_REDIS=127.0.0.1:6379 go test -tags integration -run Conditional ./billing/holder/
+//
+// The tests whose names start with TestFakeEngineConditional need only the Redis.
 const conditionalPrefix = "cjoin:"
 
 // moneyEngine sends the money requests (and account reads) to the real engine and the rest to a fake one: the
 // prices come from the test's sheets, the money and the condition from the engine.
 type moneyEngine struct {
-	real  Engine
-	fake  *fakeEngine
-	calls map[string]int
+	real Engine
+	fake *fakeEngine
+	// log is each money request: its method, then "+cond" when it carried a condition, "written" when the engine
+	// wrote it, or the error
+	log []string
 }
 
 func (e *moneyEngine) Call(ctx context.Context, method string, args, reply any) error {
 	switch method {
-	case utils.APIerSv1DebitAmount, utils.APIerSv1DebitAmountIf, utils.APIerSv2GetAccount:
-		e.calls[method]++
-		err := e.real.Call(ctx, method, args, reply)
-		if err != nil {
-			e.calls[method+" "+err.Error()]++
+	case utils.APIerSv1DebitAmount, utils.APIerSv1DebitAmountIf:
+		entry := method
+		if args.(*v1.AttrDebitAmount).Condition != nil {
+			entry += "+cond"
 		}
+		err := e.real.Call(ctx, method, args, reply)
+		switch {
+		case err != nil:
+			entry += " " + err.Error()
+		case reply.(*engine.AmountDebited).ConditionWritten:
+			entry += " written"
+		}
+		e.log = append(e.log, entry)
 		return err
+	case utils.APIerSv2GetAccount:
+		return e.real.Call(ctx, method, args, reply)
 	}
 	return e.fake.Call(ctx, method, args, reply)
 }
+
+// since is the money requests logged from i on.
+func (e *moneyEngine) since(i int) string { return strings.Join(e.log[i:], "; ") }
 
 type conditionalRig struct {
 	s     state
@@ -103,7 +123,7 @@ func conditionalSetup(t *testing.T) *conditionalRig {
 	cs.settings[contract.AccountRef{Tenant: "r-acme", Account: acc}] =
 		cs.settings[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}]
 	return &conditionalRig{s: s, ref: tieredState(t, contract.AccumulateCall), r: r, rc: rc, fence: fence, rpc: rpc,
-		acc: acc, eng: &moneyEngine{real: rpc, fake: &fakeEngine{}, calls: map[string]int{}}}
+		acc: acc, eng: &moneyEngine{real: rpc, fake: &fakeEngine{}}}
 }
 
 func (g *conditionalRig) line(t *testing.T, id, count string) *contract.Usage {
@@ -145,20 +165,39 @@ func (g *conditionalRig) balance(t *testing.T) *big.Rat {
 	return v
 }
 
+// accrued is every accumulation the rig's prefix keeps, apart from the provider costs, by its key without the prefix:
+// "count amount".
 func (g *conditionalRig) accrued(t *testing.T) map[string]string {
 	t.Helper()
-	keys, err := g.rc.Do(t.Context(), g.rc.B().Keys().Pattern(g.r.Prefix+"accrued:*").Build()).AsStrSlice()
+	return accruedUnder(t, g.rc, g.r.Prefix)
+}
+
+func accruedUnder(t *testing.T, rc rueidis.Client, prefix string) map[string]string {
+	t.Helper()
+	keys, err := rc.Do(t.Context(), rc.B().Keys().Pattern(prefix+"accrued:*").Build()).AsStrSlice()
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := map[string]string{}
 	for _, k := range keys {
-		m, err := g.rc.Do(t.Context(), g.rc.B().Hgetall().Key(k).Build()).AsStrMap()
+		m, err := rc.Do(t.Context(), rc.B().Hgetall().Key(k).Build()).AsStrMap()
 		if err != nil {
 			t.Fatal(err)
 		}
+		if k = strings.TrimPrefix(k, prefix+"accrued:"); !strings.Contains(k, "/cost/") {
+			out[k] = m["count"] + " " + m["amount"]
+		}
+	}
+	return out
+}
+
+// refAccrued is the reference state's accumulations as accrued tells them, for the account acc.
+func refAccrued(ref state, acc string) map[string]string {
+	out := map[string]string{}
+	for k, a := range ref.Cards.(*fakeCards).accrued {
 		if !strings.Contains(k, "/cost/") {
-			out["count"], out["amount"] = m["count"], m["amount"]
+			h := hintOf(a)
+			out[strings.Replace(k, "/acc-1/", "/"+acc+"/", 1)] = h.count + " " + h.amount
 		}
 	}
 	return out
@@ -203,6 +242,12 @@ func TestConditionalDebitsAgainstTheEngine(t *testing.T) {
 	g.makeAccount(t, 100)
 	start := g.balance(t)
 	var taken []contract.Charge
+	// how each line is debited: the first on the normal path with its condition written, the next on the direct path,
+	// the stale one on the direct path, failing its check, then on the normal path
+	normal := utils.APIerSv1DebitAmount + "+cond written"
+	direct := utils.APIerSv1DebitAmountIf + "+cond written"
+	paths := []string{normal, direct, direct,
+		utils.APIerSv1DebitAmountIf + "+cond SERVER_ERROR: " + utils.ErrMoneyCondition.Error() + "; " + normal, direct}
 	for i, q := range []string{"1500", "1000", "99", "400", "16"} {
 		id := "c/llm/text_in/" + strconv.Itoa(i+1)
 		if i == 3 { // a stale hint: the engine's check fails, the normal path charges the line
@@ -210,6 +255,7 @@ func TestConditionalDebitsAgainstTheEngine(t *testing.T) {
 				g.r.hints.put(k, hintOf(Accrued{Count: rat(t, "1"), Amount: rat(t, "1")}))
 			}
 		}
+		logged := len(g.eng.log)
 		want, err := apply(t.Context(), &fakeEngine{}, g.ref, g.refLine(t, id, q))
 		if err != nil {
 			t.Fatal(err)
@@ -224,6 +270,9 @@ func TestConditionalDebitsAgainstTheEngine(t *testing.T) {
 		for j := range got {
 			want[j].Account = g.acc
 			samePublished(t, i, got[j], want[j])
+		}
+		if path := g.eng.since(logged); path != paths[i] {
+			t.Fatalf("line %d debited as %q, want %q", i, path, paths[i])
 		}
 		taken = append(taken, got...)
 		if i == 1 { // asked again: the same charge, no second debit
@@ -240,31 +289,15 @@ func TestConditionalDebitsAgainstTheEngine(t *testing.T) {
 			}
 		}
 	}
-	if g.eng.calls[utils.APIerSv1DebitAmountIf] == 0 {
-		t.Fatalf("no line took the direct path: calls %v", g.eng.calls)
-	}
-	failed := 0
-	for k, n := range g.eng.calls {
-		if strings.HasPrefix(k, utils.APIerSv1DebitAmountIf+" ") && strings.Contains(k, utils.ErrMoneyCondition.Error()) {
-			failed += n
-		}
-	}
-	if failed == 0 {
-		t.Fatalf("the stale hint failed no condition: calls %v", g.eng.calls)
+	if !g.r.conditional() {
+		t.Fatal("conditions turned off by a check that only failed")
 	}
 	if left := new(big.Rat).Sub(start, cost(t, taken)); g.balance(t).Cmp(left) != 0 {
 		t.Fatalf("balance %s, want %s (each charge taken once)", g.balance(t).FloatString(6), left.FloatString(6))
 	}
-	// the accumulation holds what the reference holds: every line counted once
-	refCards := g.ref.Cards.(*fakeCards)
-	for k, a := range refCards.accrued {
-		if strings.Contains(k, "/cost/") {
-			continue
-		}
-		h := hintOf(a)
-		if got := g.accrued(t); got["count"] != h.count || got["amount"] != h.amount {
-			t.Fatalf("accumulation %v, want count %s amount %s", got, h.count, h.amount)
-		}
+	// the accumulations hold what the reference holds: every line counted once
+	if got, want := g.accrued(t), refAccrued(g.ref, g.acc); !reflect.DeepEqual(got, want) || len(got) == 0 {
+		t.Fatalf("accumulations %v, want %v", got, want)
 	}
 }
 
@@ -280,14 +313,136 @@ func TestConditionalDebitsAreFenced(t *testing.T) {
 	if err := other.Raise(t.Context(), 8); err != nil {
 		t.Fatal(err)
 	}
-	_, err := g.apply(t, g.line(t, "c/llm/text_in/2", "1000"))
-	if err == nil || !strings.Contains(err.Error(), utils.ErrMoneyFenced.Error()) {
-		t.Fatalf("stale holder: %v, want %v", err, utils.ErrMoneyFenced)
+	fenced := "SERVER_ERROR: " + utils.ErrMoneyFenced.Error()
+	for i, want := range []string{utils.APIerSv1DebitAmountIf + "+cond " + fenced,
+		utils.APIerSv1DebitAmount + "+cond " + fenced} {
+		if i == 1 {
+			g.r.Forget() // no sheet kept for the call: the normal path
+		}
+		logged := len(g.eng.log)
+		_, err := g.apply(t, g.line(t, "c/llm/text_in/"+strconv.Itoa(i+2), "1000"))
+		if err == nil || !strings.Contains(err.Error(), utils.ErrMoneyFenced.Error()) {
+			t.Fatalf("stale holder: %v, want %v", err, utils.ErrMoneyFenced)
+		}
+		if got := g.eng.since(logged); got != want {
+			t.Fatalf("debited as %q, want %q", got, want)
+		}
+		if g.balance(t).Cmp(start) != 0 {
+			t.Fatalf("balance %s after a fenced debit, want %s", g.balance(t).FloatString(6), start.FloatString(6))
+		}
+		if after := g.accrued(t); !reflect.DeepEqual(after, before) {
+			t.Fatalf("accumulations %v after a fenced debit, want %v", after, before)
+		}
 	}
-	if g.balance(t).Cmp(start) != 0 {
-		t.Fatalf("balance %s after a fenced debit, want %s", g.balance(t).FloatString(6), start.FloatString(6))
+}
+
+// condEngine is a fake engine that answers DebitAmountIf with ifErr and a DebitAmount carrying a condition with
+// condErr, if set; otherwise as fakeEngine, which writes no condition (an engine that predates them).
+type condEngine struct {
+	fakeEngine
+	ifErr, condErr error
+	log            []string
+}
+
+func (e *condEngine) Call(ctx context.Context, method string, args, reply any) error {
+	if d, ok := args.(*v1.AttrDebitAmount); ok {
+		entry := method
+		if d.Condition != nil {
+			entry += "+cond"
+		}
+		e.log = append(e.log, entry)
+		if method == utils.APIerSv1DebitAmountIf && e.ifErr != nil {
+			return e.ifErr
+		}
+		if d.Condition != nil && e.condErr != nil {
+			return e.condErr
+		}
 	}
-	if after := g.accrued(t); after["count"] != before["count"] || after["amount"] != before["amount"] {
-		t.Fatalf("accumulation %v after a fenced debit, want %v", after, before)
+	return e.fakeEngine.Call(ctx, method, args, reply)
+}
+
+// fakeConditionalState is the tiered state of the call accumulation on Redis, with conditions on.
+func fakeConditionalState(t *testing.T) (state, *RedisCards, rueidis.Client) {
+	t.Helper()
+	db, err := strconv.Atoi(envOr("BILLING_CONDITION_DB", "12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: db, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rc.Close)
+	s := tieredState(t, contract.AccumulateCall)
+	r := &RedisCards{Client: rc, Prefix: conditionalPrefix + "fake" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":",
+		MoneyConditions: true}
+	for id, stamp := range s.Cards.(*fakeCards).stamps {
+		if _, err := r.Stamp(t.Context(), id, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Cards = r
+	s.Accumulations = &keyLocks{}
+	return s, r, rc
+}
+
+// fakeCalls applies a call's lines through eng and checks each charge and the accumulation against the holder alone.
+func fakeCalls(t *testing.T, eng Engine, s state, rc rueidis.Client, r *RedisCards) {
+	t.Helper()
+	ref := tieredState(t, contract.AccumulateCall)
+	for i, q := range []string{"1500", "1000", "99", "400"} {
+		id := "c/llm/text_in/" + strconv.Itoa(i+1)
+		want, err := apply(t.Context(), &fakeEngine{}, ref, usageLine(t, id, q))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := apply(t.Context(), eng, s, usageLine(t, id, q))
+		if err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		for j := range got {
+			samePublished(t, i, got[j], want[j])
+		}
+	}
+	if got, want := accruedUnder(t, rc, r.Prefix), refAccrued(ref, "acc-1"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("accumulations %v, want %v", got, want)
+	}
+}
+
+// An engine that predates conditions writes none, and has no DebitAmountIf: the holder counts each charge itself,
+// turns conditions off at the first refusal and sends no more.
+func TestFakeEngineConditionalOlderEngineTurnsConditionsOff(t *testing.T) {
+	s, r, rc := fakeConditionalState(t)
+	eng := &condEngine{ifErr: errors.New("rpc: can't find method " + utils.APIerSv1DebitAmountIf),
+		fakeEngine: fakeEngine{fresh: map[string]bool{"r-acme/acc-1": true}}}
+	fakeCalls(t, eng, s, rc, r)
+	want := []string{utils.APIerSv1DebitAmount + "+cond", utils.APIerSv1DebitAmountIf + "+cond",
+		utils.APIerSv1DebitAmount, utils.APIerSv1DebitAmount, utils.APIerSv1DebitAmount}
+	if !reflect.DeepEqual(eng.log, want) {
+		t.Fatalf("debits %v, want %v", eng.log, want)
+	}
+	if r.conditional() {
+		t.Fatal("conditions still on after the engine refused one")
+	}
+}
+
+// A condition that fails on the normal path is dropped and the debit asked again without it, the holder counting the
+// charge itself; conditions stay on.
+func TestFakeEngineConditionalFailedCheckIsAskedAgainWithout(t *testing.T) {
+	s, r, rc := fakeConditionalState(t)
+	eng := &condEngine{condErr: errors.New("SERVER_ERROR: " + utils.ErrMoneyCondition.Error()),
+		fakeEngine: fakeEngine{fresh: map[string]bool{"r-acme/acc-1": true}}}
+	fakeCalls(t, eng, s, rc, r)
+	normal := []string{utils.APIerSv1DebitAmount + "+cond", utils.APIerSv1DebitAmount}
+	want := normal
+	for range 3 { // the next lines try the direct path first
+		want = append(append(want, utils.APIerSv1DebitAmountIf+"+cond"), normal...)
+	}
+	if !reflect.DeepEqual(eng.log, want) {
+		t.Fatalf("debits %v, want %v", eng.log, want)
+	}
+	if !r.conditional() {
+		t.Fatal("conditions turned off by a check that only failed")
 	}
 }

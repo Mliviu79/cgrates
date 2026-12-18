@@ -4,7 +4,9 @@ package holder
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/cgrates/cgrates/config"
@@ -17,9 +19,32 @@ type dataDBEngine struct {
 	db map[string]any
 }
 
-func (e *dataDBEngine) Call(_ context.Context, _ string, _ any, reply any) error {
+func (e *dataDBEngine) Call(_ context.Context, method string, args any, reply any) error {
+	if a, ok := args.(*config.SectionWithAPIOpts); method != utils.ConfigSv1GetConfig || !ok ||
+		a.Section != config.DATADB_JSN {
+		return fmt.Errorf("asked %s %+v, want the data_db config", method, args)
+	}
 	*reply.(*map[string]any) = map[string]any{config.DATADB_JSN: e.db}
 	return nil
+}
+
+// The engine's own data_db config, as JSON-RPC carries it, allows the holder's prefix.
+func TestMoneyConditionsFromTheEnginesConfig(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig().DataDbCfg().Clone()
+	cfg.Name = "10"
+	cfg.Opts.RedisMoneyCondPrefixes = []string{"billing_holder:"}
+	b, err := json.Marshal(cfg.AsMapInterface())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var db map[string]any
+	if err := json.Unmarshal(b, &db); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CheckMoneyConditions(t.Context(), &dataDBEngine{db: db}, "billing_holder:", 10)
+	if err != nil || !got {
+		t.Fatalf("%v, %v; want the conditions on", got, err)
+	}
 }
 
 // The holder sends money conditions only to an engine that allows them on its keys, in its own Redis database.

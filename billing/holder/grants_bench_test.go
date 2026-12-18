@@ -116,3 +116,47 @@ func BenchmarkGrantAfterUsage(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkGrantOnACallTimeLimitedAccount asks next grants of answered calls on an account with a day call-time
+// limit far from reached: the call time left comes from the kept evaluation, not from every call.
+func BenchmarkGrantOnACallTimeLimitedAccount(b *testing.B) {
+	const n = 1000
+	f := newCreditFixture(&testing.T{})
+	f.eng.balances["platform/a"] = 1e9
+	_ = f.credit.OnAccount(b.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, TimeZone: "UTC", Limits: []contract.Limit{{
+			Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: "100000000"}}})
+	start := func(round, k int) {
+		id := callName(k, round)
+		r := &contract.GrantRequest{V: 1, CallID: id, Tenant: "platform", Account: "a", CardVersion: "c",
+			Rate: "0.01", WantSeconds: 60}
+		if _, err := f.credit.Grant(b.Context(), r, f.start); err != nil {
+			b.Fatal(err)
+		}
+		if err := f.credit.OnAnswered(b.Context(), &contract.CallAnswered{V: 1, CallID: id, AnsweredAt: f.start,
+			Tenant: "platform", Account: "a", CardVersion: "c", Rate: "0.01"}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := range n {
+		start(0, i)
+	}
+	for i := 0; b.Loop(); i++ {
+		round, k := i/n, i%n
+		if round > 0 && round%60 == 0 {
+			b.StopTimer()
+			_ = f.credit.OnEnded(b.Context(), &contract.CallEnded{V: 1, CallID: callName(k, round/60-1),
+				EndedAt: f.start, Answered: true, Tenant: "platform", Account: "a"})
+			start(round/60, k)
+			if k == n-1 {
+				_ = f.credit.Tick(b.Context(), f.start)
+			}
+			b.StartTimer()
+		}
+		req := &contract.GrantRequest{V: 1, CallID: callName(k, round/60), Seq: round%60 + 1, Tenant: "platform",
+			Account: "a", CardVersion: "c", Rate: "0.01", WantSeconds: 60}
+		if _, err := f.credit.Grant(b.Context(), req, f.start); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

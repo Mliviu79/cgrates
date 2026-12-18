@@ -156,3 +156,109 @@ func TestAChildsGrantPushesItsParentsState(t *testing.T) {
 		t.Fatalf("reseller %s after its child's grant, want low", got)
 	}
 }
+
+// TestKeptCallTimeLimitsMatchOnesWorkedOutFromEveryCall runs random grants, answers, ends and counted call time on an
+// account with a day's call time limit, and checks at each step and later that what a decision reads from the kept
+// evaluation (the limit spent, and the seconds a grant may take) is what going over every call gives.
+func TestKeptCallTimeLimitsMatchOnesWorkedOutFromEveryCall(t *testing.T) {
+	for seed := range uint64(40) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			r := rand.New(rand.NewPCG(seed, 11))
+			f := newCreditFixture(t)
+			f.eng.balances["platform/a"] = 1e6
+			day := 200 + r.IntN(2000)
+			if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+				Status: contract.AccountActive, TimeZone: "UTC", Limits: []contract.Limit{{
+					Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: contract.Decimal(strconv.Itoa(day))}}}); err != nil {
+				t.Fatal(err)
+			}
+			ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+			type callState struct {
+				seq             int
+				answered, ended bool
+			}
+			calls := map[string]*callState{}
+			for i := range 6 {
+				calls["k"+strconv.Itoa(i)] = &callState{}
+			}
+			now := f.start
+			fast, compared := 0, 0
+			for step := range 150 {
+				id := "k" + strconv.Itoa(r.IntN(len(calls)))
+				cs := calls[id]
+				switch op := r.IntN(10); {
+				case cs.ended:
+				case op < 5:
+					if _, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: id, Seq: cs.seq,
+						Tenant: "platform", Account: "a", CardVersion: "c", Rate: "0.01",
+						WantSeconds: 5 + r.IntN(60)}, now); err != nil {
+						t.Fatalf("step %d grant: %v", step, err)
+					}
+					cs.seq++
+				case op < 7 && cs.seq > 0 && !cs.answered:
+					if err := f.credit.OnAnswered(t.Context(), &contract.CallAnswered{V: 1, CallID: id,
+						Tenant: "platform", Account: "a", CardVersion: "c", Rate: "0.01", AnsweredAt: now}); err != nil {
+						t.Fatalf("step %d answer: %v", step, err)
+					}
+					cs.answered = true
+				case op == 7 && cs.seq > 0:
+					if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: id, EndedAt: now,
+						Answered: cs.answered, Tenant: "platform", Account: "a"}); err != nil {
+						t.Fatalf("step %d end: %v", step, err)
+					}
+					cs.ended = true
+				case op >= 8: // call time an earlier call counted
+					if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "old" + strconv.Itoa(step),
+						CallID: "old" + strconv.Itoa(step), Tenant: "platform", Account: "a", OccurredAt: now,
+						Dimension: contract.DimensionCallSeconds, Count: contract.Decimal(strconv.Itoa(1 + r.IntN(30)))}); err != nil {
+						t.Fatalf("step %d usage: %v", step, err)
+					}
+				}
+				for _, later := range []time.Duration{0, 300 * time.Millisecond, 900 * time.Millisecond} {
+					at := now.Add(later)
+					f.credit.mu.Lock()
+					a := f.credit.accounts[ref]
+					if _, _, _, err := f.credit.evaluate(t.Context(), ref, a, at); err != nil {
+						t.Fatal(err)
+					}
+					p := f.credit.live(a, at)
+					plain, _, err := f.credit.callSecondsLeft(t.Context(), ref, a, at, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p.limitOut != (plain <= 0) {
+						t.Fatalf("step %d +%s: kept limit spent %v, from every call %v left", step, later, p.limitOut,
+							plain)
+					}
+					for id := range calls {
+						call := a.calls[id]
+						if call == nil {
+							call = &Call{CallID: id}
+						}
+						need := 1 + r.IntN(90)
+						kept, err := f.credit.limitSeconds(t.Context(), ref, a, call, at, need)
+						if err != nil {
+							t.Fatal(err)
+						}
+						granted, _, err := f.credit.callSecondsLeft(t.Context(), ref, a, at, true)
+						if err != nil {
+							t.Fatal(err)
+						}
+						exact := int(math.Floor(granted))
+						if min(kept, need) != min(exact, need) || (kept <= 0) != (exact <= 0) {
+							t.Fatalf("step %d +%s call %s need %d: kept %d, from every call %d", step, later, id, need,
+								kept, exact)
+						}
+						if p.limitFloor(at) >= float64(need) {
+							fast++
+						}
+						compared++
+					}
+					f.credit.mu.Unlock()
+				}
+				now = now.Add(time.Duration(r.IntN(3000)) * time.Millisecond)
+			}
+			t.Logf("%d compared, %d without going over every call", compared, fast)
+		})
+	}
+}

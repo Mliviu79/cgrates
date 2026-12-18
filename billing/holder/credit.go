@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -839,6 +840,30 @@ type prepared struct {
 	uses        []budgetUse
 	limitOut    bool
 	camps       map[string]*campPrep
+	// limited: the account has call_seconds limits of a day, week or cycle; limits are what each had left at from
+	// past what every call's grants hold, and growth how many seconds a second all calls' time can grow at most (one
+	// for each answered call under way): a decision reads a lower bound of what is left, and works it out from every
+	// call only when that bound could bind (Credit.limitSeconds)
+	limited bool
+	limits  []limitPrep
+	growth  float64
+}
+
+// limitPrep is one call time limit as prepare found it: its period, and what it had left at prepared.from past what
+// every call's grants hold, less the grants made since (prepTake).
+type limitPrep struct {
+	start, end time.Time
+	granted    float64
+}
+
+// limitFloor is a lower bound of what the account's call time limits have left at t past what every call's grants
+// hold; +Inf with none.
+func (p *prepared) limitFloor(t time.Time) float64 {
+	left := math.Inf(1)
+	for _, l := range p.limits {
+		left = min(left, l.granted-p.growth*max(t.Sub(p.from).Seconds(), 0))
+	}
+	return left
 }
 
 type campPrep struct {
@@ -984,8 +1009,19 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 	}
 	a.limitOut = limited && seconds <= 0
 	p.limitOut = a.limitOut
-	if limited { // call time limits count running calls' time as it passes: worked out again each time
-		p.until = now
+	if limited {
+		// call time limits count running calls' time as it passes, one second a second each at most: whether they
+		// are spent stands until the time left could be gone at that pace, or their period ends
+		if p.limits, p.growth, err = c.callLimitPrep(ctx, ref, a, now); err != nil {
+			return nil, err
+		}
+		p.limited = true
+		for _, l := range p.limits {
+			p.until = earliest(p.until, l.end)
+		}
+		if !a.limitOut && p.growth > 0 {
+			p.until = earliest(p.until, now.Add(time.Duration(seconds/p.growth*float64(time.Second))))
+		}
 	}
 	for id, cp := range p.camps {
 		if cp.uses, err = c.budgets(ctx, ref, a, contract.ScopeResource, id, now); err != nil {

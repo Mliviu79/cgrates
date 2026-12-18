@@ -199,7 +199,7 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 		seconds = min(seconds, int(math.Floor(parentOrg.avail/call.WholesaleRate)))
 		creditSeconds = min(creditSeconds, int(math.Floor(parentCredit/call.WholesaleRate)))
 	}
-	limitSeconds, err := c.limitSeconds(ctx, ref, a, call, now)
+	limitSeconds, err := c.limitSeconds(ctx, ref, a, call, now, min(req.WantSeconds, int(math.Ceil(c.window(a)))))
 	if err != nil {
 		return grantDecision{}, err
 	}
@@ -343,15 +343,19 @@ func grantHash(req *contract.GrantRequest) (string, error) {
 // limitSeconds is the call time the account's call_seconds limits (per call, and of a day, week or cycle) still allow
 // the call past what its grants, and the other calls' grants, hold already, their Burst included; math.MaxInt with no
 // such limit.
+// A grant takes at most need: when what evaluate kept of the account shows the period limits leave at least that,
+// they do not bind and every call is not gone over.
 func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *account, call *Call,
-	now time.Time) (int, error) {
+	now time.Time, need int) (int, error) {
 	left := math.Inf(1)
-	period, ok, err := c.callSecondsLeft(ctx, ref, a, now, true)
-	if err != nil {
-		return 0, err
-	}
-	if ok {
-		left = period
+	if p := c.live(a, now); p == nil || p.limited && p.limitFloor(now) < float64(need) {
+		period, ok, err := c.callSecondsLeft(ctx, ref, a, now, true)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			left = period
+		}
 	}
 	perCall, ok, err := callLimitLeft(a, call, now, true)
 	if err != nil {
@@ -376,6 +380,15 @@ func (c *Credit) prepTake(a *account, was, next *Call, known bool, now time.Time
 	started := !known && next.EndedAt.IsZero()
 	if p := c.live(a, now); p != nil {
 		p.change(now, wasEstimate, c.estimateLine(a, next, now), keysOf(next.Resources), started, callRate(a, next))
+		for i, l := range p.limits {
+			// the time the grant adds to what the call holds now; later it adds no more (the call's own time
+			// catches up with its grant)
+			d := next.uncountedSeconds(l.start, now, true)
+			if known {
+				d -= was.uncountedSeconds(l.start, now, true)
+			}
+			p.limits[i].granted -= max(d, 0)
+		}
 	}
 	payer := payerOf(a, next)
 	if payer == nil || next.WholesaleRate <= 0 {

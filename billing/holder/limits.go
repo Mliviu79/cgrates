@@ -223,6 +223,43 @@ func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a
 	return left, ok, nil
 }
 
+// callLimitPrep is, for each of the account's call_seconds limits of a day, week or cycle, its period and what it has
+// left at now past what every call's grants hold, and how many of the account's calls are answered and under way
+// (each adds a second a second at most).
+func (c *Credit) callLimitPrep(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) ([]limitPrep,
+	float64, error) {
+	var limits []limitPrep
+	for _, l := range a.settings.Limits {
+		if l.Metric != contract.DimensionCallSeconds || l.Period == contract.PeriodRequest ||
+			l.Period == contract.PeriodCall {
+			continue
+		}
+		_, exhausted, err := limitCaps(l)
+		if err != nil {
+			return nil, 0, err
+		}
+		start, end, err := budgetWindow(l.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle, now)
+		if err != nil {
+			return nil, 0, err
+		}
+		used, err := c.Store.Spent(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)))
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, call := range a.calls {
+			used += call.uncountedSeconds(start, now, true)
+		}
+		limits = append(limits, limitPrep{start: start, end: end, granted: exhausted - used})
+	}
+	growth := 0.0
+	for _, call := range a.calls {
+		if !call.Counted && !call.AnsweredAt.IsZero() && call.EndedAt.IsZero() {
+			growth++
+		}
+	}
+	return limits, growth, nil
+}
+
 // uncountedSeconds is the time the call spent since its answer and since from, until it ended or now, while its
 // duration line has not counted; with granted, also the time its grants hold that it has not spent yet.
 func (call *Call) uncountedSeconds(from, now time.Time, granted bool) float64 {

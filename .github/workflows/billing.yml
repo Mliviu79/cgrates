@@ -4,9 +4,9 @@ on:
   push:
     branches: [billing]
     tags: ["billing-v*"]
-    paths: ["billing/**", "cmd/cgr-billing/**", "engine/**", "apier/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
+    paths: ["billing/**", "cmd/cgr-billing/**", "cmd/cgr-engine/**", "engine/**", "apier/**", "config/**", "utils/**", "guardian/**", "cores/**", "services/**", "data/storage/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
   pull_request:
-    paths: ["billing/**", "cmd/cgr-billing/**", "engine/**", "apier/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
+    paths: ["billing/**", "cmd/cgr-billing/**", "cmd/cgr-engine/**", "engine/**", "apier/**", "config/**", "utils/**", "guardian/**", "cores/**", "services/**", "data/storage/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +15,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -23,11 +24,12 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l billing cmd/cgr-billing)" || { gofmt -l billing cmd/cgr-billing; exit 1; }
       - run: go vet ./billing/... ./cmd/cgr-billing
-      - run: go test ./billing/...
+      - run: go test -timeout 10m ./billing/...
 
   integration:
     # the holder against a real engine (this fork's), Redis, NATS JetStream and Postgres, and the engine's own tests
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     services:
       redis:
         image: redis:7
@@ -50,9 +52,9 @@ jobs:
           mkdir -p /tmp/beng && cp billing/engine/integration.json /tmp/beng/cgrates.json
           /tmp/cgr-engine -config_path /tmp/beng > /tmp/engine.log 2>&1 &
           for i in $(seq 60); do nc -z 127.0.0.1 2012 && exit 0; sleep 1; done; cat /tmp/engine.log; exit 1
-      - run: go test -race -tags integration -count=1 ./billing/...
+      - run: go test -race -tags integration -count=1 -timeout 15m ./billing/...
       - name: engine tests (amount debits, money records, ResourceS, filter indexes and the rest of the package)
-        run: go test -count=1 ./engine/ ./apier/v1/
+        run: go test -count=1 -timeout 15m ./engine/ ./apier/v1/
       - if: failure()
         run: cat /tmp/engine.log
 

@@ -66,6 +66,12 @@ func (n *NATSSheets) SheetsOf(ctx context.Context, req contract.SheetsRequest) (
 	if len(out.Sheets) != len(req.Models) {
 		return nil, fmt.Errorf("asked the prices of %d models, answered %d", len(req.Models), len(out.Sheets))
 	}
+	for i, s := range out.Sheets { // a sheet in another place would price a model at another's prices for good
+		if s.Error == "" && (s.Model != req.Models[i].Model || s.Provider != req.Models[i].Provider) {
+			return nil, fmt.Errorf("asked the prices of %s/%s, answered %s/%s in its place", req.Models[i].Provider,
+				req.Models[i].Model, s.Provider, s.Model)
+		}
+	}
 	return out.Sheets, nil
 }
 

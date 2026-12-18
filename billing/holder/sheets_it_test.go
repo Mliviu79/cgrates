@@ -99,3 +99,26 @@ func TestACallsSheetsAreAskedTogether(t *testing.T) {
 		t.Fatalf("asked again: %d together, %d sheets", sheets.many, len(sheets.asked))
 	}
 }
+
+// Sheets answered in another order than asked are refused: each would price its model at another's prices.
+func TestSheetsAnsweredOutOfPlaceAreRefused(t *testing.T) {
+	nc, err := nats.Connect(envOr("BILLING_NATS", "127.0.0.1:4222"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	sub, err := nc.Subscribe(contract.SubjectSheets, func(m *nats.Msg) {
+		_ = m.Respond([]byte(`{"v":1,"sheets":[` +
+			`{"v":1,"tenant":"t","card_version":"c","model":"b","at":"2026-12-18T00:00:00Z","prices":[],"costs":[]},` +
+			`{"v":1,"tenant":"t","card_version":"c","model":"a","at":"2026-12-18T00:00:00Z","prices":[],"costs":[]}]}`))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	_, err = (&NATSSheets{Conn: nc}).SheetsOf(t.Context(), contract.SheetsRequest{V: 1, Tenant: "t", CardVersion: "c",
+		At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Models: []contract.SheetModel{{Model: "a"}, {Model: "b"}}})
+	if err == nil {
+		t.Fatal("sheets out of place taken")
+	}
+}

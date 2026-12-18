@@ -233,7 +233,7 @@ func main() {
 			*backlog, *same, len(lat), queued[len(queued)/2], q(0.5).Round(time.Millisecond), q(0.99).Round(time.Millisecond),
 			lat[len(lat)-1].Round(time.Millisecond), answers)
 	case "firstgrants":
-		// latency of a call's first grant, which prices the call (one sheet per model asked of the prices answerer),
+		// latency of a call's first grant, which prices the call (its models' sheets asked of the prices answerer at once),
 		// and of its second grant, answered at the rate the first one held: -samples calls on acc-00000 with -models
 		// models each, the same models for every call as a platform's calls share theirs
 		var ms []string

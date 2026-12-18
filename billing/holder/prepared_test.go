@@ -48,7 +48,18 @@ func TestKeptDecisionsMatchOnesWorkedOutFromEveryCall(t *testing.T) {
 			for step := range 120 {
 				id := "k" + strconv.Itoa(r.IntN(len(calls)))
 				cs := calls[id]
-				switch op := r.IntN(12); {
+				switch op := r.IntN(15); {
+				case op == 12: // the account's money moves (a top-up, a debit of a line): its kept result stands
+					f.eng.balances[cs.tenant+"/"+cs.acc] += r.Float64() - 0.3
+					if err := f.credit.OnMoney(t.Context(), contract.AccountRef{Tenant: cs.tenant, Account: cs.acc},
+						nil); err != nil {
+						t.Fatalf("step %d money: %v", step, err)
+					}
+				case op >= 13: // a usage line no limit of the account counts
+					if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: id + "/t" + strconv.Itoa(step),
+						CallID: id, Tenant: cs.tenant, Account: cs.acc, Dimension: "text_in", Count: "120"}); err != nil {
+						t.Fatalf("step %d usage: %v", step, err)
+					}
 				case cs.ended:
 				case op < 6:
 					req := &contract.GrantRequest{V: 1, CallID: id, Seq: cs.seq, Tenant: cs.tenant, Account: cs.acc,

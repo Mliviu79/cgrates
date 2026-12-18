@@ -521,12 +521,13 @@ func (c *Credit) OnMoney(ctx context.Context, ref contract.AccountRef, debited D
 		return err
 	}
 	c.mu.Lock()
-	c.dirty(ref)
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
 		return err
 	}
+	// what evaluate found of the account stands: it holds the calls' estimates, budgets and call time, and reads the
+	// balance this takes at each decision (prepared.at)
 	c.takeMoney(a, money)
 	// a child's entitlement follows its parent's state, not its parent's money: refresh pushes the children again
 	// when the parent's state changes

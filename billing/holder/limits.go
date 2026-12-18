@@ -64,11 +64,13 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	}
 	ref := contract.AccountRef{Tenant: u.Tenant, Account: u.Account}
 	c.mu.Lock()
-	c.dirty(ref)
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
 		return 0, err
+	}
+	if limitsOn(a, u.Dimension) { // a line no limit counts leaves what evaluate found of the account as it was
+		c.dirty(ref)
 	}
 	beyond, err := c.countUsage(ctx, ref, a, u, count)
 	if err != nil {
@@ -387,4 +389,14 @@ func (c *Credit) Release(ctx context.Context, req *contract.ReleaseRequest) erro
 	c.dirty(ref)
 	defer c.mu.Unlock()
 	return c.Store.DropReservation(ctx, ref, req.ID)
+}
+
+// limitsOn says whether any of the account's limits counts dimension.
+func limitsOn(a *account, dimension string) bool {
+	for _, l := range a.settings.Limits {
+		if l.Metric == dimension {
+			return true
+		}
+	}
+	return false
 }

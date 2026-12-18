@@ -5,6 +5,7 @@ package holder
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
 )
@@ -71,4 +72,47 @@ func BenchmarkGrantDecision(b *testing.B) {
 
 func callName(k, generation int) string {
 	return "k" + strconv.Itoa(k) + "g" + strconv.Itoa(generation)
+}
+
+// BenchmarkGrantAfterUsage is a renewal of one of 1000 running calls on one account after a usage line of another of
+// its calls moved its money: the usage path (OnUsage, OnMoney) and the grant together.
+func BenchmarkGrantAfterUsage(b *testing.B) {
+	const n = 1000
+	f := newCreditFixture(&testing.T{})
+	f.eng.balances["platform/a"] = 1e9
+	_ = f.credit.OnAccount(b.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive})
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	for i := range n {
+		r := &contract.GrantRequest{V: 1, CallID: callName(i, 0), Tenant: "platform", Account: "a", CardVersion: "c",
+			Rate: "0.01", WantSeconds: 60}
+		if _, err := f.credit.Grant(b.Context(), r, f.start); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := 0; b.Loop(); i++ {
+		round, k := i/n, i%n
+		if round > 0 && round%60 == 0 {
+			b.StopTimer()
+			_ = f.credit.OnEnded(b.Context(), &contract.CallEnded{V: 1, CallID: callName(k, round/60-1),
+				EndedAt: f.start, Tenant: "platform", Account: "a"})
+			if k == n-1 {
+				_ = f.credit.Tick(b.Context(), f.start)
+			}
+			b.StartTimer()
+		}
+		other := callName((k+n/2)%n, round/60)
+		if err := f.credit.OnUsage(b.Context(), contract.Usage{V: 1, LineID: other + "/" + strconv.Itoa(i),
+			CallID: other, Tenant: "platform", Account: "a", Dimension: "text_in", Count: "100"}); err != nil {
+			b.Fatal(err)
+		}
+		if err := f.credit.OnMoney(b.Context(), ref, Debited{ref: Money{{Value: 1e9 - float64(i)}}}); err != nil {
+			b.Fatal(err)
+		}
+		req := &contract.GrantRequest{V: 1, CallID: callName(k, round/60), Seq: round % 60, Tenant: "platform",
+			Account: "a", CardVersion: "c", Rate: "0.01", WantSeconds: 60}
+		if _, err := f.credit.Grant(b.Context(), req, time.Now()); err != nil { // the clock usage and money read
+			b.Fatal(err)
+		}
+	}
 }

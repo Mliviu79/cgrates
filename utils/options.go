@@ -4,6 +4,7 @@
 package utils
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/ericlagergren/decimal"
@@ -129,4 +130,32 @@ func GetDurationPointerOpts(ev *CGREvent, dftOpt *time.Duration, optNames ...str
 		}
 	}
 	return dftOpt, nil
+}
+
+// GetFloat64MapOpts checks the specified option names in order among the keys in APIOpts returning the first value it
+// finds as a map of float64 by key (as JSON or GOB carries it), otherwise nil.
+func GetFloat64MapOpts(ev *CGREvent, optNames ...string) (map[string]float64, error) {
+	for _, optName := range optNames {
+		opt, has := ev.APIOpts[optName]
+		if !has {
+			continue
+		}
+		switch m := opt.(type) {
+		case map[string]float64:
+			return m, nil
+		case map[string]any:
+			out := make(map[string]float64, len(m))
+			for k, v := range m {
+				f, err := IfaceAsFloat64(v)
+				if err != nil {
+					return nil, fmt.Errorf("%s[%s]: %w", optName, k, err)
+				}
+				out[k] = f
+			}
+			return out, nil
+		default:
+			return nil, fmt.Errorf("%s: %T is not a map of numbers", optName, opt)
+		}
+	}
+	return nil, nil
 }

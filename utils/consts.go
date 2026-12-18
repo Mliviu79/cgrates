@@ -2919,7 +2919,7 @@ var CGROptionsSet = NewStringSet([]string{OptsSessionsTTL,
 	OptsRoutesProfileCount, OptsDispatchersProfilesCount, OptsAttributesProfileRuns,
 	OptsAttributesProfileIgnoreFilters, OptsStatsProfileIDs, OptsStatsProfileIgnoreFilters,
 	OptsThresholdsProfileIDs, OptsThresholdsProfileIgnoreFilters, OptsResourcesUsageID, OptsResourcesUsageTTL,
-	OptsResourcesUnits, OptsResourcesAllMatched, OptsResourcesLabels, OptsResourcesProfileIDs, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
+	OptsResourcesUnits, OptsResourcesUnitsOf, OptsResourcesAllMatched, OptsResourcesLabels, OptsResourcesProfileIDs, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
 	OptsStatS, OptsRALs, OptsRerate, OptsRefund, MetaAccountID})
 
 // EventExporter metrics
@@ -2981,6 +2981,10 @@ const (
 	// OptsResourcesProfileIDs names the resource profiles an event takes, as ThresholdS's *thdProfileIDs does: they
 	// are matched by their filters alone, without the filter indexes or the event's cached match.
 	OptsResourcesProfileIDs = "*rsProfileIDs"
+	// OptsResourcesUnitsOf gives each matched resource its own units, by profile ID (with OptsResourcesAllMatched):
+	// one claim takes a different quantity from each resource it holds against (a line from one, seconds from
+	// another), all or none of them. A matched resource it does not name refuses the claim.
+	OptsResourcesUnitsOf = "*rsUnitsOf"
 
 	// IPs
 	OptsIPsAllocationID = "*ipAllocationID"

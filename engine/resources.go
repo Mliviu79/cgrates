@@ -503,9 +503,16 @@ func (rs Resources) allocator(args *utils.CGREvent, allMatched bool) (func(*Reso
 	if err != nil {
 		return nil, err
 	}
+	unitsOf, err := utils.GetFloat64MapOpts(args, utils.OptsResourcesUnitsOf)
+	if err != nil {
+		return nil, err
+	}
 	if !all {
 		if len(labels) != 0 {
 			return nil, fmt.Errorf("%s needs %s", utils.OptsResourcesLabels, utils.OptsResourcesAllMatched)
+		}
+		if unitsOf != nil {
+			return nil, fmt.Errorf("%s needs %s", utils.OptsResourcesUnitsOf, utils.OptsResourcesAllMatched)
 		}
 		return rs.allocateResource, nil
 	}
@@ -513,7 +520,69 @@ func (rs Resources) allocator(args *utils.CGREvent, allMatched bool) (func(*Reso
 	if labels != nil {
 		set = utils.NewStringSet(labels)
 	}
+	if unitsOf != nil {
+		return func(ru *ResourceUsage, dryRun bool) (string, error) {
+			return rs.allocateEach(ru, unitsOf, dryRun, set)
+		}, nil
+	}
 	return func(ru *ResourceUsage, dryRun bool) (string, error) { return rs.allocateAll(ru, dryRun, set) }, nil
+}
+
+// allocateEach allocates as allocateAll does, each resource taking its own units (unitsOf, by profile ID) under the
+// usage's ID: every resource is checked before any is written, and a resource unitsOf does not name refuses the
+// allocation. A usage a resource holds already under the same ID is counted out and replaced.
+func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, dryRun bool,
+	labels utils.StringSet) (string, error) {
+	if len(rs) == 0 {
+		return "", utils.ErrResourceUnavailable
+	}
+	var past []string
+	for _, r := range rs {
+		r.removeExpiredUnits()
+		if r.rPrf == nil {
+			return "", fmt.Errorf("empty configuration for resourceID: %s", r.TenantID())
+		}
+		units, ok := unitsOf[r.rPrf.ID]
+		if !ok {
+			return "", fmt.Errorf("%s names no units for resource %s", utils.OptsResourcesUnitsOf, r.rPrf.ID)
+		}
+		if units < 0 {
+			return "", fmt.Errorf("%s: negative units %v for resource %s", utils.OptsResourcesUnitsOf, units,
+				r.rPrf.ID)
+		}
+		used := r.TotalUsage()
+		if own, has := r.Usages[ru.ID]; has {
+			used -= own.Units
+		}
+		if r.rPrf.Limit != -1 && r.rPrf.Limit < used+units {
+			if !labels.Has(r.rPrf.ID) {
+				return "", utils.ErrResourceUnavailable
+			}
+			past = append(past, r.rPrf.ID)
+		}
+	}
+	msg := utils.FirstNonEmpty(rs[0].rPrf.AllocationMessage, rs[0].rPrf.ID)
+	if labels != nil {
+		slices.Sort(past)
+		msg = strings.Join(past, utils.FieldsSep)
+	}
+	if dryRun {
+		return msg, nil
+	}
+	for i, r := range rs {
+		if _, has := r.Usages[ru.ID]; has {
+			r.clearUsage(ru.ID) // errors only when the ID is not there
+		}
+		own := ru.Clone()
+		own.Units = unitsOf[r.rPrf.ID]
+		if err := r.recordUsage(own); err != nil {
+			for _, done := range rs[:i] {
+				done.clearUsage(ru.ID) // best effort, as Resources.recordUsage
+			}
+			return "", err
+		}
+	}
+	return msg, nil
 }
 
 // NewResourceService  returns a new ResourceService

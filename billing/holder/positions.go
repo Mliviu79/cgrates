@@ -30,6 +30,10 @@ type Positions interface {
 	// Keep keeps a refused message once per sequence, without moving the position: messages applied side by side
 	// keep their refusals before the position passes them.
 	Keep(ctx context.Context, r Refused) error
+	// Stream returns the identity of the stream the position counts in (its creation time), "" when none is kept.
+	Stream(ctx context.Context) (string, error)
+	// SetStream keeps the identity of the stream the position counts in.
+	SetStream(ctx context.Context, id string) error
 }
 
 // ErrPositionMoved is a stored position that is not the one the holder last wrote: Redis lost writes in a crash and
@@ -64,6 +68,32 @@ type RedisPositions struct {
 }
 
 func (p *RedisPositions) position() string { return p.Prefix + "position" }
+
+func (p *RedisPositions) stream() string { return p.Prefix + "position:stream" }
+
+// Stream implements Positions.
+func (p *RedisPositions) Stream(ctx context.Context) (string, error) {
+	s, err := p.Client.Do(ctx, p.Client.B().Get().Key(p.stream()).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return "", nil
+	}
+	return s, err
+}
+
+// setStreamScript sets KEYS[1] to ARGV[1] with the same fence as advanceScript (KEYS[2], ARGV[2]).
+var setStreamScript = rueidis.NewLuaScript(`
+if ARGV[2] ~= '' and redis.call('GET', KEYS[2]) ~= ARGV[2] then return redis.error_reply('MONEY_FENCED') end
+redis.call('SET', KEYS[1], ARGV[1])
+return 'OK'`)
+
+// SetStream implements Positions.
+func (p *RedisPositions) SetStream(ctx context.Context, id string) error {
+	fenceKey := p.stream() // not read without a fence value
+	if p.Fence != nil {
+		fenceKey = p.Fence.Key
+	}
+	return setStreamScript.Exec(ctx, p.Client, []string{p.stream(), fenceKey}, []string{id, p.Fence.value()}).Error()
+}
 
 // Applied implements Positions.
 func (p *RedisPositions) Applied(ctx context.Context) (uint64, error) {

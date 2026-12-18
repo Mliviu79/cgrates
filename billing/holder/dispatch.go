@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"strconv"
 	"sync"
 	"time"
 
@@ -450,21 +451,28 @@ func treeID(ref contract.AccountRef) string { return ref.Tenant + "/" + ref.Acco
 var ErrStreamGap = errors.New("messages never applied are gone from the stream")
 
 // streamGap is the stream's first message when it starts past the one after applied (the messages between are
-// gone), or when it ends before applied (the stream was made again: its messages up to applied are not the ones
-// applied), else 0.
-func streamGap(ctx context.Context, stream jetstream.Stream, applied uint64) (uint64, error) {
+// gone), when it ends before applied, or when it is not the stream kept with the position (kept, its identity):
+// the stream was made again, so its messages up to applied are not the ones applied. Else 0. id is the stream's
+// identity, its creation time.
+func streamGap(ctx context.Context, stream jetstream.Stream, applied uint64, kept string) (first uint64, id string,
+	err error) {
 	info, err := stream.Info(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read stream state: %w", err)
+		return 0, "", fmt.Errorf("read stream state: %w", err)
 	}
+	id = streamID(info)
 	if first := info.State.FirstSeq; first > applied+1 {
-		return first, nil
+		return first, id, nil
 	}
-	if last := info.State.LastSeq; applied > last {
-		// the stream was made again under the kept position: its messages up to applied were never applied
-		return max(info.State.FirstSeq, 1), nil
+	if applied > 0 && (applied > info.State.LastSeq || kept != "" && kept != id) {
+		return max(info.State.FirstSeq, 1), id, nil
 	}
-	return 0, nil
+	return 0, id, nil
+}
+
+// streamID is a stream's identity: its creation time, which a stream made again under the same name does not keep.
+func streamID(info *jetstream.StreamInfo) string {
+	return strconv.FormatInt(info.Created.UnixNano(), 10)
 }
 
 // consume reads the stream from the stored position and applies it by tree until ctx ends or applying fails.
@@ -473,7 +481,11 @@ func (h *Holder) consume(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read applied position: %w", err)
 	}
-	first, err := streamGap(ctx, h.Stream, applied)
+	kept, err := h.Positions.Stream(ctx)
+	if err != nil {
+		return fmt.Errorf("read the stream of the applied position: %w", err)
+	}
+	first, id, err := streamGap(ctx, h.Stream, applied, kept)
 	if err != nil {
 		return err
 	}
@@ -483,6 +495,15 @@ func (h *Holder) consume(ctx context.Context) error {
 		}
 		h.Log.Warn("messages never applied are gone from the stream: going on from its first (-accept-gap)",
 			"applied", applied, "first", first)
+		if err := h.Positions.Advance(ctx, applied, first-1); err != nil {
+			return fmt.Errorf("move the applied position to the stream's first message: %w", err)
+		}
+		applied = first - 1
+	}
+	if kept != id {
+		if err := h.Positions.SetStream(ctx, id); err != nil {
+			return fmt.Errorf("keep the stream of the applied position: %w", err)
+		}
 	}
 	cfg := jetstream.OrderedConsumerConfig{FilterSubjects: []string{InputSubjects}}
 	if applied > 0 {
@@ -505,6 +526,7 @@ func (h *Holder) consume(ctx context.Context) error {
 		msgs.Stop()
 	}()
 	h.Log.Info("applying stream", "from", applied+1, "workers", len(d.queues))
+	next, delivered := applied+1, uint64(0)
 	for {
 		msg, err := msgs.Next()
 		if err != nil {
@@ -520,6 +542,28 @@ func (h *Holder) consume(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read message metadata: %w", err)
 		}
+		if meta.Sequence.Consumer <= delivered {
+			// the reader made its consumer again (it lost it, or the stream was made again): before going on at
+			// the next sequence, check the stream is still the one the position counts in
+			info, err := h.Stream.Info(ctx)
+			if err != nil {
+				return fmt.Errorf("read stream state: %w", err)
+			}
+			if now := streamID(info); now != id {
+				return fmt.Errorf("%w: the stream was made again (created %s, applying %s)", ErrStreamGap, now, id)
+			}
+		}
+		delivered = meta.Sequence.Consumer
+		if seq := meta.Sequence.Stream; seq != next {
+			// messages between are gone (deleted, or past the stream's limits before they were read), or the
+			// stream was made again and the reader went on in the new one
+			if seq < next || !h.AcceptGap {
+				return fmt.Errorf("%w: expected message %d, read %d", ErrStreamGap, next, seq)
+			}
+			h.Log.Warn("messages never applied are gone from the stream: going on (-accept-gap)", "expected", next,
+				"read", seq)
+		}
+		next = meta.Sequence.Stream + 1
 		if err := d.submit(job{seq: meta.Sequence.Stream, subject: msg.Subject(), data: msg.Data(),
 			headers: msg.Headers()}); err != nil {
 			return err

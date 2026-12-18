@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,13 +20,34 @@ import (
 )
 
 type fakePositions struct {
+	mu      sync.Mutex
 	applied uint64
 	refused []Refused
+	stream  string
 }
 
-func (p *fakePositions) Applied(context.Context) (uint64, error) { return p.applied, nil }
+func (p *fakePositions) Stream(context.Context) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stream, nil
+}
+
+func (p *fakePositions) SetStream(_ context.Context, id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stream = id
+	return nil
+}
+
+func (p *fakePositions) Applied(context.Context) (uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.applied, nil
+}
 
 func (p *fakePositions) Advance(_ context.Context, prev, seq uint64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.applied != prev {
 		return ErrPositionMoved
 	}
@@ -34,6 +56,8 @@ func (p *fakePositions) Advance(_ context.Context, prev, seq uint64) error {
 }
 
 func (p *fakePositions) Keep(_ context.Context, r Refused) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, kept := range p.refused {
 		if kept.Seq == r.Seq {
 			return nil
@@ -44,6 +68,8 @@ func (p *fakePositions) Keep(_ context.Context, r Refused) error {
 }
 
 func (p *fakePositions) Refuse(_ context.Context, prev uint64, r Refused) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.applied != prev {
 		return ErrPositionMoved
 	}

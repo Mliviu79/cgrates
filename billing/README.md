@@ -27,7 +27,13 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 
 - DataDB on Redis (or MongoDB) with money records: usage and credits are written with their key in one step.
 - `general.rounding_decimals` from 0 to 9: the holder reads it at start and keeps amounts to it; the engine refuses an
-  amount finer (`INVALID_AMOUNT`). billing-api's `BILLING_API_CREDIT_DECIMALS` must be the same.
+  amount finer (`INVALID_AMOUNT`). billing-api's `BILLING_API_CREDIT_DECIMALS` must be the same: the holder asks
+  billing-api for it (`billing.decimals`) at start and stops on a mismatch; unanswered, it starts, warns, and keeps
+  asking every 10 s. A top-up or withdrawal of other decimals is refused and told (`credit_refused` notice): billing-api
+  counts it for nothing.
+- ResourceS (`resources.enabled`, with `*allMatched`) when the holder counts lines (`-count-lines`, as production):
+  each account's lines and plan lines are two resource profiles in tenant `billing.lines`, which Authorize claims by
+  id (`*rsProfileIDs`). Without it Authorize claims no line and refuses nothing for lines.
 - `APIerSv1.DebitAmount` (this fork): takes an amount the holder priced, once per charge key, from the account's
   monetary balances in spending order, below zero on the default balance, counting units and running the account's
   action triggers after the debit is stored (and again when the same charge is asked again, for a trigger a crash
@@ -52,7 +58,7 @@ Existing code is evidence of what exists, not of where a responsibility belongs.
 
 After each message the holder stores the stream sequence it applied in the engine's Redis (`<prefix>position`).
 Redis recovers its append-only file as a prefix of its writes, so with `appendfsync everysec` a crash loses the
-last money writes and the position together, and the holder applies those messages again. Redis can lose them
+last credit writes and the position together, and the holder applies those messages again. Redis can lose them
 while the holder keeps running (Redis restarts, the holder does not), so the holder moves the position only from the
 value it last wrote; when the stored position is older, it reloads the credit states and reads the stream again from
 the stored position. When the message after the stored position is gone from the stream (Redis came back without
@@ -76,7 +82,7 @@ A call reports its duration once (dimension `call_seconds`, role `base`, at the 
 seller likes) and its usage per model
 (tokens, characters, audio seconds, in whatever unit each provider bills). A model's card rows hold its usage prices
 and its per-minute price (dimension `call_seconds`). The account's `billing_method`, kept by the holder from the
-account message (`minute`, the default, or `usage`), decides what takes money. The duration at the seller's own
+account message (`minute`, the default, or `usage`), decides what takes credits. The duration at the seller's own
 per-minute price is the call's base and is taken under either method, and so is every other line of role `base`: a transfer that reached its destination (`transfer`, count 1) and the length of the call's stored
 recording (`recording_seconds`), each at the card's row for it (none: nothing taken). On top of the base:
 
@@ -87,7 +93,7 @@ recording (`recording_seconds`), each at the card's row for it (none: nothing ta
 
 Both are priced either way, so switching methods needs no new data and both can be compared on real calls. A model
 the card has no per-minute row for (a carrier's seconds, say) adds nothing per minute. Only lines paid with the seller's
-key (`key_owner` seller) take money; a child tenant's customer's lines are charged to the parent at its own method.
+key (`key_owner` seller) take credits; a child tenant's customer's lines are charged to the parent at its own method.
 
 Provider cost: a usage line paid with the seller's key carries what the provider bills the seller for it: the base price of the
 provider's model on the call's sheet (below), from the system of record's model catalogue, nothing debited. The charge
@@ -104,7 +110,7 @@ provider and model, or its rate estimate), the holder asks the system of record 
 answered, so a call keeps the prices it started with. A sheet lists the card's price per dimension and the provider's
 base cost per dimension. The holder keeps the sheet (`<prefix>sheet:<id>`, the id made from everything it holds)
 and records which sheet the call uses (`<prefix>sheets:<call id>`, kept as long as the call's lines). Calls whose
-models cost the same share one sheet. The engine prices nothing: no sheet is loaded into it. A dimension a sheet does not price moves no money and publishes a `usage_unpriced` notice (line, provider, model,
+models cost the same share one sheet. The engine prices nothing: no sheet is loaded into it. A dimension a sheet does not price moves no credits and publishes a `usage_unpriced` notice (line, provider, model,
 dimension, reason) after the message is applied, so the gap is seen instead of silently free. No answer is retried;
 an answer naming an error (an unknown card) refuses the line.
 
@@ -120,12 +126,12 @@ checks no producer credential of its own. Call and line ids reach the holder alr
 The holder decides what a line costs; the engine only takes it. A billed charge is one `APIerSv1.DebitAmount` of its
 amount under its charge key, the line's dimension its category, at the time the line was first applied; a replay is
 answered from its money record. A charge that only prices (the tenant's own key, or a billing method under which the
-line takes no money) asks nothing of the engine; the holder makes its rated record.
+line takes no credits) asks nothing of the engine; the holder makes its rated record.
 
-A line is charged the change it makes to a running total, rounded once to six decimals, so a measured quantity costs
-the same however it is split into lines:
+A line is charged the change it makes to a running total, rounded once to the engine's decimals (six in production),
+so a measured quantity costs the same however it is split into lines:
 
-- a unit row: over the call (per payer, row and whether its lines take money), each counted unit the call started at
+- a unit row: over the call (per payer, row and whether its lines take credits), each counted unit the call started at
   the price per unit units. 60 one-second lines at 0.13 a minute take 0.13, as one 60-second line does.
 - a tiered row: over its accumulation (call, cycle or account), as the row's charge model says.
 - the provider cost of a line: over the call, at the exact count, the same way.
@@ -174,7 +180,7 @@ account on no card is refused. The stamp's time is the time its sheets are asked
 - A grant before the answer is priced at the cards now, as an estimate for admission only: it stores no stamp and
   keeps no sheet for the call.
 - A usage line before its call's answer waits (field `pending:<line id>` of the call's hash, the call listed in
-  `<prefix>waiting`) and moves no money; the call's grant already holds its credit. The answer applies the waiting
+  `<prefix>waiting`) and moves no credits; the call's grant already holds its credit. The answer applies the waiting
   lines, earliest `occurred_at` first, then the credit states hear of them.
 - A call that ends unanswered (`call.ended` with `answered` false) is stamped at its earliest waiting line's
   `occurred_at` and its lines applied; a line after that end takes that stamp, or makes it at its own `occurred_at`
@@ -185,13 +191,13 @@ account on no card is refused. The stamp's time is the time its sheets are asked
 
 ## Late lines: usage time and apply time
 
-A line carries when its usage happened (`occurred_at`); the holder takes its money when it first applies it
+A line carries when its usage happened (`occurred_at`); the holder takes its credits when it first applies it
 (`applied_at`, whole seconds, on every charge), recorded per line (`-prefix` + `applied:<call>`, kept with the
 call's other evidence) so a retry or a replay takes it at the same time, which the engine's money records know a
 repeat by: a line applied again is never charged twice. Neither stands in for the other, nor for when billing
 received the line. No line is too old to apply: billing accounts for all legitimate
 usage, and a line is identified, checked and applied once however late it comes. Its price is the call's: the
-sheets asked for at answer time (above). Its money is taken from what the account can spend when it is applied (the
+sheets asked for at answer time (above). Its credits are taken from what the account can spend when it is applied (the
 credits running then, the top-ups, below zero past them), never from a credit that has expired since the usage
 happened, so nothing already billed is reopened. What a charge belongs to (its period, its bill, its budget period) follows
 `applied_at`.
@@ -315,7 +321,7 @@ The active holder answers `billing.grant` (request/reply): call time up to what 
 still pay for, held from both until spent or released by a final `billing.grant.report`. A repeated request (same
 call id and sequence) gets the same reply; a grant is also capped by what the org's and each of the call's resources' budgets
 leave. Refusals: `insufficient_credit`, `budget_exhausted`, `limit_exhausted`, `suspended`, `invalid_request`. Grants
-are holds, not money: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
+are holds, not credits taken: the call's usage lines settle what it cost, so a grant lost in a Redis crash loses nothing.
 
 From a call's second grant, its replies are kept in the call's decision hash (`<prefix>decided:<tenant>:<account>:<call>`)
 and the call record keeps only the newest. A holder older than this layout (before 36d9e1dc8) cannot answer a repeat

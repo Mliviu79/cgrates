@@ -463,7 +463,6 @@ type AttrDebitAmount struct {
 	Key      string
 	Category string
 	Amount   float64
-	UpTo     bool // take at most what the account holds above zero (engine.AmountDebit)
 	At       time.Time
 	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
@@ -479,7 +478,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Tenant: tnt, Account: attr.Account, Key: attr.Key,
-		Category: attr.Category, Amount: attr.Amount, UpTo: attr.UpTo, At: attr.At, APIOpts: attr.APIOpts},
+		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)

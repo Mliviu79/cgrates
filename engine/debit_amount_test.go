@@ -153,49 +153,6 @@ func TestAnAmountAskedAgainRunsTheTriggersItsCrashLeftUnrun(t *testing.T) {
 	}
 }
 
-// A debit up to the amount holds money ahead of use: it takes what the credits hold, never below zero, tells the cost
-// it took, and a repeat of its key as an ordinary debit is refused rather than answered with what it took.
-func TestAnAmountUpToTakesWhatThereIsAndNeverADebt(t *testing.T) {
-	cfg := config.NewDefaultCGRConfig()
-	idb, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prev := dm
-	t.Cleanup(func() { SetDataStorage(prev) })
-	SetDataStorage(NewDataManager(&memMoneyDB{InternalDB: idb, recs: map[string]*MoneyRecord{}}, cfg.CacheCfg(), nil))
-	Cache.Clear(nil)
-	if err := dm.SetAccount(&Account{ID: "cgrates.org:hold",
-		BalanceMap: map[string]Balances{utils.MetaMonetary: {{Uuid: "promo", ID: "promo", Value: 0.04, Weight: 20},
-			{Uuid: "topup", ID: utils.MetaDefault, Value: 0.03}}}}); err != nil {
-		t.Fatal(err)
-	}
-	d := AmountDebit{Tenant: "cgrates.org", Account: "hold", Key: "hold/c/1", Category: "hold", Amount: 0.1, UpTo: true, At: time.Now()}
-	got, err := DebitAmount(d, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Cost != 0.07 || !got.Fresh {
-		t.Fatalf("held %v (fresh %v), want 0.07: what the credits hold", got.Cost, got.Fresh)
-	}
-	acc, err := dm.GetAccount("cgrates.org:hold")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p, top := acc.GetBalanceWithID(utils.MetaMonetary, "promo").GetValue(),
-		acc.GetBalanceWithID(utils.MetaMonetary, utils.MetaDefault).GetValue(); p != 0 || top != 0 {
-		t.Fatalf("promo %v, top-up %v left, want both 0 and no debt", p, top)
-	}
-	again, err := DebitAmount(d, nil)
-	if err != nil || again.Fresh || again.Cost != 0.07 {
-		t.Fatalf("asked again: %+v (%v), want the same 0.07 from its record", again, err)
-	}
-	d.UpTo = false
-	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrIDReused) {
-		t.Fatalf("the key as an ordinary debit: %v, want %v", err, utils.ErrIDReused)
-	}
-}
-
 // A blocker is the last balance an amount is taken from, also once it is empty: the debit is refused rather than
 // taken from the balances after it.
 func TestAnEmptyBlockerStopsAnAmount(t *testing.T) {

@@ -88,6 +88,11 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 	}
 	hint, ok := r.hints.get(acc)
 	if !ok {
+		if billed {
+			// no total kept for the accumulation (the holder restarted, or let the hints go): a debit priced from
+			// zero would fail its condition on any call already counted, after a whole engine round trip
+			return false, nil
+		}
 		hint.total = Accrued{Count: new(big.Rat), Amount: new(big.Rat)}
 	}
 	key := m.LineID + p.keySuffix
@@ -127,9 +132,17 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 			}
 			return false, e
 		}
-		if !out.Fresh || !out.ConditionWritten {
+		if !out.Fresh {
 			// answered from an earlier debit's record (a reply lost before): the normal path finds its receipt
 			return false, nil
+		}
+		if !out.ConditionWritten {
+			// money taken and the count not written: an engine that took the debit and dropped its condition, which
+			// DebitAmountIf never does. Asked again, the normal path would price it from the accumulation as it is
+			// and could be refused a debit already made: stop here for an operator.
+			err := fmt.Errorf("the engine took %s without writing its condition", key)
+			r.conditionsRefused(fmt.Errorf("%w: %v", utils.ErrNotImplemented, err))
+			return false, err
 		}
 		r.hints.put(acc, hintOf(next))
 		pr.applied, pr.first = at, true

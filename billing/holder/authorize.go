@@ -94,6 +94,12 @@ func authorize(ctx context.Context, eng Engine, st state, c *Credit, req *contra
 		if err := c.Store.PutAuthorization(ctx, ref, req.CallID, req.Seq, *z, c.Remember); err != nil {
 			return contract.AuthorizeReply{}, err
 		}
+		if state == authorizationDenied { // answered once journaled, as a grant is
+			if err := c.journalAuthorization(ctx, authorizationWrite{ref: ref, session: req.CallID, seq: req.Seq,
+				z: *z, keep: c.Remember}); err != nil {
+				return contract.AuthorizeReply{}, err
+			}
+		}
 		return reply, nil
 	}
 	setupUntil := z.At.Add(c.Config.SetupWindow)

@@ -214,7 +214,7 @@ type Withdrawal struct {
 
 // Decision is a call's state as the holder stored it with a decision it answered (a grant, an authorization), on
 // the input stream before the answer went out: after a store that lost its last writes, applying the stream again
-// brings the decision back. Call and Auths are the holder's own encoding.
+// brings the decision back. Call and Auths are the holder's own encoding; a refused authorization has no Call.
 type Decision struct {
 	V       int             `json:"v"`
 	Tenant  string          `json:"tenant"`
@@ -853,8 +853,8 @@ func (m *Decision) check() error {
 	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account, "call_id": m.CallID}); err != nil {
 		return err
 	}
-	if len(m.Call) == 0 {
-		return errors.New("call is empty")
+	if len(m.Call) == 0 && len(m.Auths) == 0 {
+		return errors.New("call and auths are empty")
 	}
 	return nil
 }

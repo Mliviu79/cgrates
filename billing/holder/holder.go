@@ -360,13 +360,16 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 		}
 		if d, ok := msg.(*contract.Decision); ok {
 			refused = nil
-			restored, conflicts, err := h.Credit.OnDecision(ctx, d)
-			for _, seq := range conflicts {
+			done, err := h.Credit.OnDecision(ctx, d)
+			for _, seq := range done.conflicts {
 				log.ErrorContext(ctx, "journaled grant answered otherwise in the store, the stored answer stands",
 					"call", d.CallID, "seq", seq, "error", ErrGrantReused)
 			}
-			if restored {
+			if done.restored {
 				log.WarnContext(ctx, "decision brought back from the journal", "call", d.CallID)
+			}
+			if done.lines != nil {
+				h.lines(ctx, "claimed again", d.CallID, done.claim)
 			}
 			if errors.Is(err, errRefused) {
 				refused = err

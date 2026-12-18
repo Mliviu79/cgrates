@@ -92,9 +92,9 @@ func TestADecisionRedisLostComesBackFromTheJournal(t *testing.T) {
 	if _, ok := before.calls["g1"]; ok {
 		t.Fatal("the store kept the grant: nothing was lost")
 	}
-	restored, conflicts, err := c.OnDecision(t.Context(), &j.kept[0])
-	if err != nil || !restored || len(conflicts) != 0 {
-		t.Fatalf("decision applied: restored %v, conflicts %v (%v); want restored", restored, conflicts, err)
+	done, err := c.OnDecision(t.Context(), &j.kept[0])
+	if err != nil || !done.restored || len(done.conflicts) != 0 {
+		t.Fatalf("decision applied: %+v (%v); want restored", done, err)
 	}
 	if got := before.calls["g1"]; !sameGrant(got.Grants[0], first) {
 		t.Fatalf("call stored %+v, want its grant %+v", got, first)
@@ -103,8 +103,8 @@ func TestADecisionRedisLostComesBackFromTheJournal(t *testing.T) {
 	if err != nil || !sameGrant(again, first) {
 		t.Fatalf("grant asked again %+v (%v), want %+v", again, err, first)
 	}
-	if restored, _, err := c.OnDecision(t.Context(), &j.kept[0]); err != nil || restored {
-		t.Fatalf("decision applied twice: restored %v (%v)", restored, err)
+	if done, err := c.OnDecision(t.Context(), &j.kept[0]); err != nil || done.restored {
+		t.Fatalf("decision applied twice: %+v (%v)", done, err)
 	}
 }
 
@@ -123,9 +123,9 @@ func TestALostSecondGrantIsMergedIntoItsCall(t *testing.T) {
 	}
 	until := f.credit.Store.(*fakeCreditStore).calls["g1"].GrantedUntil
 	c := f.restarted(t, before)
-	restored, _, err := c.OnDecision(t.Context(), &j.kept[len(j.kept)-1])
-	if err != nil || !restored {
-		t.Fatalf("second grant applied: restored %v (%v)", restored, err)
+	done, err := c.OnDecision(t.Context(), &j.kept[len(j.kept)-1])
+	if err != nil || !done.restored {
+		t.Fatalf("second grant applied: %+v (%v)", done, err)
 	}
 	got := before.calls["g1"]
 	if !sameGrant(got.Grants[1], second) || !got.GrantedUntil.Equal(until) || got.AnsweredAt.IsZero() {
@@ -146,8 +146,8 @@ func TestADecisionOfACallLetGoIsNotHeldAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := f.restarted(t, store)
-	if restored, _, err := c.OnDecision(t.Context(), &j.kept[0]); err != nil || restored {
-		t.Fatalf("decision of a call let go: restored %v (%v)", restored, err)
+	if done, err := c.OnDecision(t.Context(), &j.kept[0]); err != nil || done.restored {
+		t.Fatalf("decision of a call let go: %+v (%v)", done, err)
 	}
 	if _, ok := store.calls["g1"]; ok {
 		t.Fatal("call let go held again")
@@ -172,9 +172,9 @@ func TestAJournaledGrantAnsweredOtherwiseKeepsTheStoredAnswer(t *testing.T) {
 	if other.Call, err = json.Marshal(rec); err != nil {
 		t.Fatal(err)
 	}
-	restored, conflicts, err := f.credit.OnDecision(t.Context(), &other)
-	if err != nil || restored || len(conflicts) != 1 || conflicts[0] != 0 {
-		t.Fatalf("conflicting decision: restored %v, conflicts %v (%v); want grant 0 told", restored, conflicts, err)
+	done, err := f.credit.OnDecision(t.Context(), &other)
+	if err != nil || done.restored || len(done.conflicts) != 1 || done.conflicts[0] != 0 {
+		t.Fatalf("conflicting decision: %+v (%v); want grant 0 told", done, err)
 	}
 	if got := f.credit.Store.(*fakeCreditStore).calls["g1"].Grants[0]; !sameGrant(got, first) {
 		t.Fatalf("stored grant %+v, want %+v kept", got, first)
@@ -204,4 +204,74 @@ func sameGrant(a, b contract.GrantReply) bool {
 	at, bt := a.ValidUntil, b.ValidUntil
 	a.ValidUntil, b.ValidUntil = time.Time{}, time.Time{}
 	return a == b && at.Equal(bt)
+}
+
+// An authorized session the store lost holds its line again when its decision is applied again: the engine's
+// resources lost the line with the store.
+func TestALostSessionClaimsItsLineAgain(t *testing.T) {
+	f, _, now := authorizeFixture(t, 10, 1)
+	j := &fakeJournal{}
+	f.credit.Journal, f.credit.writer = j, nil
+	before := snapshot(f.credit.Store)
+	if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now); err != nil ||
+		r.Refused != "" {
+		t.Fatalf("authorize %+v (%v)", r, err)
+	}
+	if len(j.kept) == 0 {
+		t.Fatal("authorization journaled nothing")
+	}
+	lost := newFakeLines(func() time.Time { return *now })
+	c := f.restarted(t, before)
+	c.Lines = lost
+	c.Config.SessionLease = f.credit.Config.SessionLease
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	lines := 1
+	if err := lost.Set(t.Context(), ref, &lines, 0); err != nil {
+		t.Fatal(err)
+	}
+	for i := range j.kept {
+		done, err := c.OnDecision(t.Context(), &j.kept[i])
+		if err != nil || done.claim != nil {
+			t.Fatalf("decision %d applied: %+v (%v)", i, done, err)
+		}
+	}
+	if lost.inUse(ref, "") != 1 {
+		t.Fatalf("%d lines held after the decisions came back, want the session's 1", lost.inUse(ref, ""))
+	}
+	if got := before.calls["s1"]; len(got.Lines) != 1 || got.Grants[0].GrantedSeconds != 60 {
+		t.Fatalf("session stored %+v, want its line and grant", got)
+	}
+}
+
+// A refused authorization the store lost is refused again when its decision is applied again, though a line is free
+// by then: the same request gets the first answer.
+func TestALostRefusalIsRefusedAgain(t *testing.T) {
+	f, fl, now := authorizeFixture(t, 10, 1)
+	j := &fakeJournal{}
+	f.credit.Journal, f.credit.writer = j, nil
+	if r, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s1", 60), *now); err != nil ||
+		r.Refused != "" {
+		t.Fatalf("authorize s1 %+v (%v)", r, err)
+	}
+	before := snapshot(f.credit.Store)
+	refused, err := authorize(t.Context(), f.eng, state{}, f.credit, authorizeRequest("s2", 60), *now)
+	if err != nil || refused.Refused != contract.RefusedLines {
+		t.Fatalf("authorize s2 %+v (%v), want refused at full lines", refused, err)
+	}
+	last := j.kept[len(j.kept)-1]
+	if len(last.Call) != 0 || len(last.Auths) == 0 {
+		t.Fatalf("refusal journaled as %+v, want its authorization alone", last)
+	}
+	c := f.restarted(t, before)
+	c.Lines, c.Config.SessionLease = fl, f.credit.Config.SessionLease
+	if done, err := c.OnDecision(t.Context(), &last); err != nil || !done.restored {
+		t.Fatalf("refusal applied: %+v (%v)", done, err)
+	}
+	if err := fl.Release(t.Context(), []contract.AccountRef{{Tenant: "platform", Account: "a"}}, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := authorize(t.Context(), f.eng, state{}, c, authorizeRequest("s2", 60), *now)
+	if err != nil || again.Refused != contract.RefusedLines {
+		t.Fatalf("s2 asked again %+v (%v), want its refusal", again, err)
+	}
 }

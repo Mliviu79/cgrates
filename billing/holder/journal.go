@@ -28,72 +28,108 @@ var journalRestored, _ = telemetry.Meter().Int64Counter("billing.holder.journal.
 // the decision was answered. A decision the credit holds already changes nothing, as for every decision while the
 // store keeps its writes. One the store lost with its last writes is put back: merged into the call held (its grants,
 // what they hold, its lines), or the call itself when it is not held and was not let go since (its decisions are kept
-// once it is). A grant held with another answer keeps it: its sequence is in conflicts, never overwritten. restored
-// says the decision was put back.
-func (c *Credit) OnDecision(ctx context.Context, m *contract.Decision) (restored bool, conflicts []int, err error) {
+// once it is). A grant held with another answer keeps it: its sequence is in conflicts, never overwritten. The lines
+// a call put back holds are claimed again for what is left of their lease, as the engine's resources lost them with
+// the store.
+func (c *Credit) OnDecision(ctx context.Context, m *contract.Decision) (journalApplied, error) {
+	var out journalApplied
+	var err error
+	out.restored, out.conflicts, out.lines, err = c.onDecision(ctx, m)
+	if err != nil || out.lines == nil {
+		return out, err
+	}
+	now := time.Now()
+	if c.Lines != nil && out.lines.EndedAt.IsZero() && out.lines.LeaseUntil.After(now) {
+		_, out.claim = c.Lines.Claim(ctx, out.lines.Lines, out.lines.CallID, out.lines.LeaseUntil.Sub(now))
+	}
+	return out, nil
+}
+
+// journalApplied is what applying a journaled decision did: restored, it put back what the store lost; conflicts are
+// the grants held with another answer; lines is the call put back holding lines, claimed again (claim, its failure).
+type journalApplied struct {
+	restored  bool
+	conflicts []int
+	lines     *Call
+	claim     error
+}
+
+func (c *Credit) onDecision(ctx context.Context, m *contract.Decision) (restored bool, conflicts []int, lines *Call,
+	err error) {
+	if len(m.Call) == 0 {
+		restored, err := c.onAuthorizations(ctx, m)
+		return restored, nil, nil, err
+	}
 	var rec Call
 	if err := json.Unmarshal(m.Call, &rec); err != nil {
-		return false, nil, fmt.Errorf("%w: decision of call %s: %v", errRefused, m.CallID, err)
+		return false, nil, nil, fmt.Errorf("%w: decision of call %s: %v", errRefused, m.CallID, err)
 	}
 	auths, err := authsOf(m)
 	if err != nil {
-		return false, nil, fmt.Errorf("%w: authorizations of call %s: %v", errRefused, m.CallID, err)
+		return false, nil, nil, fmt.Errorf("%w: authorizations of call %s: %v", errRefused, m.CallID, err)
 	}
 	ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 	if rec.CallID != m.CallID || rec.Account != ref {
-		return false, nil, fmt.Errorf("%w: decision of call %s holds call %s of %s/%s", errRefused, m.CallID, rec.CallID,
+		return false, nil, nil, fmt.Errorf("%w: decision of call %s holds call %s of %s/%s", errRefused, m.CallID, rec.CallID,
 			rec.Account.Tenant, rec.Account.Account)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	held, ok := a.calls[rec.CallID]
 	if !ok {
 		for seq := range rec.Grants { // let go since: its decisions are kept, the call is not held again
 			kept, err := c.Store.Decided(ctx, ref, rec.CallID, seq)
 			if err != nil {
-				return false, nil, err
+				return false, nil, nil, err
 			}
 			if kept != nil {
-				return false, nil, nil
+				return false, nil, nil, nil
 			}
 		}
 		next := rec
 		if err := wait(ctx, c.writes().enqueue(callWrite{call: next, auths: auths})); err != nil {
-			return false, nil, err
+			return false, nil, nil, err
 		}
 		journalRestored.Add(ctx, 1)
 		a.calls[rec.CallID] = &next
 		a.fresh[rec.CallID] = true
 		c.calls.put(ref, &next)
 		c.dirtyCall(&next)
-		return true, nil, c.refresh(ctx, ref, time.Now())
+		if len(next.Lines) > 0 {
+			lines = &next
+		}
+		return true, nil, lines, c.refresh(ctx, ref, time.Now())
 	}
 	next := *held
-	changed, conflicts := mergeDecision(&next, &rec)
+	changed, linesChanged, conflicts := mergeDecision(&next, &rec)
 	journalConflicts.Add(ctx, int64(len(conflicts)))
 	if !changed {
-		return false, conflicts, nil
+		return false, conflicts, nil, nil
 	}
 	if err := wait(ctx, c.writes().enqueue(callWrite{call: next, auths: auths})); err != nil {
-		return false, conflicts, err
+		return false, conflicts, nil, err
 	}
 	journalRestored.Add(ctx, 1)
 	c.dirtyCall(held)
 	*held = next
 	a.fresh[rec.CallID] = true
 	c.dirtyCall(held)
-	return true, conflicts, c.refresh(ctx, ref, time.Now())
+	if linesChanged {
+		copied := next
+		lines = &copied
+	}
+	return true, conflicts, lines, c.refresh(ctx, ref, time.Now())
 }
 
 // mergeDecision puts into call what rec, the same call as journaled with a decision, decided that call lacks: grants
 // not held (a grant held with another answer is a conflict, left as it is), what they hold, and the lines claimed.
 // What the call's own messages set (its answer, end, count) is call's: the stream applies them again in their
-// order. changed says call took something.
-func mergeDecision(call, rec *Call) (changed bool, conflicts []int) {
+// order. changed says call took something, lines that it took lines or a longer lease of them.
+func mergeDecision(call, rec *Call) (changed, lines bool, conflicts []int) {
 	for seq, reply := range rec.Grants {
 		if seq >= 0 && seq < call.Indexed { // in the call's decisions stored apart
 			continue
@@ -138,12 +174,12 @@ func mergeDecision(call, rec *Call) (changed bool, conflicts []int) {
 		}
 	}
 	if len(call.Lines) == 0 && len(rec.Lines) > 0 {
-		call.Lines, call.Burst, changed = rec.Lines, rec.Burst, true
+		call.Lines, call.Burst, changed, lines = rec.Lines, rec.Burst, true, true
 	}
 	if len(call.Lines) > 0 && rec.LeaseUntil.After(call.LeaseUntil) {
-		call.LeaseUntil, changed = rec.LeaseUntil, true
+		call.LeaseUntil, changed, lines = rec.LeaseUntil, true, true
 	}
-	return changed, conflicts
+	return changed, lines, conflicts
 }
 
 // SubjectsCover tells whether a stream taking subjects (with * and > wildcards) takes subject.
@@ -167,4 +203,54 @@ func SubjectsCover(subjects []string, subject string) bool {
 		}
 	}
 	return false
+}
+
+// journalAuthorization journals an authorization decided without a call written (a refusal), and waits until the
+// stream holds it.
+func (c *Credit) journalAuthorization(ctx context.Context, a authorizationWrite) error {
+	if c.Journal == nil {
+		return nil
+	}
+	d, err := decisionOf(callWrite{call: Call{CallID: a.session, Account: a.ref}, auths: []authorizationWrite{a}})
+	if err != nil {
+		return err
+	}
+	d.Call = nil
+	stored, err := c.Journal.Journal(ctx, d)
+	if err == nil {
+		err = stored(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("journal the authorization of %s/%d: %w", a.session, a.seq, err)
+	}
+	return nil
+}
+
+// onAuthorizations applies journaled authorizations of no call (refusals): kept where the store has none, or only
+// the pending one taken before the decision; a decided one stands.
+func (c *Credit) onAuthorizations(ctx context.Context, m *contract.Decision) (bool, error) {
+	auths, err := authsOf(m)
+	if err != nil {
+		return false, fmt.Errorf("%w: authorizations of call %s: %v", errRefused, m.CallID, err)
+	}
+	restored := false
+	for _, a := range auths {
+		kept, _, err := c.Store.BeginAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep)
+		if err != nil {
+			return restored, err
+		}
+		switch {
+		case kept == nil:
+			restored = true
+		case kept.State == authorizationPending && kept.Hash == a.z.Hash:
+			if err := c.Store.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep); err != nil {
+				return restored, err
+			}
+			restored = true
+		}
+	}
+	if restored {
+		journalRestored.Add(ctx, 1)
+	}
+	return restored, nil
 }

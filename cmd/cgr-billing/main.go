@@ -84,6 +84,8 @@ func main() {
 	flag.StringVar(&c.entitleBucket, "entitle-bucket", "entitle", "key-value bucket of the accounts' entitlements")
 	flag.DurationVar(&c.credit.GrantWindow, "grant-window", 3*time.Minute,
 		"call time one grant covers for an account with no ended call yet; else its average call length")
+	flag.DurationVar(&c.credit.MinGrant, "min-grant", 30*time.Second,
+		"least call time a grant cut to the account's average call length covers (past the consumer's ask-ahead)")
 	flag.DurationVar(&c.credit.SetupWindow, "setup-window", 2*time.Minute,
 		"how long a call granted before its answer holds its grants while it is not known answered")
 	flag.Float64Var(&c.credit.Recovery, "recovery", 1.5, "share of the low threshold a low account needs to turn healthy")

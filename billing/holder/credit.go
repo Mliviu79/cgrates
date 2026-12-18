@@ -45,6 +45,10 @@ type CreditConfig struct {
 	// such calls is granted its average call length instead. An account is low when what it has left would not cover
 	// one more of its grants for each of its running calls and one new call.
 	GrantWindow time.Duration
+	// MinGrant is the least call time a grant cut to the average call length covers, so that an account whose ended
+	// calls were short (or answered and ended at once) is not granted a second at a time and asked again at every
+	// one: set it past how long before a grant runs out the consumer asks for the next. 1 s when 0.
+	MinGrant time.Duration
 	// Recovery is how much more than the low threshold an account needs to turn healthy again.
 	Recovery float64
 	// SetupWindow is how long a call granted before its answer holds its grants while it is not known answered: a
@@ -1172,7 +1176,7 @@ func (c *Credit) countCall(ctx context.Context, ref contract.AccountRef, a *acco
 // of it ended, else the configured grant window.
 func (c *Credit) window(a *account) float64 {
 	if a.done.Calls > 0 {
-		return max(a.done.Seconds/float64(a.done.Calls), 1)
+		return max(a.done.Seconds/float64(a.done.Calls), c.Config.MinGrant.Seconds(), 1)
 	}
 	return c.Config.GrantWindow.Seconds()
 }

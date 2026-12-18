@@ -917,6 +917,33 @@ func TestAGrantCoversTheAccountsTypicalCall(t *testing.T) {
 	}
 }
 
+// Calls that ended within a second of their answer do not cut grants to a second: a grant cut to the average call
+// length still covers MinGrant, so the consumer is not asked to come back at every second.
+func TestShortCallsDoNotCutGrantsBelowTheLeast(t *testing.T) {
+	f := newCreditFixture(t)
+	f.credit.Config.MinGrant = 30 * time.Second
+	f.account("platform", "a", 10, nil) // 1,000 s at 0.01/s
+	for i := range 3 {
+		id := "done" + strconv.Itoa(i)
+		f.answer(id, "platform", "a", "0.01")
+		if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: id,
+			EndedAt: f.start.Add(200 * time.Millisecond)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.credit.OnCharge(t.Context(), contract.Charge{Tenant: "platform", Account: "a", CallID: id,
+			Key: id + "/call_seconds", Cost: "0", Billed: true, AppliedAt: f.start}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.credit.OnSettled(t.Context(), id, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := f.credit.Grant(t.Context(), grantRequest(0, 600), f.start); err != nil || r.GrantedSeconds != 30 ||
+		r.Final {
+		t.Fatalf("grant after three calls of 0.2 s %+v (%v), want the 30 s least, not final", r, err)
+	}
+}
+
 // A stop is one published command: it is sent again every StopAgain while the call still runs, and no more once it
 // ended.
 func TestAStopIsSentAgainUntilTheCallEnds(t *testing.T) {

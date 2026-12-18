@@ -486,6 +486,10 @@ var (
 	// messages counts the stream's messages by result: applied or refused.
 	messages, _ = telemetry.Meter().Int64Counter("billing.holder.messages",
 		metric.WithDescription("Billing stream messages, by result: applied or refused."), metric.WithUnit("{message}"))
+	// unreadableCalls counts the running calls left out of a load: their records could not be read (loadCredit).
+	unreadableCalls, _ = telemetry.Meter().Int64Counter("billing.holder.calls.unreadable",
+		metric.WithDescription("Running calls left out when the holder loaded them: their records could not be read."),
+		metric.WithUnit("{call}"))
 	// barriers counts the messages applied alone, after everything before them (dispatch.go).
 	barriers, _ = telemetry.Meter().Int64Counter("billing.holder.barriers",
 		metric.WithDescription("Billing stream messages applied alone: their payer trees are on different workers or unknown."),
@@ -605,9 +609,19 @@ func (h *Holder) credit(ctx context.Context, msg any, charges []contract.Charge,
 	return nil
 }
 
-// loadCredit reads the credit states back.
+// loadCredit reads the credit states back. Calls whose records cannot be read are logged and counted, and the holder
+// goes on with the others: one bad record never stops every account's billing. Their accounts are held without them
+// until someone looks into the copies kept aside.
 func (h *Holder) loadCredit(ctx context.Context) error {
-	return h.Credit.Load(ctx)
+	err := h.Credit.Load(ctx)
+	var unreadable *UnreadableCalls
+	if errors.As(err, &unreadable) {
+		h.Log.ErrorContext(ctx, "running calls unreadable, loaded without them", "calls", unreadable.IDs,
+			"error", errors.Join(unreadable.Errs...))
+		unreadableCalls.Add(ctx, int64(len(unreadable.IDs)))
+		return nil
+	}
+	return err
 }
 
 // forget drops what the holder kept in memory from Redis, once Redis came back without its last writes.

@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -38,123 +39,210 @@ type RedisCredit struct {
 // Forget implements forgetter.
 func (r *RedisCredit) Forget() { r.settingsMu.Lock(); defer r.settingsMu.Unlock(); r.settings.clear() }
 
-// Calls implements CreditStore.
+// Calls implements CreditStore. A call it cannot read is copied as it is to the hash Prefix+"calls:unreadable", for
+// whoever looks into it, and named in an *UnreadableCalls error with the calls read.
 func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	all, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.Prefix+"calls").Build()).AsStrMap()
 	if err != nil {
 		return nil, err
 	}
 	calls := make([]Call, 0, len(all))
-	for _, s := range all {
+	var unreadable UnreadableCalls
+	for id, s := range all {
 		c, err := unmarshalCall(s)
 		if err != nil {
-			return nil, err
+			unreadable.IDs = append(unreadable.IDs, id)
+			unreadable.Errs = append(unreadable.Errs, err)
+			continue
 		}
 		calls = append(calls, c)
 	}
-	return calls, nil
+	if len(unreadable.IDs) == 0 {
+		return calls, nil
+	}
+	aside := r.Client.B().Hset().Key(r.Prefix + "calls:unreadable").FieldValue()
+	for _, id := range unreadable.IDs {
+		aside = aside.FieldValue(id, all[id])
+	}
+	if err := r.Client.Do(ctx, aside.Build()).Error(); err != nil {
+		return nil, fmt.Errorf("keep %d unreadable calls aside: %w", len(unreadable.IDs), err)
+	}
+	return calls, &unreadable
 }
 
-// Commit the calls, authorizations and indexed replies under one fence.
-// Check replay keys before any write since Redis script errors do not roll back.
-var fencedHset = rueidis.NewLuaScript(`
+// fencedPuts commits a write's entries under one fence (KEYS[1] holds ARGV[1], or no fence when ARGV[1] is ”), each
+// entry whole or not at all, and returns the 0-based indexes of the entries left out: those whose grant decisions
+// conflict with the ones kept (a decision once answered is never answered otherwise). One entry's conflict leaves the
+// others written: an account's calls never fail for another's. Every check runs before any write, since Redis does not
+// roll back a script that failed midway.
+//
+// ARGV[2] is the number of entries; each is: call id (” for none), call, number of authorizations, number of
+// decisions, then each authorization (value, ms kept, 0 for good) and each decision (sequence, value). KEYS[2] is the
+// calls hash; after it, each entry's authorization keys, then its decisions' hash when it has decisions.
+var fencedPuts = rueidis.NewLuaScript(`
 if ARGV[1] ~= '' then
  local cur = redis.call('GET', KEYS[1]) or '0'
  if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
 end
-local n,auth = tonumber(ARGV[2]),tonumber(ARGV[3])
-local at = 4 + 2*n
-local pos = at + 2*auth
-for i=3+auth,#KEYS do
- local prior = redis.call('HGET',KEYS[i],ARGV[pos])
- if prior and prior ~= ARGV[pos+1] then return redis.error_reply('grant decision conflict') end
- pos=pos+2
+local a, k = 3, 3
+local good, left = {}, {}
+for e = 1, tonumber(ARGV[2]) do
+ local g = {id = ARGV[a], call = ARGV[a+1], auths = {}, decided = {}}
+ local nauth, ndec = tonumber(ARGV[a+2]), tonumber(ARGV[a+3])
+ a = a + 4
+ for i = 1, nauth do
+  g.auths[i] = {KEYS[k], ARGV[a], tonumber(ARGV[a+1])}
+  k, a = k + 1, a + 2
+ end
+ local ok = true
+ if ndec > 0 then
+  g.key = KEYS[k]
+  k = k + 1
+  for i = 1, ndec do
+   g.decided[i] = {ARGV[a], ARGV[a+1]}
+   local prior = redis.call('HGET', g.key, ARGV[a])
+   if prior and prior ~= ARGV[a+1] then ok = false end
+   a = a + 2
+  end
+ end
+ if ok then good[#good+1] = g else left[#left+1] = e - 1 end
 end
-if n > 0 then redis.call('HSET', KEYS[2], unpack(ARGV, 4, 3 + 2 * n)) end
-for i=3,2+auth do
- local keep = tonumber(ARGV[at + 1])
- if keep > 0 then redis.call('SET', KEYS[i], ARGV[at], 'PX', keep) else redis.call('SET', KEYS[i], ARGV[at]) end
- at = at + 2
+for _, g in ipairs(good) do
+ if g.id ~= '' then redis.call('HSET', KEYS[2], g.id, g.call) end
+ for _, z in ipairs(g.auths) do
+  if z[3] > 0 then redis.call('SET', z[1], z[2], 'PX', z[3]) else redis.call('SET', z[1], z[2]) end
+ end
+ for _, d in ipairs(g.decided) do redis.call('HSETNX', g.key, d[1], d[2]) end
+ if g.key then redis.call('PERSIST', g.key) end
 end
-for i=3+auth,#KEYS do
- redis.call('HSETNX',KEYS[i],ARGV[at],ARGV[at+1])
- redis.call('PERSIST',KEYS[i])
- at=at+2
-end
-return 'OK'`)
+return left`)
+
+// errDecisionConflict is an entry of a write left out: a grant decision it carries differs from the one kept.
+var errDecisionConflict = errors.New("grant decision conflict")
 
 // PutCall implements CreditStore.
 func (r *RedisCredit) PutCall(ctx context.Context, c Call) error {
-	return r.PutCalls(ctx, []Call{c}, nil)
+	failed, err := r.PutCalls(ctx, []callPut{{call: &c}})
+	if err != nil {
+		return err
+	}
+	return failed[0]
 }
 
-// PutCalls writes many calls, and the authorizations decided with them, in one atomic round trip.
-func (r *RedisCredit) PutCalls(ctx context.Context, calls []Call, auths []authorizationWrite) error {
-	pairs := make([]string, 0, 2*len(calls))
-	for _, c := range calls {
-		s, err := marshalCall(c)
+// PutCalls implements callPutter: every entry in one round trip, each written whole or left out on its own.
+func (r *RedisCredit) PutCalls(ctx context.Context, puts []callPut) ([]error, error) {
+	failed := make([]error, len(puts))
+	entries := make([]putEntry, 0, len(puts))
+	decisions := false
+	for i, p := range puts {
+		e, err := r.entryOf(p)
 		if err != nil {
-			return err
-		}
-		pairs = append(pairs, c.CallID, s)
-	}
-	keys := make([]string, 0, len(auths))
-	values := make([]string, 0, 2*len(auths))
-	for _, a := range auths {
-		b, err := json.Marshal(a.z)
-		if err != nil {
-			return err
-		}
-		keys = append(keys, r.authorizationKey(a.ref, a.session, a.seq))
-		values = append(values, string(b), strconv.FormatInt(a.keep.Milliseconds(), 10))
-	}
-	for _, c := range calls {
-		if c.Indexed == 0 {
+			failed[i] = err
 			continue
 		}
-		for seq, reply := range c.Grants {
-			if seq < 0 || seq >= c.Indexed {
-				continue
-			}
-			b, err := json.Marshal(Decision{Hash: c.GrantHashes[seq], Reply: reply})
-			if err != nil {
-				return err
-			}
-			keys = append(keys, r.decidedKey(c.Account, c.CallID))
-			values = append(values, strconv.Itoa(seq), string(b))
-		}
+		e.at = i
+		decisions = decisions || len(e.decisions) > 0
+		entries = append(entries, e)
 	}
-	if gen := r.Fence.value(); gen != "" || len(keys) > len(auths) {
+	if len(entries) == 0 {
+		return failed, nil
+	}
+	if gen := r.Fence.value(); gen != "" || decisions {
 		fenceKey := r.Prefix + "calls"
 		if gen != "" {
 			fenceKey = r.Fence.Key
 		}
-		args := append(append([]string{gen, strconv.Itoa(len(calls)), strconv.Itoa(len(auths))}, pairs...), values...)
-		return fencedErr(fencedHset.Exec(ctx, r.Client, append([]string{fenceKey, r.Prefix + "calls"}, keys...), args).Error())
-	}
-	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
-	if len(pairs) > 0 {
-		hset := r.Client.B().Hset().Key(r.Prefix + "calls").FieldValue()
-		for i := 0; i < len(pairs); i += 2 {
-			hset = hset.FieldValue(pairs[i], pairs[i+1])
+		keys := []string{fenceKey, r.Prefix + "calls"}
+		args := []string{gen, strconv.Itoa(len(entries))}
+		for _, e := range entries {
+			args = append(args, e.id, e.call, strconv.Itoa(len(e.keys)), strconv.Itoa(len(e.decisions)/2))
+			args = append(append(args, e.auths...), e.decisions...)
+			keys = append(keys, e.keys...)
+			if len(e.decisions) > 0 {
+				keys = append(keys, e.decided)
+			}
 		}
-		cmds = append(cmds, hset.Build())
+		left, err := fencedPuts.Exec(ctx, r.Client, keys, args).AsIntSlice()
+		if err != nil {
+			return nil, fencedErr(err)
+		}
+		for _, i := range left {
+			if i < 0 || int(i) >= len(entries) {
+				return nil, fmt.Errorf("write of the calls left out entry %d of %d", i, len(entries))
+			}
+			failed[entries[i].at] = fmt.Errorf("call %s: %w", entries[i].id, errDecisionConflict)
+		}
+		return failed, nil
 	}
-	for i, a := range auths {
-		set := r.Client.B().Set().Key(keys[i]).Value(values[2*i])
-		if a.keep > 0 {
-			cmds = append(cmds, set.Px(a.keep).Build())
-		} else {
-			cmds = append(cmds, set.Build())
+	// no fence and no decisions: nothing to check, one transaction
+	cmds := rueidis.Commands{r.Client.B().Multi().Build()}
+	for _, e := range entries {
+		if e.id != "" {
+			cmds = append(cmds, r.Client.B().Hset().Key(r.Prefix+"calls").FieldValue().FieldValue(e.id, e.call).Build())
+		}
+		for i, key := range e.keys {
+			set := r.Client.B().Set().Key(key).Value(e.auths[2*i])
+			if keep, _ := strconv.ParseInt(e.auths[2*i+1], 10, 64); keep > 0 {
+				cmds = append(cmds, set.Px(time.Duration(keep)*time.Millisecond).Build())
+			} else {
+				cmds = append(cmds, set.Build())
+			}
 		}
 	}
 	cmds = append(cmds, r.Client.B().Exec().Build())
 	for _, res := range r.Client.DoMulti(ctx, cmds...) {
 		if err := res.Error(); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return failed, nil
+}
+
+// putEntry is one entry of PutCalls, encoded.
+type putEntry struct {
+	at          int // in the entries asked
+	id, call    string
+	keys, auths []string // authorizations' keys, and their value, ms kept pairs
+	decided     string   // the call's decisions' hash
+	decisions   []string // sequence, decision pairs
+}
+
+// entryOf encodes one entry of PutCalls: its call, its authorizations and the decisions of its call's grants answered
+// by index.
+func (r *RedisCredit) entryOf(p callPut) (putEntry, error) {
+	var e putEntry
+	for _, a := range p.auths {
+		b, err := json.Marshal(a.z)
+		if err != nil {
+			return e, fmt.Errorf("authorization %s/%d: %w", a.session, a.seq, err)
+		}
+		e.keys = append(e.keys, r.authorizationKey(a.ref, a.session, a.seq))
+		e.auths = append(e.auths, string(b), strconv.FormatInt(max(a.keep.Milliseconds(), 0), 10))
+	}
+	c := p.call
+	if c == nil {
+		return e, nil
+	}
+	s, err := marshalCall(*c)
+	if err != nil {
+		return e, fmt.Errorf("call %s: %w", c.CallID, err)
+	}
+	e.id, e.call = c.CallID, s
+	if c.Indexed == 0 {
+		return e, nil
+	}
+	e.decided = r.decidedKey(c.Account, c.CallID)
+	for seq, reply := range c.Grants {
+		if seq < 0 || seq >= c.Indexed {
+			continue
+		}
+		b, err := json.Marshal(Decision{Hash: c.GrantHashes[seq], Reply: reply})
+		if err != nil {
+			return e, fmt.Errorf("call %s grant %d: %w", c.CallID, seq, err)
+		}
+		e.decisions = append(e.decisions, strconv.Itoa(seq), string(b))
+	}
+	return e, nil
 }
 
 // fencedErr names a write the fence refused as utils.ErrMoneyFenced.
@@ -293,7 +381,12 @@ func (r *RedisCredit) BeginAuthorization(ctx context.Context, a contract.Account
 func (r *RedisCredit) PutAuthorization(ctx context.Context, a contract.AccountRef, session string, seq int,
 	z Authorization, keep time.Duration) error {
 	if r.Fence.value() != "" { // under the fence, as the calls are
-		return r.PutCalls(ctx, nil, []authorizationWrite{{ref: a, session: session, seq: seq, z: z, keep: keep}})
+		failed, err := r.PutCalls(ctx, []callPut{{auths: []authorizationWrite{{ref: a, session: session, seq: seq, z: z,
+			keep: keep}}}})
+		if err != nil {
+			return err
+		}
+		return failed[0]
 	}
 	b, err := json.Marshal(z)
 	if err != nil {

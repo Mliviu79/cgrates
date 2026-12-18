@@ -4,6 +4,7 @@ package holder
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -54,9 +55,18 @@ type authorizationWrite struct {
 	keep    time.Duration
 }
 
-// callPutter is a CreditStore that writes many calls, and authorizations with them, in one atomic round trip.
+// callPut is one entry of a combined write (callPutter): a call to store (nil for none, as for a call let go) and the
+// authorizations decided with it, written together or not at all.
+type callPut struct {
+	call  *Call
+	auths []authorizationWrite
+}
+
+// callPutter is a CreditStore that writes many entries in one round trip, each whole or not at all on its own: one
+// entry left out (failed, one error per entry asked, nil when written) leaves the others written, so an account's
+// calls never fail for another's. err is the round trip's own failure: nothing was written.
 type callPutter interface {
-	PutCalls(ctx context.Context, calls []Call, auths []authorizationWrite) error
+	PutCalls(ctx context.Context, puts []callPut) (failed []error, err error)
 }
 
 func newCallWriter(store CreditStore, refence func(context.Context) error) *callWriter {
@@ -164,64 +174,87 @@ func (w *callWriter) run() {
 			w.writing[id] = true
 		}
 		w.mu.Unlock()
-		err := w.store1(batch)
-		if fenced(err) && w.refence != nil { // Redis lost the fence: raised again only while the lease is ours
-			if err = w.refence(context.Background()); err == nil {
-				err = w.store1(batch)
+		errs := w.store1(batch)
+		if w.refence != nil && slices.ContainsFunc(errs, fenced) { // Redis lost the fence: raised again only while the lease is ours
+			if err := w.refence(context.Background()); err == nil {
+				var again []callWrite
+				var at []int
+				for i, err := range errs {
+					if fenced(err) {
+						again, at = append(again, batch[i]), append(at, i)
+					}
+				}
+				for j, err := range w.store1(again) {
+					errs[at[j]] = err
+				}
 			}
 		}
 		w.mu.Lock()
-		for _, cw := range batch {
+		for i, cw := range batch {
 			delete(w.writing, cw.call.CallID)
-			if err != nil {
+			if errs[i] != nil {
 				w.failed[cw.call.CallID] = true
 			} else {
 				delete(w.failed, cw.call.CallID)
 			}
 		}
 		w.mu.Unlock()
-		for _, cw := range batch {
+		for i, cw := range batch {
 			for _, done := range cw.done {
-				done <- err
+				done <- errs[i]
 			}
 		}
 	}
 }
 
-// store1 stores one batch: the puts in one round trip when the store can, then the deletes.
-func (w *callWriter) store1(batch []callWrite) error {
+// store1 stores one batch and says how each of its writes went: the puts in one round trip when the store can, then
+// the deletes. Each write fails on its own: one call's failure never fails another's.
+func (w *callWriter) store1(batch []callWrite) []error {
 	ctx, cancel := context.WithTimeout(context.Background(), callWriteTimeout)
 	defer cancel()
-	var puts []Call
-	var auths []authorizationWrite
-	for _, cw := range batch {
-		if !cw.delete {
-			puts = append(puts, cw.call)
+	errs := make([]error, len(batch))
+	var puts []callPut
+	var at []int // puts' writes in the batch
+	calls, auths := 0, false
+	for i, cw := range batch {
+		if cw.delete && len(cw.auths) == 0 {
+			continue
 		}
-		auths = append(auths, cw.auths...)
+		p := callPut{auths: cw.auths}
+		auths = auths || len(cw.auths) > 0
+		if !cw.delete {
+			c := cw.call
+			p.call = &c
+			calls++
+		}
+		puts, at = append(puts, p), append(at, i)
 	}
-	if p, ok := w.store.(callPutter); ok && (len(puts) > 1 || len(auths) > 0) {
-		if err := p.PutCalls(ctx, puts, auths); err != nil {
-			return err
+	if pp, ok := w.store.(callPutter); ok && (calls > 1 || auths) {
+		failed, err := pp.PutCalls(ctx, puts)
+		for j, i := range at {
+			if err != nil {
+				errs[i] = err
+			} else {
+				errs[i] = failed[j]
+			}
 		}
 	} else {
-		for _, c := range puts {
-			if err := w.store.PutCall(ctx, c); err != nil {
-				return err
+		for j, i := range at {
+			if c := puts[j].call; c != nil {
+				errs[i] = w.store.PutCall(ctx, *c)
 			}
-		}
-		for _, a := range auths { // after the calls: an authorization stored stands for its grant stored
-			if err := w.store.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep); err != nil {
-				return err
-			}
-		}
-	}
-	for _, cw := range batch {
-		if cw.delete {
-			if err := w.store.DeleteCall(ctx, cw.call, cw.keep); err != nil {
-				return err
+			for _, a := range puts[j].auths { // after the call: an authorization stored stands for its grant stored
+				if errs[i] != nil {
+					break
+				}
+				errs[i] = w.store.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep)
 			}
 		}
 	}
-	return nil
+	for i, cw := range batch {
+		if cw.delete && errs[i] == nil {
+			errs[i] = w.store.DeleteCall(ctx, cw.call, cw.keep)
+		}
+	}
+	return errs
 }

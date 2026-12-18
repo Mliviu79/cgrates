@@ -35,8 +35,12 @@ type fakeCreditStore struct {
 	// decided are the decisions of calls let go, by tenant:account:call/seq
 	decided map[string]Decision
 	// failDeletes is how many call deletes fail next
-	failDeletes  int
-	failPuts     int // combined writes (PutCalls) still to fail
+	failDeletes int
+	failPuts    int // combined writes (PutCalls) still to fail
+	// unreadable are calls whose records cannot be read: Calls names them
+	unreadable []string
+	// conflicts are the calls whose combined writes are left out, their decisions differing from the ones kept
+	conflicts    map[string]bool
 	failCallTime int // fail the next n AddCallTime
 	// authorizations are the sessions' authorizations, by tenant:account:session/seq
 	authorizations map[string]Authorization
@@ -118,6 +122,13 @@ func (s *fakeCreditStore) Calls(context.Context) ([]Call, error) {
 	for _, c := range s.calls {
 		out = append(out, c)
 	}
+	if len(s.unreadable) > 0 {
+		u := &UnreadableCalls{IDs: s.unreadable}
+		for range s.unreadable {
+			u.Errs = append(u.Errs, errors.New("unexpected end of JSON input"))
+		}
+		return out, u
+	}
 	return out, nil
 }
 
@@ -126,21 +137,29 @@ func (s *fakeCreditStore) PutCall(_ context.Context, c Call) error {
 	return nil
 }
 
-// PutCalls is the atomic write of calls with the authorizations decided with them (callPutter): all or nothing.
-func (s *fakeCreditStore) PutCalls(ctx context.Context, calls []Call, auths []authorizationWrite) error {
+// PutCalls is the write of calls with the authorizations decided with them (callPutter): each entry whole or not at
+// all, the entries of a call in conflict left out.
+func (s *fakeCreditStore) PutCalls(ctx context.Context, puts []callPut) ([]error, error) {
 	if s.failPuts > 0 {
 		s.failPuts--
-		return errors.New("redis unreachable")
+		return nil, errors.New("redis unreachable")
 	}
-	for _, c := range calls {
-		s.calls[c.CallID] = c
-	}
-	for _, a := range auths {
-		if err := s.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep); err != nil {
-			return err
+	failed := make([]error, len(puts))
+	for i, p := range puts {
+		if p.call != nil && s.conflicts[p.call.CallID] {
+			failed[i] = errDecisionConflict
+			continue
+		}
+		if p.call != nil {
+			s.calls[p.call.CallID] = *p.call
+		}
+		for _, a := range p.auths {
+			if err := s.PutAuthorization(ctx, a.ref, a.session, a.seq, a.z, a.keep); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return nil
+	return failed, nil
 }
 
 func (s *fakeCreditStore) DeleteCall(_ context.Context, c Call, _ time.Duration) error {

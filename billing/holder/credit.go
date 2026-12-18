@@ -137,6 +137,8 @@ type Settings struct {
 
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
 type CreditStore interface {
+	// Calls reads the running calls. Calls it cannot read are kept aside and named in an *UnreadableCalls error,
+	// returned with the others: one call's bad record never keeps every account's calls from loading.
 	Calls(ctx context.Context) ([]Call, error)
 	PutCall(ctx context.Context, c Call) error
 	// DeleteCall lets a call go and keeps the decisions its grants were answered with (Decision) for keep (0: for
@@ -315,8 +317,19 @@ func (c *Credit) writes() *callWriter {
 	return c.writer
 }
 
+// UnreadableCalls names the calls the store could not read (their records do not decode), each with why.
+type UnreadableCalls struct {
+	IDs  []string
+	Errs []error
+}
+
+func (u *UnreadableCalls) Error() string {
+	return fmt.Sprintf("%d calls unreadable, kept aside: %v (first: %v)", len(u.IDs), u.IDs, u.Errs[0])
+}
+
 // Load reads the running calls back after a start. Calls written but not stored yet are waited for first: a grant
-// decided and still queued would otherwise be answered while the credit read back no longer holds it.
+// decided and still queued would otherwise be answered while the credit read back no longer holds it. Calls the store
+// cannot read are left out and the others loaded: an *UnreadableCalls error then names them, the credit loaded.
 func (c *Credit) Load(ctx context.Context) error {
 	c.mu.Lock()
 	c.changed()
@@ -329,6 +342,10 @@ func (c *Credit) Load(ctx context.Context) error {
 	c.calls = newCallIndex()
 	c.spent = make(map[string]spentEntry)
 	calls, err := c.Store.Calls(ctx)
+	var unreadable *UnreadableCalls
+	if errors.As(err, &unreadable) {
+		err = nil
+	}
 	if err != nil {
 		return fmt.Errorf("read running calls: %w", err)
 	}
@@ -342,6 +359,9 @@ func (c *Credit) Load(ctx context.Context) error {
 		c.calls.put(calls[i].Account, &calls[i])
 	}
 	c.writes().stored()
+	if unreadable != nil {
+		return unreadable
+	}
 	return nil
 }
 

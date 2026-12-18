@@ -288,7 +288,7 @@ func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	}
 	stale := call
 	stale.Rate = 9
-	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}, nil); !errors.Is(err,
+	if err := putAll(ctx, old, []Call{stale, {CallID: "c2", Account: call.Account}}, nil); !errors.Is(err,
 		utils.ErrMoneyFenced) {
 		t.Fatalf("older lease's write: %v, want fenced", err)
 	}
@@ -307,7 +307,7 @@ func TestRedisWritesNoCallOfAnOlderLease(t *testing.T) {
 	if err := client.Do(ctx, client.B().Del().Key(prefix+"fence").Build()).Error(); err != nil {
 		t.Fatal(err) // Redis lost the fence altogether
 	}
-	if err := old.PutCalls(ctx, []Call{stale, {CallID: "c2", Account: call.Account}}, nil); !errors.Is(err,
+	if err := putAll(ctx, old, []Call{stale, {CallID: "c2", Account: call.Account}}, nil); !errors.Is(err,
 		utils.ErrMoneyFenced) {
 		t.Fatalf("older lease's write once Redis lost the fence: %v, want fenced", err)
 	}
@@ -363,7 +363,7 @@ func TestRedisBeginsAnAuthorizationOnceAndDecidesItWithTheCall(t *testing.T) {
 		authorized.State = authorizationAuthorized
 		authorized.Reply.GrantedSeconds = 60
 		call := Call{CallID: "s1", Account: ref, Rate: 0.01}
-		if err := r.PutCalls(ctx, []Call{call}, []authorizationWrite{{ref: ref, session: "s1", z: authorized,
+		if err := putAll(ctx, r, []Call{call}, []authorizationWrite{{ref: ref, session: "s1", z: authorized,
 			keep: time.Hour}}); err != nil {
 			t.Fatalf("fenced %v: %v", fenced, err)
 		}
@@ -379,7 +379,7 @@ func TestRedisBeginsAnAuthorizationOnceAndDecidesItWithTheCall(t *testing.T) {
 		calls := []Call{{CallID: "s2", Account: ref, Rate: 0.02}, {CallID: "s3", Account: ref, Rate: 0.03}}
 		auths := []authorizationWrite{{ref: ref, session: "s2", z: authorized, keep: time.Hour},
 			{ref: ref, session: "s3", seq: 1, z: other, keep: 0}}
-		if err := r.PutCalls(ctx, calls, auths); err != nil {
+		if err := putAll(ctx, r, calls, auths); err != nil {
 			t.Fatalf("fenced %v: %v", fenced, err)
 		}
 		if got, err := r.Calls(ctx); err != nil || len(got) != 3 {
@@ -414,5 +414,107 @@ func TestRedisBeginsAnAuthorizationOnceAndDecidesItWithTheCall(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// putAll writes the calls and the authorizations in one write, each call an entry and the authorizations one more; the
+// first entry's failure or the write's.
+func putAll(ctx context.Context, r *RedisCredit, calls []Call, auths []authorizationWrite) error {
+	puts := make([]callPut, 0, len(calls)+1)
+	for i := range calls {
+		puts = append(puts, callPut{call: &calls[i]})
+	}
+	if len(auths) > 0 {
+		puts = append(puts, callPut{auths: auths})
+	}
+	failed, err := r.PutCalls(ctx, puts)
+	if err != nil {
+		return err
+	}
+	return errors.Join(failed...)
+}
+
+// One account's call whose grant decision differs from the one kept is left out of a write, whole (its authorization
+// too), and the other accounts' calls in the same write are stored; fenced or not.
+func TestRedisLeavesOutOnlyTheCallInConflict(t *testing.T) {
+	ctx := t.Context()
+	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, fence := range []bool{false, true} {
+		prefix := "conflict_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
+		r := &RedisCredit{Client: client, Prefix: prefix}
+		if fence {
+			r.Fence = &Fence{Client: client, Key: prefix + "fence"}
+			if err := r.Fence.Raise(ctx, 5); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a, b := contract.AccountRef{Tenant: "t", Account: "a"}, contract.AccountRef{Tenant: "t", Account: "b"}
+		granted := func(id string, ref contract.AccountRef, seconds int) Call {
+			return Call{CallID: id, Account: ref, Indexed: 1, Grants: map[int]contract.GrantReply{
+				0: {GrantedSeconds: seconds}}, GrantHashes: map[int]string{0: "h"}}
+		}
+		if err := r.PutCall(ctx, granted("bad", a, 60)); err != nil {
+			t.Fatal(err)
+		}
+		other := granted("bad", a, 30) // the same grant answered otherwise
+		good := granted("good", b, 60)
+		failed, err := r.PutCalls(ctx, []callPut{
+			{call: &other, auths: []authorizationWrite{{ref: a, session: "bad", seq: 1, z: Authorization{Hash: "x"}}}},
+			{call: &good, auths: []authorizationWrite{{ref: b, session: "good", seq: 1, z: Authorization{Hash: "y"}}}}})
+		if err != nil || !errors.Is(failed[0], errDecisionConflict) || failed[1] != nil {
+			t.Fatalf("fence %v: failed %v (%v), want only the call in conflict left out", fence, failed, err)
+		}
+		calls, err := r.Calls(ctx)
+		if err != nil || len(calls) != 2 {
+			t.Fatalf("fence %v: calls %+v (%v)", fence, calls, err)
+		}
+		for _, c := range calls {
+			if c.Grants[0].GrantedSeconds != 60 {
+				t.Fatalf("fence %v: call %s granted %d, want 60 (the bad call as first stored)", fence, c.CallID,
+					c.Grants[0].GrantedSeconds)
+			}
+		}
+		if kept, _, err := r.BeginAuthorization(ctx, a, "bad", 1, Authorization{Hash: "z"}, 0); err != nil ||
+			kept != nil {
+			t.Fatalf("fence %v: the left out call's authorization %+v (%v), want none stored", fence, kept, err)
+		}
+		if kept, _, err := r.BeginAuthorization(ctx, b, "good", 1, Authorization{Hash: "z"}, 0); err != nil ||
+			kept == nil || kept.Hash != "y" {
+			t.Fatalf("fence %v: the good call's authorization %+v (%v), want stored", fence, kept, err)
+		}
+	}
+}
+
+// A call whose record cannot be read is copied aside and named; the others are read.
+func TestRedisReadsTheCallsItCanAndKeepsTheOthersAside(t *testing.T) {
+	ctx := t.Context()
+	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	prefix := "unreadable_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
+	r := &RedisCredit{Client: client, Prefix: prefix}
+	if err := r.PutCall(ctx, Call{CallID: "good", Account: contract.AccountRef{Tenant: "t", Account: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Do(ctx, client.B().Hset().Key(prefix+"calls").FieldValue().FieldValue("bad", `{"call_id":`).
+		Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := r.Calls(ctx)
+	var u *UnreadableCalls
+	if !errors.As(err, &u) || len(u.IDs) != 1 || u.IDs[0] != "bad" || len(calls) != 1 || calls[0].CallID != "good" {
+		t.Fatalf("calls %+v, %v; want good read and bad named", calls, err)
+	}
+	if s, err := client.Do(ctx, client.B().Hget().Key(prefix+"calls:unreadable").Field("bad").Build()).ToString(); err != nil ||
+		s != `{"call_id":` {
+		t.Fatalf("kept aside %q (%v), want the record as it was", s, err)
 	}
 }

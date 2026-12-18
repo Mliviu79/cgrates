@@ -186,6 +186,17 @@ func TestRedisMoneyConditionIsChecked(t *testing.T) {
 	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrMoneyConditionInvalid) {
 		t.Errorf("no fence: %v, want %v", err, utils.ErrMoneyConditionInvalid)
 	}
+	d = fenced(debit("c1/fencewrite", 1), "7")
+	d.Condition = &MoneyCondition{Writes: []KeyWrite{{Kind: WriteSet, Key: "holder:fence", Value: "8"}}}
+	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrMoneyConditionInvalid) {
+		t.Errorf("a write of the fence: %v, want %v", err, utils.ErrMoneyConditionInvalid)
+	}
+	d = debit("c1/otherfence", 1)
+	d.APIOpts = map[string]any{utils.OptsMoneyFenceKey: "elsewhere", utils.OptsMoneyFence: "1"}
+	d.Condition = countCondition("0", "1")
+	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrMoneyConditionInvalid) {
+		t.Errorf("a fence outside the prefixes: %v, want %v", err, utils.ErrMoneyConditionInvalid)
+	}
 	rs.moneyCondPrefixes = []string{"acc"} // covers the engine's own account keys
 	d = fenced(debit("c1/cover", 1), "7")
 	d.Condition = &MoneyCondition{Writes: []KeyWrite{{Kind: WriteSet, Key: "acc_x", Value: "1"}}}

@@ -16,7 +16,9 @@ import (
 // checks run first and the money and the writes are stored only when every check holds (utils.ErrMoneyCondition
 // otherwise, and nothing is written). The engine gives no meaning to the keys or the values: a caller keeps its own
 // state in step with the money it took, so a crash between the two cannot leave one without the other.
-// A conditional write needs a fence (utils.OptsMoneyFence): only the caller holding it writes its keys.
+// A conditional write needs a fence (utils.OptsMoneyFence) whose key is under an allowed prefix and that no write of
+// the condition names: only the caller holding it writes its keys. The engine's RPC is otherwise trusted as it is for
+// every money request (any caller that reaches it can debit or top up any account).
 type MoneyCondition struct {
 	Checks []KeyCheck
 	Writes []KeyWrite
@@ -95,6 +97,11 @@ func checkMoneyCondition(c *MoneyCondition, fence moneyFence) error {
 		}
 		return false
 	}
+	// the fence is the caller's own key: under an allowed prefix, and never written by a condition, so a condition
+	// cannot raise a fence it then writes under
+	if !allowed(fence.Key) {
+		return invalid("fence key %q is outside the allowed prefixes", fence.Key)
+	}
 	for _, k := range c.Checks {
 		switch k.Kind {
 		case CheckAbsent:
@@ -121,6 +128,9 @@ func checkMoneyCondition(c *MoneyCondition, fence moneyFence) error {
 		}
 		if !allowed(w.Key) {
 			return invalid("key %q is outside the allowed prefixes", w.Key)
+		}
+		if w.Key == fence.Key {
+			return invalid("a money condition cannot write its fence %q", w.Key)
 		}
 	}
 	return nil

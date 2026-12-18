@@ -39,6 +39,11 @@ type ResourceProfile struct {
 	Recurrence *Recurrence
 	// WindowRetention is how long a window's record is kept past its end, for usage reported late; 0 keeps it.
 	WindowRetention time.Duration
+	// Ledger makes the resource hold claims on an account's credit: its limit is the spendable monetary balance of
+	// the account a DebitAmount with an AllowanceStep debits, after that debit, in steps of the engine's rounding
+	// (10^rounding_decimals a credit), and captures post nothing (the debit itself took the credit). It is claimed
+	// only through such a debit (available = spendable - pending).
+	Ledger bool
 
 	lkID string // holds the reference towards guardian lock key
 }
@@ -59,6 +64,7 @@ func (rp *ResourceProfile) Clone() *ResourceProfile {
 		Weight:            rp.Weight,
 		Recurrence:        rp.Recurrence.Clone(),
 		WindowRetention:   rp.WindowRetention,
+		Ledger:            rp.Ledger,
 	}
 	if rp.FilterIDs != nil {
 		clone.FilterIDs = make([]string, len(rp.FilterIDs))
@@ -172,6 +178,8 @@ type Resource struct {
 	// windowEnd is when the window this resource counts ends (ResourceProfile.Recurrence), zero for no window: a
 	// usage recorded lapses then at the latest. keepUntil is when its record may go (WindowRetention), zero: kept.
 	windowEnd, keepUntil time.Time
+	// ledgerLimit is a Ledger resource's limit for the debit that holds it locked; nil outside one.
+	ledgerLimit *float64
 }
 
 // touch records that the usage with id was recorded or cleared. Past twice the usages held (a resource not stored
@@ -535,6 +543,11 @@ func (rs Resources) allocator(args *utils.CGREvent, allMatched bool) (func(*Reso
 	if err = wholeUnits(unitsOf); err != nil {
 		return nil, err
 	}
+	for _, r := range rs {
+		if r.rPrf != nil && r.rPrf.Ledger && (unitsOf == nil || r.ledgerLimit == nil) {
+			return nil, fmt.Errorf("resource %s holds credit: it is claimed with its account's debit", r.rPrf.ID)
+		}
+	}
 	if !all {
 		if len(labels) != 0 {
 			return nil, fmt.Errorf("%s needs %s", utils.OptsResourcesLabels, utils.OptsResourcesAllMatched)
@@ -582,7 +595,14 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 		if own, has := r.Usages[ru.ID]; has {
 			used -= own.Units
 		}
-		if r.rPrf.Limit != -1 && r.rPrf.Limit < used+units {
+		limit := r.rPrf.Limit
+		if r.rPrf.Ledger {
+			if r.ledgerLimit == nil {
+				return "", fmt.Errorf("resource %s holds credit: it is claimed with its account's debit", r.rPrf.ID)
+			}
+			limit = *r.ledgerLimit
+		}
+		if limit != -1 && limit < used+units {
 			if !labels.Has(r.rPrf.ID) {
 				return "", utils.ErrResourceUnavailable
 			}
@@ -682,7 +702,9 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 		if ru != nil {
 			before[len(before)-1].units = ru.Units
 		}
-		r.Posted += used
+		if !r.rPrf.Ledger { // a ledger's use is the debit, already in the balance its limit is
+			r.Posted += used
+		}
 		taken := used
 		if ru == nil {
 			taken = 0

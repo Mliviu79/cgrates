@@ -76,6 +76,7 @@ func (reS *ResourceService) Start() error {
 	}
 	utils.Logger.Info(fmt.Sprintf("<%s> starting <%s> subsystem", utils.CoreS, utils.ResourceS))
 	rs.StartLoop()
+	engine.SetAllowanceService(rs) // DebitAmount's allowance steps run on it
 	reS.reS = rs
 	if !reS.cfg.DispatcherSCfg().Enabled {
 		reS.server.RpcRegister(srv)
@@ -97,6 +98,7 @@ func (reS *ResourceService) Shutdown() (err error) {
 	defer reS.srvDep[utils.DataDB].Done()
 	reS.Lock()
 	defer reS.Unlock()
+	engine.SetAllowanceService(nil)
 	reS.reS.Shutdown() //we don't verify the error because shutdown never returns an error
 	reS.reS = nil
 	<-reS.connChan

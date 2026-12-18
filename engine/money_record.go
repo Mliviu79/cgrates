@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -31,8 +33,11 @@ type MoneyRecord struct {
 	// ResultHash is the hash of what the request did (resultHash): its cost, the balances it debited from what to
 	// what, and what a top-up filled. Hash tells a request apart; ResultHash verifies the answer a repeat gets.
 	ResultHash string `json:",omitempty"`
+	// Allowance is what the request's AllowanceStep did, stored with the money it was written with.
+	Allowance *AllowanceDone `json:",omitempty"`
 
 	condition *MoneyCondition // checked and written with it (DebitAmount's Condition); not stored
+	resources Resources       // the allowances an AllowanceStep changed, written with it; not stored
 	fence     moneyFence      // the fence its write must pass; not stored
 }
 
@@ -72,6 +77,12 @@ func (rec *MoneyRecord) resultHash() string {
 			for _, b := range as.BalanceSummaries {
 				fields = append(fields, b.UUID, b.ID, b.Type, f(b.Initial), f(b.Value))
 			}
+		}
+	}
+	if a := rec.Allowance; a != nil {
+		fields = append(fields, "allowance", a.Message)
+		for _, id := range slices.Sorted(maps.Keys(a.Excess)) {
+			fields = append(fields, id, f(a.Excess[id]))
 		}
 	}
 	return contentHash(fields...)

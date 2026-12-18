@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cgrates/cgrates/utils"
@@ -58,6 +59,57 @@ func (rs *RedisStorage) GetResourceDrv(tenant, id string) (*Resource, error) {
 	return r, nil
 }
 
+// allowanceWriter is a MoneyWriter that stores the resources an AllowanceStep changed in the money's one write.
+type allowanceWriter interface{ storesAllowancesWithMoney() }
+
+func (rs *RedisStorage) storesAllowancesWithMoney() {}
+
+// resourceChanges is what storing r writes: whether its key is rewritten whole, the head and changed usages as field
+// and value pairs, and the fields of the usages gone.
+func (rs *RedisStorage) resourceChanges(r *Resource) (whole bool, set, gone []string, err error) {
+	head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted})
+	if err != nil {
+		return false, nil, nil, err
+	}
+	ids, known := r.Changed()
+	if !known {
+		ids = slices.Collect(maps.Keys(r.Usages))
+	}
+	set = []string{redisResourceField, string(head)}
+	for _, id := range ids {
+		ru, has := r.Usages[id]
+		if !has {
+			gone = append(gone, redisUsageField+id)
+			continue
+		}
+		value, err := rs.ms.Marshal(ru)
+		if err != nil {
+			return false, nil, nil, err
+		}
+		set = append(set, redisUsageField+id, string(value))
+	}
+	return !known, set, gone, nil
+}
+
+// redisResourceArgs appends r's changes to a money write's arguments (redisMoneyWrite).
+func (rs *RedisStorage) redisResourceArgs(args []string, r *Resource) ([]string, error) {
+	whole, set, gone, err := rs.resourceChanges(r)
+	if err != nil {
+		return nil, err
+	}
+	replace, expire := "0", "0"
+	if whole {
+		replace = "1"
+	}
+	if !r.keepUntil.IsZero() {
+		expire = strconv.FormatInt(r.keepUntil.UnixMilli(), 10)
+	}
+	args = append(args, replace, expire, strconv.Itoa(len(set)/2))
+	args = append(args, set...)
+	args = append(args, strconv.Itoa(len(gone)))
+	return append(args, gone...), nil
+}
+
 // SetResourceDrv writes the usages that changed since the resource was loaded or stored, or the whole resource when
 // that is not known; in one transaction either way.
 func (rs *RedisStorage) SetResourceDrv(r *Resource) error { return rs.SetResourcesDrv([]*Resource{r}) }
@@ -68,29 +120,15 @@ func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
 	cmds := rueidis.Commands{rs.client.B().Multi().Build()}
 	for _, r := range resources {
 		key := utils.ResourcesPrefix + r.TenantID()
-		head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted})
+		whole, fields, gone, err := rs.resourceChanges(r)
 		if err != nil {
 			return err
 		}
-		ids, known := r.Changed()
-		if !known {
-			ids = slices.Collect(maps.Keys(r.Usages))
+		set := rs.client.B().Hset().Key(key).FieldValue()
+		for i := 0; i < len(fields); i += 2 {
+			set = set.FieldValue(fields[i], fields[i+1])
 		}
-		set := rs.client.B().Hset().Key(key).FieldValue().FieldValue(redisResourceField, string(head))
-		var gone []string
-		for _, id := range ids {
-			ru, has := r.Usages[id]
-			if !has {
-				gone = append(gone, redisUsageField+id)
-				continue
-			}
-			value, err := rs.ms.Marshal(ru)
-			if err != nil {
-				return err
-			}
-			set = set.FieldValue(redisUsageField+id, string(value))
-		}
-		if !known {
+		if whole {
 			cmds = append(cmds, rs.client.B().Del().Key(key).Build())
 		}
 		cmds = append(cmds, set.Build())

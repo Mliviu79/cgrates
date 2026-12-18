@@ -14,7 +14,7 @@ export CGR_BILLING_ARCHIVE_URL='postgres://postgres:pg@127.0.0.1:25432/cgrates?s
 stop(){ pkill -f "bin/cgr-engine -config_path=run/conf"; sleep 2; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1; }
 stop
 docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 --appendonly yes --appendfsync everysec >/dev/null
-docker run -d --name cgrtp-nats --network host -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
+docker run -d --name cgrtp-nats --network host -v "$PWD/nats.conf:/etc/nats/nats.conf:ro" nats:2.15.4-alpine -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
 docker run -d --name cgrtp-pg --network host -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates -e PGPORT=25432 postgres:17-alpine -c listen_addresses=127.0.0.1 >/dev/null
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
 ./bin/cgr-billing -prepare-stordb run/sql >/dev/null 2>&1 || { echo "prepare-stordb failed"; exit 1; }

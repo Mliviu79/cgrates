@@ -39,11 +39,11 @@ stop(){ pkill -f "bin/cgr-billing -nats nats://127.0.0.1:24222"; pkill -f "bin/c
 stop; docker rm -fv cgrtp-redis cgrtp-nats cgrtp-pg >/dev/null 2>&1
 if [ "${HOSTNET:-0}" = 1 ]; then # host networking: no docker port proxy in the path (it costs CPU on a small box)
   docker run -d --name cgrtp-redis --network host redis:7-alpine redis-server --port 26379 --bind 127.0.0.1 "${redispersist[@]}" >/dev/null
-  docker run -d --name cgrtp-nats --network host -v "$PWD/$natsconf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
+  docker run -d --name cgrtp-nats --network host -v "$PWD/$natsconf:/etc/nats/nats.conf:ro" nats:2.15.4-alpine -c /etc/nats/nats.conf -a 127.0.0.1 -p 24222 >/dev/null
   docker run -d --name cgrtp-pg --network host -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates -e PGPORT=25432 postgres:17-alpine -c listen_addresses=127.0.0.1 >/dev/null
 else
   docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server "${redispersist[@]}" >/dev/null
-  docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/$natsconf:/etc/nats/nats.conf:ro" nats:2.12.2-alpine3.22 -c /etc/nats/nats.conf >/dev/null
+  docker run -d --name cgrtp-nats -p 127.0.0.1:24222:4222 -v "$PWD/$natsconf:/etc/nats/nats.conf:ro" nats:2.15.4-alpine -c /etc/nats/nats.conf >/dev/null
   docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
 fi
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2

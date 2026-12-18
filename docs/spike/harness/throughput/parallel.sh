@@ -8,7 +8,7 @@ pkill -f "bin/cgr-billing -nats"; pkill -f "bin/cgr-engine -config_path=run/conf
 docker rm -fv $(docker ps -aq --filter name=cgrtp-) >/dev/null 2>&1
 docker run -d --name cgrtp-redis -p 127.0.0.1:26379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync everysec >/dev/null
 docker run -d --name cgrtp-pg -p 127.0.0.1:25432:5432 -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=cgrates postgres:17-alpine >/dev/null
-for k in $(seq 1 $N); do docker run -d --name cgrtp-nats$k -p 127.0.0.1:$((24300+k)):4222 nats:2.12.2-alpine3.22 -js -sd /data >/dev/null; done
+for k in $(seq 1 $N); do docker run -d --name cgrtp-nats$k -p 127.0.0.1:$((24300+k)):4222 nats:2.15.4-alpine -js -sd /data >/dev/null; done
 for i in $(seq 30); do docker exec cgrtp-pg pg_isready -U postgres -d cgrates >/dev/null 2>&1 && break; sleep 1; done; sleep 2
 ./bin/cgr-billing -prepare-stordb run/sql >/dev/null 2>&1 || { echo prepare failed; exit 1; }
 sed "s/\"store_cdrs\": true/\"store_cdrs\": $store/" engine.json > run/conf/cgrates.json

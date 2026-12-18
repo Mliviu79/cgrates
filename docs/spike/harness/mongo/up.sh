@@ -9,6 +9,6 @@ for i in $(seq 60); do docker exec cgrspike-mongo mongosh --quiet --eval 'db.run
 docker exec cgrspike-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "cgrspike-mongo:27017"}]})' >/dev/null
 for i in $(seq 60); do docker exec cgrspike-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
 docker run -d --name cgrspike-redis --network cgrspike redis:7-alpine >/dev/null
-docker run -d --name cgrspike-nats --network cgrspike -p 127.0.0.1:14222:4222 nats:2.12.2-alpine3.22 -js -sd /data >/dev/null
+docker run -d --name cgrspike-nats --network cgrspike -p 127.0.0.1:14222:4222 nats:2.15.4-alpine -js -sd /data >/dev/null
 sleep 1; docker run --rm --network cgrspike natsio/nats-box:latest nats -s nats://cgrspike-nats:4222 stream add CALLS --subjects 'calls.>' --storage file --defaults >/dev/null
 ./migrate.sh; ./engine.sh

@@ -1113,3 +1113,19 @@ func TestAGrantAskedAgainAfterItsCallWasLetGoGetsItsAnswer(t *testing.T) {
 		t.Fatalf("late repeat with other content %+v (%v), want refused invalid", r, err)
 	}
 }
+
+// A child with plenty of credit is granted only what its parent's credit covers at the wholesale rate: the parent pays
+// the wholesale part of every second, so its credit cuts the grant short, as the child's own would: final.
+func TestAParentsCreditCutsAChildsGrantShort(t *testing.T) {
+	f := newCreditFixture(t)
+	f.credit.Config.GrantWindow = 3 * time.Minute // the window does not cut the grant first
+	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}
+	f.account("platform", "r", 0.5, nil) // 50 s at a wholesale 0.01/s
+	f.account("r-x", "cust", 100, reseller)
+	req := &contract.GrantRequest{V: 1, CallID: "g1", Tenant: "r-x", Account: "cust", CardVersion: "c",
+		Rate: "0.02", WholesaleRate: "0.01", WantSeconds: 120}
+	r, err := f.credit.Grant(t.Context(), req, f.start)
+	if err != nil || r.Refused != "" || r.GrantedSeconds != 50 || !r.Final {
+		t.Fatalf("grant %+v (%v), want the 50 s the parent's credit covers, final", r, err)
+	}
+}

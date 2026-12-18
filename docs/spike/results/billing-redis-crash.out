@@ -82,3 +82,12 @@ holder: kills at positions 9140, 17951, 32561, 44036 (holder.sh restarted it eac
   accounts exact 1000, wrong 0; charged too much 0, too little 0; rated records written 50000, conflicts 0, rejected 0
 engine: kills at positions 12233, 21997, 33399, 40397 (engine.sh restarted it each time)
   accounts exact 1000, wrong 0; charged too much 0, too little 0; rated records written 50000, conflicts 0, rejected 0
+
+== 2026-12-18 at 1d754d6cd: lines applied at the stream's stored time, rated conflicts on debits (-workers 8)
+redis kill (./crash.sh 54501 4, at f90d8dc8e): kills at positions 9800, 24090, 32131, 39604
+  accounts exact 1000, wrong 0; charged too much 0, too little 0; rated records written 50000, conflicts 0, rejected 0
+host crash (./crash-tail.sh 54501 4 1, AOF loses its last second; 650-998 messages replayed per kill):
+  at f90d8dc8e: accounts exact 1000; rated conflicts 232, every one with the same debits per balance and other
+  balances read (later lines' debits kept by the engine); answer_time identical in all (was re-decided before 285a5298c)
+  at 1d754d6cd: accounts exact 1000, wrong 0; charged too much 0, too little 0; rated records written 50000,
+  conflicts 0, rejected 0

@@ -78,6 +78,17 @@ func idReused(v any) bool {
 	return strings.Contains(s, utils.ErrIDReused.Error()) || strings.Contains(s, utils.ErrMoneyRecordAltered.Error())
 }
 
+// conditionNotTaken tells whether the engine did not take a debit's money condition, and so took no money: the
+// condition no longer held (utils.ErrMoneyCondition), the engine cannot check it (utils.ErrNotImplemented, an invalid
+// condition) or predates it (no such method). Asked without the condition, the debit is the same request.
+func conditionNotTaken(v any) bool {
+	s := fmt.Sprint(v)
+	return strings.Contains(s, utils.ErrMoneyCondition.Error()) ||
+		strings.Contains(s, utils.ErrMoneyConditionInvalid.Error()) ||
+		strings.Contains(s, utils.ErrNotImplemented.Error()) ||
+		strings.Contains(s, "can't find method") || strings.Contains(s, "can't find service")
+}
+
 // invalidAmount tells whether the engine refused an amount it cannot keep exactly (not finite, below zero, or finer
 // than its balances' smallest unit): asked again, it is refused again.
 func invalidAmount(v any) bool {
@@ -781,7 +792,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 			m.Dimension, m.Provider, m.Model)
 	}
 	if billed && earlier.done == nil && callTotal(row).Accumulate == contract.AccumulateCall {
-		if cards, ok := pr.st.Cards.(*RedisCards); ok && cards.Prefix == "billing_holder:" && sendCallTiers {
+		if _, ok := pr.st.Cards.(*RedisCards); ok && sendCallTiers {
 			earlier.tier = new(optionalTier)
 		}
 	}
@@ -884,18 +895,25 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, 
 }
 
 // debitAmount takes amount from the account once per key (APIerSv1.DebitAmount) and returns what it cost, what it
-// took from each balance and the account summary; debited is told what it left the account with.
+// took from each balance and the account summary; debited is told what it left the account with. tier, if it holds a
+// condition, is sent with the debit and says whether the engine stored it; a condition the engine refuses or that no
+// longer holds is dropped and the debit asked again without it, the holder then counting the charge itself: the
+// holder read the accumulation under its lock, so only a stored form other than its own fails the check.
 func debitAmount(ctx context.Context, eng Engine, tenant, account, key, category string, amount float64,
-	applied time.Time, debited func(Money), tiers ...*optionalTier) (float64, []contract.Debit, *engine.AccountSummary, error) {
+	applied time.Time, debited func(Money), tier *optionalTier) (float64, []contract.Debit, *engine.AccountSummary, error) {
 	var out engine.AmountDebited
-	var tier *engine.CallTierCommit
-	if len(tiers) > 0 && tiers[0] != nil {
-		tier = tiers[0].plan
+	req := &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key, Category: category, Amount: amount,
+		At: applied}
+	if tier != nil {
+		req.Condition = tier.cond
 	}
-	err := eng.Call(ctx, utils.APIerSv1DebitAmount, &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key,
-		Category: category, Amount: amount, At: applied, Tier: tier}, &out)
-	if err == nil && tier != nil && out.Fresh {
-		tiers[0].stored = out.TierStored
+	err := eng.Call(ctx, utils.APIerSv1DebitAmount, req, &out)
+	if err != nil && req.Condition != nil && conditionNotTaken(err) {
+		req.Condition, out = nil, engine.AmountDebited{}
+		err = eng.Call(ctx, utils.APIerSv1DebitAmount, req, &out)
+	}
+	if err == nil && req.Condition != nil && out.Fresh {
+		tier.stored = out.ConditionWritten
 	}
 	switch {
 	case err != nil && noAccount(err):

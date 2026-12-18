@@ -9,7 +9,6 @@ import (
 	"github.com/cgrates/cgrates/engine"
 	"github.com/cgrates/cgrates/utils"
 	"math/big"
-	"strings"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -105,32 +104,31 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 		return false, nil
 	}
 	if billed {
-		if billionths <= 0 || r.Prefix != "billing_holder:" {
+		if billionths <= 0 {
 			return false, nil
 		}
 		var t optionalTier
-		t.propose(acc, pr.callID, hint.total, next, a)
-		if t.plan == nil {
+		t.propose(r, acc, key, pr.callID, hint.total, next, a,
+			&appliedLine{line: m.LineID, stamp: at.UTC().Format(time.RFC3339Nano), sheetKey: sk, sheetID: id})
+		if t.cond == nil {
 			return false, nil
 		}
-		t.plan.Line, t.plan.SheetKey, t.plan.SheetID = m.LineID, sk, id
 		unlock := pr.st.Accumulations.lock(acc)
 		defer unlock()
 		var out engine.AmountDebited
-		req := &v1.AttrDebitAmount{Tenant: p.tenant, Account: p.account, Key: key, Category: m.Dimension, At: at, Amount: float64(billionths) / amountScale, Tier: t.plan}
-		e := pr.eng.Call(ctx, utils.APIerSv1DebitAmount+"IfNew", req, &out)
-		if e != nil {
-			// A stale proposal or refusal must go through normal receipt and refusal handling.
-			if strings.Contains(e.Error(), "TIER_CHANGED") || idReused(e) || invalidAmount(e) || noAccount(e) || unspendable(e) {
+		req := &v1.AttrDebitAmount{Tenant: p.tenant, Account: p.account, Key: key, Category: m.Dimension, At: at,
+			Amount: float64(billionths) / amountScale, Condition: t.cond}
+		if e := pr.eng.Call(ctx, utils.APIerSv1DebitAmountIf, req, &out); e != nil {
+			// a stale hint, a condition the engine did not take, or a refusal: nothing was written, and the normal
+			// path reads the line's state and handles its receipt or refusal
+			if conditionNotTaken(e) || idReused(e) || invalidAmount(e) || noAccount(e) || unspendable(e) {
 				return false, nil
 			}
 			return false, e
 		}
-		if !out.Fresh {
+		if !out.Fresh || !out.ConditionWritten {
+			// answered from an earlier debit's record (a reply lost before): the normal path finds its receipt
 			return false, nil
-		}
-		if !out.TierStored {
-			return false, fmt.Errorf("conditional debit missing commit confirmation")
 		}
 		r.hints.put(acc, hintOf(next))
 		pr.applied, pr.first = at, true

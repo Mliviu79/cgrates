@@ -83,6 +83,11 @@ var (
 	ErrMoneyRecordAltered = errors.New("MONEY_RECORD_ALTERED")
 	// ErrMoneyFenced: a money write whose fence key no longer holds the request's fence value changed nothing.
 	ErrMoneyFenced = errors.New("MONEY_FENCED")
+	// ErrMoneyCondition: a money write whose condition (engine.MoneyCondition) did not hold changed nothing.
+	ErrMoneyCondition = errors.New("MONEY_CONDITION_FAILED")
+	// ErrMoneyConditionInvalid: a money condition the engine cannot check or write (a key outside the allowed
+	// prefixes, an unknown kind) is refused before anything is read.
+	ErrMoneyConditionInvalid = errors.New("MONEY_CONDITION_INVALID")
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():                       ErrNoMoreData,
@@ -133,6 +138,8 @@ var (
 		ErrWithErrors.Error():                       ErrWithErrors,
 		ErrAccountChanged.Error():                   ErrAccountChanged,
 		ErrIDReused.Error():                         ErrIDReused,
+		ErrMoneyCondition.Error():                   ErrMoneyCondition,
+		ErrMoneyConditionInvalid.Error():            ErrMoneyConditionInvalid,
 	}
 )
 

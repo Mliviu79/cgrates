@@ -20,25 +20,43 @@ const (
 	redisMoneyRecordPrefix = "mnyrec_"
 )
 
-// redisMoneyWrite stores the accounts and the record in one script, which Redis runs atomically.
-// KEYS: record, fence, then account and version key per account. ARGV: record (empty for none), then the version
-// read and the new account per account, then the fence value (empty for none), then the record's lifetime in
-// milliseconds (0 for good). With a fence value nothing is written unless the fence key holds it.
+// redisMoneyWrite stores the accounts and the record in one script, which Redis runs atomically, with the request's
+// money condition, if any (MoneyCondition).
+// KEYS: record, fence, then account and version key per account, then the condition's keys.
+// ARGV: record (empty for none), then the version read and the new account per account, then four per condition
+// step (kind, the index of its key among the condition's keys, field, value), then the number of the condition's keys,
+// the fence value (empty for none) and the record's lifetime in milliseconds (0 for good). With a fence value nothing
+// is written unless the fence key holds it. The condition's checks, and the type of each key a step reads or writes,
+// are checked before anything is written: Redis does not undo a script's writes when a later command fails.
 // Durable only with appendfsync always.
 var redisMoneyWrite = rueidis.NewLuaScript(`
 local fence = ARGV[#ARGV - 1]
 if fence ~= '' and redis.call('GET', KEYS[2]) ~= fence then return 'MONEY_FENCED' end
 if ARGV[1] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then return 'EXISTS' end
-local tier = #KEYS % 2 == 1
-local n = (#KEYS - (tier and 7 or 2)) / 2
-local k, a = 2*n+2,2*n+1
-if tier then
-  if redis.call('EXISTS',KEYS[k+2]) ~= 0 then return 'TIER_CHANGED' end
-  if ARGV[a+6]~='' and (redis.call('HEXISTS',KEYS[k+4],ARGV[a+6])==1 or redis.call('HGET',KEYS[k+5],ARGV[a+8])~=ARGV[a+9]) then return 'TIER_CHANGED' end
-  local before=redis.call('HMGET',KEYS[k+1],'count','amount')
-  if (before[1] or '0.000000') ~= ARGV[a+1] or (before[2] or string.gsub(ARGV[a+2],'%d','0')) ~= ARGV[a+2] then return 'TIER_CHANGED' end
-  local index=redis.call('TYPE',KEYS[k+3]).ok
-  if index~='none' and index~='set' then return 'TIER_INDEX_TYPE' end
+local m = tonumber(ARGV[#ARGV - 2])
+local n = (#KEYS - 2 - m) / 2
+local first = 2 * n + 1
+local steps = (#ARGV - 3 - first) / 4
+local typ = {field_absent = 'hash', field_equals = 'hash', field_equals_or_absent = 'hash', hset = 'hash',
+  sadd = 'set', set = 'string'}
+for i = 0, steps - 1 do
+  local kind, key, field, value = ARGV[first + 4*i + 1], KEYS[2*n + 2 + tonumber(ARGV[first + 4*i + 2])],
+    ARGV[first + 4*i + 3], ARGV[first + 4*i + 4]
+  local want = typ[kind]
+  if want then
+    local have = redis.call('TYPE', key).ok
+    if have ~= 'none' and have ~= want then return 'MONEY_CONDITION_FAILED' end
+  end
+  if kind == 'absent' then
+    if redis.call('EXISTS', key) == 1 then return 'MONEY_CONDITION_FAILED' end
+  elseif kind == 'field_absent' then
+    if redis.call('HEXISTS', key, field) == 1 then return 'MONEY_CONDITION_FAILED' end
+  elseif kind == 'field_equals' then
+    if redis.call('HGET', key, field) ~= value then return 'MONEY_CONDITION_FAILED' end
+  elseif kind == 'field_equals_or_absent' then
+    local have = redis.call('HGET', key, field)
+    if have and have ~= value then return 'MONEY_CONDITION_FAILED' end
+  end
 end
 for i = 1, n do
   local v = redis.call('GET', KEYS[2 * i + 2]) or '0'
@@ -52,12 +70,14 @@ if ARGV[1] ~= '' then
   local ttl = tonumber(ARGV[#ARGV])
   if ttl > 0 then redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl) else redis.call('SET', KEYS[1], ARGV[1]) end
 end
-if tier then
- if ARGV[a+6]~='' then redis.call('HSET',KEYS[k+4],ARGV[a+6],ARGV[a+7]) end
- redis.call('HSET',KEYS[k+1],'count',ARGV[a+3],'amount',ARGV[a+4])
- redis.call('PERSIST',KEYS[k+1])
- redis.call('SET',KEYS[k+2],ARGV[a+5])
- redis.call('SADD',KEYS[k+3],KEYS[k+1],KEYS[k+2])
+for i = 0, steps - 1 do
+  local kind, key, field, value = ARGV[first + 4*i + 1], KEYS[2*n + 2 + tonumber(ARGV[first + 4*i + 2])],
+    ARGV[first + 4*i + 3], ARGV[first + 4*i + 4]
+  if kind == 'set' then redis.call('SET', key, value)
+  elseif kind == 'hset' then redis.call('HSET', key, field, value)
+  elseif kind == 'sadd' then redis.call('SADD', key, value)
+  elseif kind == 'persist' then redis.call('PERSIST', key)
+  end
 end
 return 'OK'
 `)
@@ -93,19 +113,18 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
 		args = append(args, strconv.FormatInt(acc.Version, 10), string(b))
 	}
-	if rec != nil && rec.tier != nil {
-		t := rec.tier
-		keys = append(keys, "billing_holder:accrued:"+t.Acc, "billing_holder:accrual:"+t.key, "billing_holder:callkeys:"+t.CallID, "billing_holder:applied:"+t.CallID, "billing_holder:sheets:"+t.CallID)
-		args = append(args, t.BeforeCount, t.BeforeAmount, t.Count, t.Amount, t.receipt, t.Line, t.applied, t.SheetKey, t.SheetID)
+	var condKeys int
+	if rec != nil && rec.condition != nil {
+		keys, args, condKeys = appendMoneyCondition(keys, args, rec.condition)
 	}
-	args = append(args, fence.Value, strconv.FormatInt(rs.moneyRecordTTL.Milliseconds(), 10))
+	args = append(args, strconv.Itoa(condKeys), fence.Value, strconv.FormatInt(rs.moneyRecordTTL.Milliseconds(), 10))
 	res, err := redisMoneyWrite.Exec(context.Background(), rs.client, keys, args).ToString()
 	if err != nil {
 		return err
 	}
 	switch res {
-	case "TIER_CHANGED":
-		return fmt.Errorf("TIER_CHANGED")
+	case utils.ErrMoneyCondition.Error():
+		return utils.ErrMoneyCondition
 	case "OK":
 	case utils.ErrExists.Error():
 		return utils.ErrExists
@@ -121,6 +140,28 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		acc.UpdateTime = now
 	}
 	return nil
+}
+
+// appendMoneyCondition appends c's distinct keys to keys and its steps, checks first, to args (see redisMoneyWrite),
+// and returns how many keys it appended.
+func appendMoneyCondition(keys, args []string, c *MoneyCondition) ([]string, []string, int) {
+	index := make(map[string]int, len(c.Checks)+len(c.Writes))
+	at := func(key string) string {
+		i, ok := index[key]
+		if !ok {
+			i = len(index) + 1
+			index[key] = i
+			keys = append(keys, key)
+		}
+		return strconv.Itoa(i)
+	}
+	for _, k := range c.Checks {
+		args = append(args, k.Kind, at(k.Key), k.Field, k.Value)
+	}
+	for _, w := range c.Writes {
+		args = append(args, w.Kind, at(w.Key), w.Field, w.Value)
+	}
+	return keys, args, len(index)
 }
 
 // GetMoneyRecordDrv implements MoneyWriter.

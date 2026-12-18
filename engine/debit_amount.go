@@ -21,24 +21,27 @@ const amountKeyPrefix = "amount:"
 // rates nothing. Key is the charge's own id; At is when the charge was first applied, which decides the balances
 // past their expiry.
 type AmountDebit struct {
-	Tier     *CallTierCommit
-	Tenant   string
-	Account  string
-	Key      string
-	Category string // what the amount is for, kept with the debit as its evidence
-	Amount   float64
-	At       time.Time
-	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+	// Condition, if any, is checked and written with the money, atomically (MoneyCondition).
+	Condition *MoneyCondition
+	Tenant    string
+	Account   string
+	Key       string
+	Category  string // what the amount is for, kept with the debit as its evidence
+	Amount    float64
+	At        time.Time
+	APIOpts   map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
 // AmountDebited is what an amount debit did: the amount and the account before and after it (AccountSummary, each
 // balance's Initial and Value). Fresh is false when the debit was answered from its money record: the account
 // summary is then the one of the first debit, not the account now.
 type AmountDebited struct {
-	TierStored     bool
-	Cost           float64
-	AccountSummary *AccountSummary
-	Fresh          bool
+	// ConditionWritten is true when the request's Condition held and was written with the money. An engine that
+	// knows no condition leaves it false.
+	ConditionWritten bool
+	Cost             float64
+	AccountSummary   *AccountSummary
+	Fresh            bool
 }
 
 // DebitAmount takes d.Amount from the account once per key: from its monetary balances in spending order (highest
@@ -64,9 +67,9 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	if err != nil {
 		return nil, err
 	}
-	if d.Tier != nil && d.Tier.Line != "" {
-		if _, ok := dm.dataDB.(*RedisStorage); !ok || !enableCallTiers || fence.Key != "billing_holder:fence" || fence.Value == "" {
-			return nil, utils.ErrNotImplemented
+	if d.Condition != nil {
+		if err := checkMoneyCondition(d.Condition, fence); err != nil {
+			return nil, err
 		}
 	}
 	if _, ok := dm.moneyWriter(); !ok {
@@ -174,17 +177,8 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 	summary := acc.AsAccountSummary()
 	summary.SetInitialValue(initial)
 	cc.AccountSummary = summary
-	var commit *callTierWrite
-	if d.Tier != nil && enableCallTiers && req.fence.Key == "billing_holder:fence" {
-		if _, ok := dm.dataDB.(*RedisStorage); ok {
-			var err error
-			commit, err = checkedTier(d)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	rec := (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc, CreatedAt: time.Now(), fence: req.fence, tier: commit}).sealed()
+	rec := (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc, CreatedAt: time.Now(), fence: req.fence,
+		condition: d.Condition}).sealed()
 	if err := dm.setAccountsWithRecord([]*Account{acc}, rec); err != nil {
 		return nil, err
 	}
@@ -207,7 +201,8 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		initBal[b.UUID] = b.Value
 	}
 	acc.Publish(initBal)
-	return &AmountDebited{Cost: cc.Cost, AccountSummary: summary, Fresh: true, TierStored: commit != nil}, nil
+	return &AmountDebited{Cost: cc.Cost, AccountSummary: summary, Fresh: true,
+		ConditionWritten: d.Condition != nil}, nil
 }
 
 // balanceCount is the number of balances the account holds, of every type.

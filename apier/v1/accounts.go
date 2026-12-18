@@ -6,6 +6,7 @@ package v1
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -458,22 +459,25 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 
 // AttrDebitAmount is an exact amount to take from an account once per Key (engine.AmountDebit).
 type AttrDebitAmount struct {
-	Tier     *engine.CallTierCommit
-	Tenant   string
-	Account  string
-	Key      string
-	Category string
-	Amount   float64
-	At       time.Time
-	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+	// Condition, if any, is checked and written with the money, atomically (engine.MoneyCondition); an engine whose
+	// DataDB takes none refuses it (utils.ErrNotImplemented).
+	Condition *engine.MoneyCondition
+	Tenant    string
+	Account   string
+	Key       string
+	Category  string
+	Amount    float64
+	At        time.Time
+	APIOpts   map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
-// DebitAmountIfNew is a distinct method so a legacy engine never ignores a condition.
-func (a *APIerSv1) DebitAmountIfNew(ctx *context.Context, v *AttrDebitAmount, out *engine.AmountDebited) error {
-	if v.Tier == nil || v.Tier.Line == "" {
-		return utils.ErrInvalidAmount
+// DebitAmountIf is DebitAmount with a Condition it needs: a caller that must not have its condition ignored calls
+// it, so an engine that predates conditions fails the call (no such method) instead of debiting unchecked.
+func (apierSv1 *APIerSv1) DebitAmountIf(ctx *context.Context, attr *AttrDebitAmount, reply *engine.AmountDebited) error {
+	if attr.Condition == nil {
+		return fmt.Errorf("%w: DebitAmountIf needs a condition", utils.ErrMoneyConditionInvalid)
 	}
-	return a.DebitAmount(ctx, v, out)
+	return apierSv1.DebitAmount(ctx, attr, reply)
 }
 
 // DebitAmount takes an amount the caller priced from the account's monetary balances, without rating it
@@ -486,7 +490,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	if tnt == utils.EmptyString {
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
-	out, err := engine.DebitAmount(engine.AmountDebit{Tier: attr.Tier, Tenant: tnt, Account: attr.Account, Key: attr.Key,
+	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Tenant: tnt, Account: attr.Account, Key: attr.Key,
 		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts},
 		apierSv1.FilterS)
 	if err != nil {

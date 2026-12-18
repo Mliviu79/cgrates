@@ -175,8 +175,8 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if earlier.tier != nil {
-		earlier.tier.propose(acc, stampKey(m), before, after, a)
+	if r, ok := pr.st.Cards.(*RedisCards); ok && earlier.tier != nil && keep == 0 {
+		earlier.tier.propose(r, acc, key, stampKey(m), before, after, a, nil)
 	}
 	count = func(ctx context.Context) error {
 		if earlier.tier != nil && earlier.tier.stored {

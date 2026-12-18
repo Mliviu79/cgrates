@@ -29,6 +29,8 @@ type RedisStorage struct {
 	ms     Marshaler
 	// moneyRecordTTL is how long a money record is kept: 0 keeps it for good (see MoneyRecord).
 	moneyRecordTTL time.Duration
+	// moneyCondPrefixes are the key prefixes a money write may also check and write (see MoneyCondition).
+	moneyCondPrefixes []string
 }
 
 // Redis commands

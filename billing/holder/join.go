@@ -94,10 +94,7 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 		hint.total = Accrued{Count: new(big.Rat), Amount: new(big.Rat)}
 	}
 	key := m.LineID + p.keySuffix
-	hash, err := chargeHash(m, p, billed)
-	if err != nil {
-		return false, nil
-	}
+	hash := chargeHash(m, p, billed)
 	value, adjustment, next, a, err := priceDelta(m, row, key, hash, hint.total, ir.plan)
 	if err != nil {
 		return false, nil

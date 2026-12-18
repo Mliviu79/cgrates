@@ -253,6 +253,9 @@ type account struct {
 	limitStopped map[string]bool
 	loaded       bool
 	published    bool
+	// nextPeriod is when the next of its budgets' or limits' periods begins: an account with no call is judged again
+	// then (a new period may free it), not on every tick. Zero: not worked out yet.
+	nextPeriod time.Time
 }
 
 // Credit derives each account's credit state from its balance, its limit and its running calls.
@@ -706,8 +709,14 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 			}
 		}
 		if len(a.calls) == 0 {
-			// a new budget or limit period may free it
-			if len(a.settings.Budgets) > 0 || len(a.settings.Limits) > 0 {
+			// a new budget or limit period may free it: judged when one begins. Anything else that changes it (a
+			// charge, a credit, its settings) judges it as it comes.
+			if (len(a.settings.Budgets) > 0 || len(a.settings.Limits) > 0) && !now.Before(a.nextPeriod) {
+				next, err := nextPeriodOf(a, now)
+				if err != nil {
+					errs = append(errs, err)
+				}
+				a.nextPeriod = next
 				due[ref] = true
 			}
 			continue

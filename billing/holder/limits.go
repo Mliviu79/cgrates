@@ -115,6 +115,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 	}
 	now := time.Now()
 	beyond := 0.0
+	ends := make(map[string]time.Time, 1) // the period end of each day, week or cycle limit's key
 	for _, l := range a.settings.Limits {
 		if l.Metric != u.Dimension {
 			continue
@@ -156,10 +157,14 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 				return 0, err
 			}
 			key, keep = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), max(end.Sub(now), 0)+2*24*time.Hour
+			ends[key] = end
 		}
 		total, over, added, err := c.Store.CountLimit(ctx, key, u.LineID, count, limit, keep, c.Remember)
 		if err != nil {
 			return 0, fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
+		}
+		if periodEnd, ok := ends[key]; ok {
+			c.keepSpent(key, total, periodEnd)
 		}
 		beyond = max(beyond, over)
 		if !added {
@@ -207,11 +212,11 @@ func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a
 		if err != nil {
 			return 0, false, err
 		}
-		start, _, err := budgetWindow(l.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle, now)
+		start, end, err := budgetWindow(l.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle, now)
 		if err != nil {
 			return 0, false, err
 		}
-		used, err := c.Store.Spent(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)))
+		used, err := c.spentOf(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), end)
 		if err != nil {
 			return 0, false, err
 		}
@@ -242,7 +247,7 @@ func (c *Credit) callLimitPrep(ctx context.Context, ref contract.AccountRef, a *
 		if err != nil {
 			return nil, 0, err
 		}
-		used, err := c.Store.Spent(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)))
+		used, err := c.spentOf(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), end)
 		if err != nil {
 			return nil, 0, err
 		}

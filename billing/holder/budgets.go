@@ -133,16 +133,11 @@ func (c *Credit) budgets(ctx context.Context, ref contract.AccountRef, a *accoun
 			return nil, fmt.Errorf("budget amount %q: %w", b.Amount, err)
 		}
 		u := budgetUse{Budget: b, key: spentKey(ref, b, start), start: start, end: end, amount: amount}
-		e, ok := c.spent[u.key]
-		if !ok {
-			total, err := c.Store.Spent(ctx, u.key)
-			if err != nil {
-				return nil, fmt.Errorf("read spend of %s: %w", u.key, err)
-			}
-			e = spentEntry{total: total, end: end}
-			c.spent[u.key] = e
+		spent, err := c.spentOf(ctx, u.key, end)
+		if err != nil {
+			return nil, err
 		}
-		u.spent = e.total
+		u.spent = spent
 		out = append(out, u)
 	}
 	return out, nil
@@ -220,7 +215,7 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		if err != nil {
 			return fmt.Errorf("count %s against %s: %w", ch.Key, u.key, err)
 		}
-		c.spent[u.key] = spentEntry{total: total, end: u.end}
+		c.keepSpent(u.key, total, u.end)
 		if !added || u.amount <= 0 {
 			continue
 		}
@@ -240,6 +235,55 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		}
 	}
 	return nil
+}
+
+// spentOf is what was spent against a budget's or a limit's period (key, ending at end), read from Redis once and then
+// kept: every count of it goes through this holder (OnCharge, countUsage), which keeps the total the count returns.
+func (c *Credit) spentOf(ctx context.Context, key string, end time.Time) (float64, error) {
+	if e, ok := c.spent[key]; ok {
+		return e.total, nil
+	}
+	total, err := c.Store.Spent(ctx, key)
+	if err != nil {
+		return 0, fmt.Errorf("read spend of %s: %w", key, err)
+	}
+	c.keepSpent(key, total, end)
+	return total, nil
+}
+
+// keepSpent keeps a period's spend as a count or a read returned it.
+func (c *Credit) keepSpent(key string, total float64, end time.Time) {
+	if c.spent == nil {
+		c.spent = make(map[string]spentEntry)
+	}
+	c.spent[key] = spentEntry{total: total, end: end}
+}
+
+// nextPeriodOf is when the next period of the account's budgets and its day, week or cycle limits begins after now;
+// far ahead when it has none.
+func nextPeriodOf(a *account, now time.Time) (time.Time, error) {
+	next := now.Add(24 * time.Hour) // judged at least daily
+	at := func(period string) error {
+		_, end, err := budgetWindow(period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle, now)
+		if err == nil && !end.IsZero() && end.Before(next) {
+			next = end
+		}
+		return err
+	}
+	for _, b := range a.settings.Budgets {
+		if err := at(b.Period); err != nil {
+			return now.Add(time.Minute), err
+		}
+	}
+	for _, l := range a.settings.Limits {
+		if l.Period == contract.PeriodRequest || l.Period == contract.PeriodCall {
+			continue
+		}
+		if err := at(l.Period); err != nil {
+			return now.Add(time.Minute), err
+		}
+	}
+	return next, nil
 }
 
 // pruneSpent forgets cached spend of periods that ended a day ago.

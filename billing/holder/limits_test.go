@@ -495,3 +495,50 @@ func TestAnIdleAccountsLimitIsJudgedAgainWhenItsPeriodEnds(t *testing.T) {
 		t.Fatal("still exhausted once the day ended")
 	}
 }
+
+// An account with limits and budgets but no call is judged when one of their periods begins, not on every tick, and
+// what its periods spent is read from the store once: ticks read nothing, also for an account with a call. A day's limit spent yesterday frees it at
+// midnight.
+func TestIdleLimitedAccountsAreJudgedWhenAPeriodBegins(t *testing.T) {
+	f := newCreditFixture(t)
+	store := f.credit.Store.(*fakeCreditStore)
+	day := time.Date(2026, 12, 18, 23, 59, 0, 0, time.UTC)
+	f.start = day
+	for _, acc := range []string{"a", "b", "c"} {
+		f.eng.balances["platform/"+acc] = 1000
+		if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: acc,
+			Status: contract.AccountActive, TimeZone: "UTC",
+			Budgets: []contract.Budget{{Scope: contract.ScopeAccount, Period: contract.PeriodWeek, Amount: "500"}},
+			Limits: []contract.Limit{
+				{Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: "100"},
+			}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a spends its day's call time with a call that ended
+	if err := f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "old/call_seconds", CallID: "old",
+		Tenant: "platform", Account: "a", OccurredAt: day, Dimension: contract.DimensionCallSeconds,
+		Count: "100"}); err != nil {
+		t.Fatal(err)
+	}
+	f.answer("cb", "platform", "b", "0.001") // b has a call: judged on every tick
+	f.at(1)
+	if got := f.state("platform.a"); got != StateExhausted {
+		t.Fatalf("a spent its day: %s", got)
+	}
+	if next := f.credit.accounts[contract.AccountRef{Tenant: "platform", Account: "c"}].nextPeriod; !next.Equal(
+		day.Add(time.Minute)) {
+		t.Errorf("c is judged again at %s, want the next day", next)
+	}
+	reads := store.reads
+	for s := 2.0; s < 50; s++ {
+		f.at(s)
+	}
+	if store.reads != reads {
+		t.Errorf("ticks read the store %d times", store.reads-reads)
+	}
+	f.at(61) // past midnight: a new day frees a
+	if got := f.state("platform.a"); got == StateExhausted {
+		t.Errorf("a new day did not free a: %s", got)
+	}
+}

@@ -483,9 +483,13 @@ var (
 	barriers, _ = telemetry.Meter().Int64Counter("billing.holder.barriers",
 		metric.WithDescription("Billing stream messages applied alone: their payer trees are on different workers or unknown."),
 		metric.WithUnit("{message}"))
+	// answerBuckets are the holder's durations' bounds, in seconds: its answers take a few milliseconds, which the SDK's
+	// default bounds (0, 5, 10, ... 10000) put in one bucket, so every quantile read as seconds
+	answerBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 	// applyTime is how long a message took to apply, its retries included.
 	applyTime, _ = telemetry.Meter().Float64Histogram("billing.holder.apply.duration",
-		metric.WithDescription("Time to apply one stream message, retries included."), metric.WithUnit("s"))
+		metric.WithDescription("Time to apply one stream message, retries included."), metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(answerBuckets...))
 	// archived counts the calls whose evidence moved to the archive.
 	archived, _ = telemetry.Meter().Int64Counter("billing.holder.calls.archived",
 		metric.WithDescription("Calls whose evidence moved from Redis to the archive."), metric.WithUnit("{call}"))
@@ -499,10 +503,11 @@ var (
 		metric.WithUnit("{request}"))
 	// grantTime and authorizeTime are how long a grant or Authorize request took to answer, by result.
 	grantTime, _ = telemetry.Meter().Float64Histogram("billing.holder.grant.duration",
-		metric.WithDescription("Time from a grant request's arrival to its answer, by result."), metric.WithUnit("s"))
+		metric.WithDescription("Time from a grant request's arrival to its answer, by result."), metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(answerBuckets...))
 	authorizeTime, _ = telemetry.Meter().Float64Histogram("billing.holder.authorize.duration",
 		metric.WithDescription("Time from an Authorize request's arrival to its answer, by result."),
-		metric.WithUnit("s"))
+		metric.WithUnit("s"), metric.WithExplicitBucketBoundaries(answerBuckets...))
 	// unsettled counts the answered calls let go before their duration line was charged (CreditConfig.SettleGrace).
 	unsettled, _ = telemetry.Meter().Int64Counter("billing.holder.calls.unsettled",
 		metric.WithDescription("Answered calls whose estimate stopped counting before their duration line was charged."),

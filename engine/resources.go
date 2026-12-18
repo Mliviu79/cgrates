@@ -642,7 +642,7 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 // refuses with utils.ErrResourceUnavailable when q is 0.
 func (rs Resources) largestFit(id string, perUnit map[string]float64, upTo float64, labels utils.StringSet) (float64,
 	error) {
-	q := upTo
+	q, full := upTo, utils.EmptyString
 	for _, r := range rs {
 		r.removeExpiredUnits()
 		if r.rPrf == nil {
@@ -674,12 +674,36 @@ func (rs Resources) largestFit(id string, perUnit map[string]float64, upTo float
 		for fit > 0 && math.Ceil(fit*f) > room { // float rounding: never past the room
 			fit--
 		}
-		q = math.Min(q, fit)
+		if fit < q {
+			q, full = fit, r.rPrf.ID
+		}
 	}
 	if q <= 0 {
-		return 0, utils.ErrResourceUnavailable
+		return 0, &unavailable{id: full}
 	}
 	return q, nil
+}
+
+// firstFull is the profile ID of the first resource, in rs's order, without room for unitsOf more units (the usage
+// id's own counted as free), labels aside: what refused a claim.
+func (rs Resources) firstFull(id string, unitsOf map[string]float64, labels utils.StringSet) string {
+	for _, r := range rs {
+		if r.rPrf == nil || labels.Has(r.rPrf.ID) {
+			continue
+		}
+		limit := r.rPrf.Limit
+		if r.rPrf.Ledger && r.ledgerLimit != nil {
+			limit = *r.ledgerLimit
+		}
+		used := r.TotalUsage()
+		if own, has := r.Usages[id]; has {
+			used -= own.Units
+		}
+		if limit != -1 && limit < used+unitsOf[r.rPrf.ID] {
+			return r.rPrf.ID
+		}
+	}
+	return utils.EmptyString
 }
 
 // keepUsage keeps what each resource holds under the usage id, and returns what puts it back: for an allocation or

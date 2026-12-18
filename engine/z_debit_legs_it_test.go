@@ -7,6 +7,7 @@ package engine
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,5 +209,27 @@ func TestAnUpToStepIsCheckedFirst(t *testing.T) {
 	d.Allowances[0].UpTo = 10.5
 	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrInvalidAmount) {
 		t.Fatalf("an up-to claim of 10.5: %v, want ErrInvalidAmount", err)
+	}
+}
+
+// A claim refused for room names the allowance without it, whether refused, told as refused when optional, or an
+// up-to claim with nothing to give (A1: one refusal refuses the claim and names the allowance).
+func TestARefusedClaimNamesTheAllowance(t *testing.T) {
+	legsDM(t)
+	_, err := DebitAmount(legDebit("n1", 0, 0, AllowanceClaim, "c1",
+		map[string]float64{"credit": credits(1), "parent_credit": credits(5)}), nil)
+	if !errors.Is(err, utils.ErrResourceUnavailable) || !strings.Contains(err.Error(), "parent_credit") {
+		t.Fatalf("claim past the parent: %v, want unavailable naming parent_credit", err)
+	}
+	d := legDebit("n2", 0, 0, AllowanceClaim, "c1", map[string]float64{"credit": credits(20),
+		"parent_credit": credits(1)})
+	d.Allowances[0].Optional = true
+	got, err := DebitAmount(d, nil)
+	if err != nil || !got.Allowances[0].Refused || got.Allowances[0].Message != "credit" {
+		t.Fatalf("optional claim past the child: %+v, %v; want refused naming credit", got, err)
+	}
+	if _, err := DebitAmount(upToClaim("n3", "c3", 10, 0.25, 5, false), nil); !errors.Is(err,
+		utils.ErrResourceUnavailable) || !strings.Contains(err.Error(), "parent_credit") {
+		t.Fatalf("up-to claim with no parent room: %v, want unavailable naming parent_credit", err)
 	}
 }

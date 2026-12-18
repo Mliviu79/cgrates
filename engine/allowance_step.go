@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -256,8 +257,10 @@ func applyAllowances(per []Resources, steps []*AllowanceStep, tnt, own string,
 	done := make([]*AllowanceDone, len(steps))
 	for i, s := range steps {
 		d, u, err := applyStep(per[i], s, tnt, own, spendable)
-		if err == utils.ErrResourceUnavailable && s.Optional {
-			done[i] = &AllowanceDone{Refused: true}
+		if errors.Is(err, utils.ErrResourceUnavailable) && s.Optional {
+			var full *unavailable
+			errors.As(err, &full)
+			done[i] = &AllowanceDone{Refused: true, Message: full.profileID()}
 			continue
 		}
 		if err != nil {
@@ -272,6 +275,20 @@ func applyAllowances(per []Resources, steps []*AllowanceStep, tnt, own string,
 		}
 	}
 	return done, changed, undo, nil
+}
+
+// unavailable refuses a claim for room, naming the resource profile without it (A1: one refusal refuses the claim
+// and names the allowance). It is utils.ErrResourceUnavailable.
+type unavailable struct{ id string }
+
+func (u *unavailable) Error() string { return utils.ErrResourceUnavailable.Error() + ": " + u.id }
+func (u *unavailable) Unwrap() error { return utils.ErrResourceUnavailable }
+
+func (u *unavailable) profileID() string {
+	if u == nil {
+		return utils.EmptyString
+	}
+	return u.id
 }
 
 // applyStep applies one step to its locked resources rs, a ledger resource's limit being its account's spendable.
@@ -321,6 +338,9 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			}
 		}
 		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, unitsOf, false, labels)
+		if err == utils.ErrResourceUnavailable {
+			return nil, nil, &unavailable{id: rs.firstFull(s.UsageID, unitsOf, labels)}
+		}
 		if err != nil {
 			return nil, nil, err
 		}

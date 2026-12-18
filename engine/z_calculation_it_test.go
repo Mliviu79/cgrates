@@ -186,3 +186,29 @@ func TestPricedDebitsAtOnceTakeExactlyTheTotal(t *testing.T) {
 		t.Fatalf("tier memory %v, want %d posted", m, n*units)
 	}
 }
+
+// forgetCalculations is an engine started again: it knows only what its store keeps.
+func forgetCalculations() {
+	calculations.Lock()
+	clear(calculations.m)
+	calculations.Unlock()
+}
+
+// A registered version outlives the engine: started again, it prices with it and still refuses another price under it.
+func TestARegisteredCalculationOutlivesARestart(t *testing.T) {
+	rs, _ := pricedDM(t)
+	forgetCalculations()
+	t.Cleanup(forgetCalculations)
+	if _, err := DebitAmount(pricedDebit("k1", 0, "graduated", "c1", 60), nil); err != nil {
+		t.Fatalf("a stored calculation unknown after a restart: %v", err)
+	}
+	forgetCalculations()
+	changed := &Calculation{Tenant: "cgrates.org", ID: "graduated", Version: 1, Den: 2000,
+		Bands: []CalculationBand{{UpTo: 100, Num: 3}, {Num: 1}}}
+	if err := SetCalculation(changed); !errors.Is(err, utils.ErrIDReused) {
+		t.Fatalf("another price under a stored version answered %v", err)
+	}
+	if _, err := rs.calculation("cgrates.org", "graduated", 1); err != nil {
+		t.Fatal(err)
+	}
+}

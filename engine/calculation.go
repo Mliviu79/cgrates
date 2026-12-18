@@ -138,9 +138,9 @@ type calculationKey struct {
 	version    uint32
 }
 
-// calculations are the registered calculations. A calculation is registered by whoever prices with it, before the
-// debits that name it; an engine that does not know one refuses the debit (ErrCalculationNotFound), and the caller
-// registers it and asks again.
+// calculations are the registered calculations, kept in memory once registered or read. A calculation is registered
+// by whoever prices with it, before the debits that name it; an engine that knows none refuses the debit
+// (ErrCalculationNotFound).
 var calculations = struct {
 	sync.RWMutex
 	m map[calculationKey]*Calculation
@@ -149,7 +149,8 @@ var calculations = struct {
 // ErrCalculationNotFound refuses a debit naming a calculation this engine has not registered.
 var ErrCalculationNotFound = errors.New("CALCULATION_NOT_FOUND")
 
-// SetCalculation registers c. A version once registered is never changed: registering it again alike does nothing,
+// SetCalculation registers c and stores it when the DataDB keeps calculations (calculationStore), so an engine
+// started again knows it. A version once registered is never changed: registering it again alike does nothing,
 // otherwise is refused (utils.ErrIDReused).
 func SetCalculation(c *Calculation) error {
 	if err := c.check(); err != nil {
@@ -158,26 +159,66 @@ func SetCalculation(c *Calculation) error {
 	k := calculationKey{c.Tenant, c.ID, c.Version}
 	calculations.Lock()
 	defer calculations.Unlock()
-	if had, has := calculations.m[k]; has {
-		if !had.same(c) {
-			return fmt.Errorf("%w: calculation %s version %d", utils.ErrIDReused, c.ID, c.Version)
-		}
-		return nil
+	had := calculations.m[k]
+	if had != nil && !had.same(c) {
+		return fmt.Errorf("%w: calculation %s version %d", utils.ErrIDReused, c.ID, c.Version)
 	}
-	kept := *c
-	kept.Bands = slices.Clone(c.Bands)
-	calculations.m[k] = &kept
+	// stored on every registration (registrations are rare): a store that lost it, restored from an older copy,
+	// has it again
+	if store, ok := calculationStoreOf(); ok {
+		stored, err := store.addCalculation(c)
+		if err != nil {
+			return err
+		}
+		if had == nil {
+			had = stored
+		}
+	}
+	if had != nil && !had.same(c) {
+		return fmt.Errorf("%w: calculation %s version %d", utils.ErrIDReused, c.ID, c.Version)
+	}
+	if had == nil || had == c {
+		kept := *c
+		kept.Bands = slices.Clone(c.Bands)
+		had = &kept
+	}
+	calculations.m[k] = had
 	return nil
 }
 
-func calculationOf(tnt, id string, version uint32) (*Calculation, error) {
-	calculations.RLock()
-	c := calculations.m[calculationKey{tnt, id, version}]
-	calculations.RUnlock()
-	if c == nil {
-		return nil, fmt.Errorf("%w: %s version %d", ErrCalculationNotFound, id, version)
+func calculationStoreOf() (calculationStore, bool) {
+	if dm == nil {
+		return nil, false
 	}
-	return c, nil
+	store, ok := dm.dataDB.(calculationStore)
+	return store, ok
+}
+
+// calculationOf is a registered calculation: from memory, or read once from the store (registered before the engine
+// started).
+func calculationOf(tnt, id string, version uint32) (*Calculation, error) {
+	k := calculationKey{tnt, id, version}
+	calculations.RLock()
+	c := calculations.m[k]
+	calculations.RUnlock()
+	if c != nil {
+		return c, nil
+	}
+	if store, ok := calculationStoreOf(); ok {
+		stored, err := store.calculation(tnt, id, version)
+		if err == nil {
+			calculations.Lock()
+			if c = calculations.m[k]; c == nil {
+				calculations.m[k], c = stored, stored
+			}
+			calculations.Unlock()
+			return c, nil
+		}
+		if err != utils.ErrNotFound {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("%w: %s version %d", ErrCalculationNotFound, id, version)
 }
 
 // PricedQuantity is an amount a debit adds from a registered calculation: the quantity its AllowanceStep Step (a

@@ -88,9 +88,15 @@ func TestADecisionRedisLostComesBackFromTheJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !f.credit.HoldsDecision(&j.kept[0]) {
+		t.Fatal("the credit that decided does not hold its decision")
+	}
 	c := f.restarted(t, before)
 	if _, ok := before.calls["g1"]; ok {
 		t.Fatal("the store kept the grant: nothing was lost")
+	}
+	if c.HoldsDecision(&j.kept[0]) {
+		t.Fatal("a credit loaded without the grant holds its decision")
 	}
 	done, err := c.OnDecision(t.Context(), &j.kept[0])
 	if err != nil || !done.restored || len(done.conflicts) != 0 {
@@ -98,6 +104,9 @@ func TestADecisionRedisLostComesBackFromTheJournal(t *testing.T) {
 	}
 	if got := before.calls["g1"]; !sameGrant(got.Grants[0], first) {
 		t.Fatalf("call stored %+v, want its grant %+v", got, first)
+	}
+	if !c.HoldsDecision(&j.kept[0]) {
+		t.Fatal("the decision applied is not held")
 	}
 	again, err := c.Grant(t.Context(), grantRequest(0, 60), f.start.Add(time.Second))
 	if err != nil || !sameGrant(again, first) {

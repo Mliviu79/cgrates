@@ -4,6 +4,7 @@ package holder
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -384,8 +385,19 @@ func (h *Holder) decodedTrees(ctx context.Context, msg any, err error) ([]string
 		return h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
 	case *contract.Withdrawal:
 		return h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
-	case *contract.Decision:
-		return h.callTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.CallID)
+	case *contract.Decision: // the parent stamped on the call is in the decision: no stamp to read
+		trees, err := h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+		if err != nil {
+			return nil, err
+		}
+		var rec struct {
+			Parent *contract.AccountRef `json:"parent"`
+		}
+		if len(m.Call) > 0 && json.Unmarshal(m.Call, &rec) == nil && rec.Parent != nil &&
+			treeID(*rec.Parent) != trees[0] {
+			trees = append(trees, treeID(*rec.Parent))
+		}
+		return trees, nil
 	case *contract.Account:
 		ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 		trees, err := h.accountTrees(ctx, ref)

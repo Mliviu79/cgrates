@@ -254,3 +254,35 @@ func (c *Credit) onAuthorizations(ctx context.Context, m *contract.Decision) (bo
 	}
 	return restored, nil
 }
+
+// HoldsDecision tells, from the credit's memory alone, whether it holds all a journaled decision put in its call: its
+// grants with the same answers and its lines. Applying it again then changes nothing. A decision of no call (a refused
+// authorization) is not held in memory: false.
+func (c *Credit) HoldsDecision(m *contract.Decision) bool {
+	if len(m.Call) == 0 {
+		return false
+	}
+	var rec Call
+	if json.Unmarshal(m.Call, &rec) != nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.accounts[contract.AccountRef{Tenant: m.Tenant, Account: m.Account}]
+	if !ok {
+		return false
+	}
+	call, ok := a.calls[m.CallID]
+	if !ok {
+		return false
+	}
+	for seq := range rec.Grants {
+		if seq >= 0 && seq < call.Indexed {
+			continue
+		}
+		if _, ok := call.Grants[seq]; !ok || call.GrantHashes[seq] != rec.GrantHashes[seq] {
+			return false
+		}
+	}
+	return len(rec.Lines) == 0 || len(call.Lines) > 0 && !rec.LeaseUntil.After(call.LeaseUntil)
+}

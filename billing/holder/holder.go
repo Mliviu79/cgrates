@@ -350,6 +350,9 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 		}
 		h.applying.RLock() // messages apply side by side, a sweep alone
 		defer h.applying.RUnlock()
+		if d, ok := msg.(*contract.Decision); ok && h.Credit.HoldsDecision(d) { // as every decision while Redis keeps its writes
+			return nil
+		}
 		call := callOf(msg)
 		if h.Archive != nil && call != "" {
 			if restored, err := h.Archive.Restore(ctx, call, time.Now()); err != nil {

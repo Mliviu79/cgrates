@@ -431,10 +431,8 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 		if err := send(ctx, charges, records()); err != nil {
 			return err
 		}
-		for _, c := range charges {
-			if err := h.Credit.OnCharge(ctx, c); err != nil {
-				return fmt.Errorf("count charge %s against budgets: %w", c.Key, err)
-			}
+		if err := h.Credit.OnCharge(ctx, charges...); err != nil {
+			return fmt.Errorf("count the charges against budgets: %w", err)
 		}
 		// told without waiting, like the outcome: stored waits for them before the position passes the message
 		noticed, sentNotices = noticed[:0], sentNotices[:0]

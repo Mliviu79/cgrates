@@ -165,46 +165,66 @@ func keysOf(rs []contract.Resource) []string {
 	return out
 }
 
-// OnCharge counts a charge taken from the account's credits against its budgets: an own charge against the account's
+// OnCharge counts charges taken from accounts' credits against their budgets: an own charge against its account's
 // budgets and each of its resources', a wholesale charge (the parent paying for a child) against the parent's account
-// budgets.
+// budgets. Every budget of every charge is counted in one write.
 // A charge is counted once per budget period, also when it is applied again. Crossing a warning percentage tells the
 // account's owner.
-func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
-	if !ch.Billed {
-		return nil
+func (c *Credit) OnCharge(ctx context.Context, chs ...contract.Charge) error {
+	type use struct {
+		budgetUse
+		ref  contract.AccountRef
+		by   string // the charge's key
+		cost float64
 	}
-	cost, err := strconv.ParseFloat(string(ch.Cost), 64)
-	if err != nil || cost <= 0 {
-		return err
-	}
-	ref := contract.AccountRef{Tenant: ch.Tenant, Account: ch.Account}
-	// the account's budgets are read under the lock; the charge has happened (usage is never refused), so the counts
-	// are written outside it, the totals they return kept under it again and the notices sent after
+	var uses []use
+	// the accounts' budgets are read under the lock; the charges have happened (usage is never refused), so the
+	// counts are written outside it, the totals they return kept under it again and the notices sent after
 	c.mu.Lock()
-	a, err := c.account(ctx, ref)
-	if err != nil {
-		c.mu.Unlock()
-		return err
-	}
-	if call, ok := a.calls[ch.CallID]; ok && ch.CallID != "" && call.Account == ref {
-		c.tookCharge(ch.CallID, ch.Key, cost)
-	}
-	uses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.AppliedAt)
-	if err == nil && ch.Layer != contract.LayerWholesale {
-		for _, r := range ch.Resources {
-			res, rerr := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.AppliedAt)
-			if rerr != nil {
-				err = rerr
-				break
+	for _, ch := range chs {
+		if !ch.Billed {
+			continue
+		}
+		cost, err := strconv.ParseFloat(string(ch.Cost), 64)
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		if cost <= 0 {
+			continue
+		}
+		ref := contract.AccountRef{Tenant: ch.Tenant, Account: ch.Account}
+		a, err := c.account(ctx, ref)
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		if call, ok := a.calls[ch.CallID]; ok && ch.CallID != "" && call.Account == ref {
+			c.tookCharge(ch.CallID, ch.Key, cost)
+		}
+		c.dirty(ref)
+		found, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.AppliedAt)
+		if err == nil && ch.Layer != contract.LayerWholesale {
+			for _, r := range ch.Resources {
+				res, rerr := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.AppliedAt)
+				if rerr != nil {
+					err = rerr
+					break
+				}
+				found = append(found, res...)
 			}
-			uses = append(uses, res...)
+		}
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		for _, u := range found {
+			uses = append(uses, use{budgetUse: u, ref: ref, by: ch.Key, cost: cost})
 		}
 	}
-	c.dirty(ref)
 	c.mu.Unlock()
-	if err != nil || len(uses) == 0 {
-		return err
+	if len(uses) == 0 {
+		return nil
 	}
 	now := time.Now()
 	add := make([]Counter, len(uses))
@@ -213,29 +233,21 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		if !u.end.IsZero() {
 			ttl = max(u.end.Sub(now), 0) + 2*24*time.Hour
 		}
-		add[i] = Counter{Key: u.key, By: ch.Key, Amount: cost, Keep: ttl}
+		add[i] = Counter{Key: u.key, By: u.by, Amount: u.cost, Keep: ttl}
 	}
-	got, err := c.Store.Count(ctx, add, c.Remember) // every budget of the charge in one write
+	got, err := c.Store.Count(ctx, add, c.Remember) // every budget of every charge in one write
 	if err != nil {
-		return fmt.Errorf("count %s against its budgets: %w", ch.Key, err)
-	}
-	type counted struct {
-		total float64
-		added bool
-	}
-	counts := make([]counted, len(uses))
-	for i, g := range got {
-		counts[i] = counted{g.Total, g.Added}
+		return fmt.Errorf("count charges against their budgets: %w", err)
 	}
 	c.mu.Lock()
 	for i, u := range uses {
-		c.keepSpent(u.key, counts[i].total, u.end)
+		c.keepSpent(u.key, got[i].Total, u.end)
+		c.dirty(u.ref)
 	}
-	c.dirty(ref)
 	c.mu.Unlock()
 	for i, u := range uses {
-		total := counts[i].total
-		if !counts[i].added || u.amount <= 0 {
+		total := got[i].Total
+		if !got[i].Added || u.amount <= 0 {
 			continue
 		}
 		var about *contract.Resource
@@ -244,10 +256,10 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		}
 		for _, pct := range u.WarnAt {
 			mark := u.amount * float64(pct) / 100
-			if total-cost < mark && total >= mark {
-				if err := c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
-					Kind: contract.NoticeBudgetWarning, Scope: u.Scope, Resource: about, Period: u.Period, Percent: pct,
-					Budget: u.Amount, Spent: money(total), At: now}); err != nil {
+			if total-u.cost < mark && total >= mark {
+				if err := c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: u.ref.Tenant,
+					Account: u.ref.Account, Kind: contract.NoticeBudgetWarning, Scope: u.Scope, Resource: about,
+					Period: u.Period, Percent: pct, Budget: u.Amount, Spent: money(total), At: now}); err != nil {
 					return err
 				}
 			}

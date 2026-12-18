@@ -79,3 +79,17 @@ func TestAddTotalIsANewSum(t *testing.T) {
 		}
 	}
 }
+
+func TestAmountBillionthsTakesWhatFitsTheEngine(t *testing.T) {
+	for _, n := range []int64{0, 1, 1234567, -1, 9223372036, 9223372037, math.MaxInt64, math.MinInt64} {
+		for _, d := range []int64{1, 2, 3, 1000, 1000000, 1000000000, 1000000001} {
+			r := big.NewRat(n, d)
+			want := new(big.Rat).Mul(r, big.NewRat(amountScale, 1))
+			valid := want.Sign() >= 0 && want.IsInt() && want.Num().IsInt64()
+			got, err := amountBillionths(r)
+			if (err == nil) != valid || valid && got != want.Num().Int64() {
+				t.Fatal(r, got, err)
+			}
+		}
+	}
+}

@@ -151,15 +151,31 @@ func scaledString(v int64, places int) string {
 	return string(buf[i:])
 }
 
-// addTotal is a new a + b; when both are int64 counts of one denominator it skips big multiplication. It never
-// changes a or b and never returns either of them.
+// addTotal is a new a + b, added as int64 billionths when both are exact in them (every count and amount the holder
+// keeps is); anything else goes through big.Rat. It never changes a or b and never returns either of them.
 func addTotal(a, b *big.Rat) *big.Rat {
-	if a.Denom().IsInt64() && b.Denom().IsInt64() && a.Num().IsInt64() && b.Num().IsInt64() &&
-		a.Denom().Int64() == b.Denom().Int64() {
-		x, y := a.Num().Int64(), b.Num().Int64()
-		if s := x + y; (s > x) == (y > 0) && y != math.MinInt64 {
-			return new(big.Rat).SetFrac64(s, a.Denom().Int64())
+	if x, ok := billionths(a); ok {
+		if y, ok := billionths(b); ok {
+			if s := x + y; (s > x) == (y > 0) {
+				return big.NewRat(s, amountScale)
+			}
 		}
 	}
 	return new(big.Rat).Add(a, b)
+}
+
+// billionths is r in whole billionths, if it is a whole number of them that fits an int64.
+func billionths(r *big.Rat) (int64, bool) {
+	if !r.Num().IsInt64() || !r.Denom().IsInt64() {
+		return 0, false
+	}
+	d := r.Denom().Int64()
+	if amountScale%d != 0 {
+		return 0, false
+	}
+	n, k := r.Num().Int64(), amountScale/d
+	if n > math.MaxInt64/k || n < -math.MaxInt64/k {
+		return 0, false
+	}
+	return n * k, true
 }

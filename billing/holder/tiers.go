@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"time"
@@ -168,22 +169,26 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 		scaledCount = int64(v)
 	}
 	quantity := big.NewRat(scaledCount, unitScale)
-	acc, keep, err := accrualKey(ctx, pr, p, m, row, billed, pr.applied)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	before := earlier.accrued
-	if earlier.accruedKey != acc { // not read with the charge's record
+	// chargedBefore worked out the accumulation's key (and its keep) for the same line, payer and apply time, and read
+	// it with the charge's record; its key depends on the row only through Accumulate.
+	acc, keep, before := earlier.accruedKey, earlier.keep, earlier.accrued
+	if acc == "" || earlier.accumulate != row.Accumulate {
+		if acc, keep, err = accrualKey(ctx, pr, p, m, row, billed, pr.applied); err != nil {
+			return nil, nil, nil, err
+		}
 		if before, err = pr.st.Cards.Accrued(ctx, acc); err != nil {
 			return nil, nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
 		}
 	}
-	amount, adjustment, err = tieredCharge(row, before, quantity)
+	next := addTotal(before.Count, quantity)
+	amount, adjustment, err = chargeAtTotal(row, before, next)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	}
-	after := Accrued{Count: addTotal(before.Count, quantity), Amount: addTotal(before.Amount, amount)}
-	after.Amount.Sub(after.Amount, adjustment)
+	after := Accrued{Count: next, Amount: addTotal(before.Amount, amount)}
+	if adjustment.Sign() != 0 {
+		after.Amount.Sub(after.Amount, adjustment)
+	}
 	a := Accrual{Amount: fixedString(amount, RoundingDecimals), Hash: earlier.hash}
 	if adjustment.Sign() != 0 {
 		a.Adjustment = fixedString(adjustment, RoundingDecimals)
@@ -205,6 +210,8 @@ type earlierCharge struct {
 	hash       string
 	done       *Accrual
 	accruedKey string
+	keep       time.Duration
+	accumulate string
 	accrued    Accrued
 }
 
@@ -218,9 +225,11 @@ func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, 
 	if err != nil {
 		return earlierCharge{}, err
 	}
-	var acc string
+	var acc, accumulate string
+	var keep time.Duration
 	if row != nil {
-		if acc, _, err = accrualKey(ctx, pr, p, m, *row, billed, pr.applied); err != nil {
+		accumulate = row.Accumulate
+		if acc, keep, err = accrualKey(ctx, pr, p, m, *row, billed, pr.applied); err != nil {
 			acc = "" // accrue reports it
 		}
 	}
@@ -249,7 +258,7 @@ func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, 
 		return earlierCharge{unlock: func() {}}, fmt.Errorf("%w: %s: %s: the charge was made for another line",
 			errRefused, key, utils.ErrIDReused)
 	}
-	return earlierCharge{hash: hash, done: done, accruedKey: acc, accrued: accrued, unlock: unlock}, nil
+	return earlierCharge{hash: hash, done: done, accruedKey: acc, keep: keep, accumulate: accumulate, accrued: accrued, unlock: unlock}, nil
 }
 
 func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
@@ -270,7 +279,11 @@ func parseAccrual(a Accrual) (*big.Rat, *big.Rat, error) {
 // back to the accumulation's earlier lines. Totals are rounded to RoundingDecimals decimals and a
 // line pays the difference of totals, so lines add up to the total of their count.
 func tieredCharge(row contract.SheetRow, before Accrued, count *big.Rat) (*big.Rat, *big.Rat, error) {
-	q1 := addTotal(before.Count, count)
+	return chargeAtTotal(row, before, addTotal(before.Count, count))
+}
+
+// chargeAtTotal is tieredCharge with the accumulation's count after the line, q1, already added up.
+func chargeAtTotal(row contract.SheetRow, before Accrued, q1 *big.Rat) (*big.Rat, *big.Rat, error) {
 	if delta, ok := unitDelta(row, before.Count, q1); ok {
 		return delta, new(big.Rat), nil
 	}
@@ -429,6 +442,11 @@ var roundingScale = new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(RoundingDe
 
 // amountBillionths is an amount of at most nine decimals in billionths of a money unit.
 func amountBillionths(amount *big.Rat) (int64, error) {
+	if amount.Sign() >= 0 && amount.Num().IsInt64() && amount.Denom().IsInt64() {
+		if d := amount.Denom().Int64(); amountScale%d == 0 && amount.Num().Int64() <= math.MaxInt64/(amountScale/d) {
+			return amount.Num().Int64() * (amountScale / d), nil
+		}
+	}
 	r := new(big.Rat).Mul(amount, new(big.Rat).SetInt64(amountScale))
 	if r.Sign() < 0 || !r.IsInt() || !r.Num().IsInt64() {
 		return 0, fmt.Errorf("amount %s does not fit the engine", amount.FloatString(12))

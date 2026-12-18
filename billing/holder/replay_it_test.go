@@ -6,6 +6,7 @@ package holder
 
 import (
 	"math/big"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -54,7 +55,10 @@ func TestEngineChargesAReplayedCallNothingMore(t *testing.T) {
 			{contract.SubjectCallEnded, "call_ended.json"},
 			{contract.SubjectUsage, "usage_rated.json"}, // after the end
 		}
-		var first []contract.Charge
+		// the replay answers the charges the first pass answered, no more and no fewer: a line may answer, as it
+		// comes again, a charge a later line answered the first time (a call's model minutes, once the call's models
+		// are known), never a new one
+		var first, again []contract.Charge
 		var end, characters float64
 		for pass := range 2 { // the second pass is the replay
 			for i, s := range steps {
@@ -73,8 +77,8 @@ func TestEngineChargesAReplayedCallNothingMore(t *testing.T) {
 				}
 				if pass == 0 {
 					first = append(first, charges...)
-				} else if len(charges) > 0 && !sameCharges(t, charges, first) {
-					t.Fatalf("top-up %s: replay of %s charged %+v, not as before", topUp, s.fixture, charges)
+				} else {
+					again = append(again, charges...)
 				}
 			}
 			b, c := balanceOf(t, eng, account), creditOf(t, eng, account, "characters")
@@ -84,6 +88,10 @@ func TestEngineChargesAReplayedCallNothingMore(t *testing.T) {
 					t.Fatalf("top-up %s: %d charges, characters credit %v; want lines charged and the credit spent",
 						topUp, len(first), c)
 				}
+			} else if got, want := byKey(again), byKey(first); len(got) != len(want) ||
+				!sameCharges(t, again, first) || !sameCharges(t, first, again) {
+				t.Fatalf("top-up %s: the replay answered %d charges %v, want the %d answered first %v", topUp,
+					len(got), got, len(want), want)
 			} else if b != end || c != characters {
 				t.Fatalf("top-up %s: the replay moved the balance %v -> %v, the characters credit %v -> %v", topUp,
 					end, b, characters, c)
@@ -135,4 +143,14 @@ func debitSum(t *testing.T, c contract.Charge) string {
 		sum.Add(sum, a)
 	}
 	return sum.FloatString(9)
+}
+
+// byKey is the charges' keys, each once.
+func byKey(charges []contract.Charge) []string {
+	keys := make([]string, 0, len(charges))
+	for _, c := range charges {
+		keys = append(keys, c.Key)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }

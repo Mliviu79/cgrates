@@ -640,10 +640,11 @@ func TestADecisionReadBeforeACallWasLetGoIsReadAgain(t *testing.T) {
 		store.decided = map[string]Decision{}
 	}
 	store.decided["platform:a:s1/0"] = Decision{Hash: hash, Reply: kept}
+	mark := f.credit.lettingGo(contract.AccountRef{Tenant: "platform", Account: "a"}) // as the decision was read
 	f.credit.mu.Lock()
 	f.credit.letCallGo(contract.AccountRef{Tenant: "platform", Account: "a"}) // let go after the decision was read
 	f.credit.mu.Unlock()
-	got, err := f.credit.grant(t.Context(), req, *now, grantOpts{decidedRead: true})
+	got, err := f.credit.grant(t.Context(), req, *now, grantOpts{decidedRead: true, letGo: mark})
 	if err != nil || got.GrantedSeconds != 42 {
 		t.Fatalf("grant %+v (%v), want the kept answer", got, err)
 	}

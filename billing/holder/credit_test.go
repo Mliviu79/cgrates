@@ -1129,3 +1129,32 @@ func TestAParentsCreditCutsAChildsGrantShort(t *testing.T) {
 		t.Fatalf("grant %+v (%v), want the 50 s the parent's credit covers, final", r, err)
 	}
 }
+
+// Two children of one parent share its credit: the second child's grant is cut to what the first left of it at the
+// wholesale rate, whatever credit the children have of their own.
+func TestChildrenShareTheirParentsCreditForTheirGrants(t *testing.T) {
+	f := newCreditFixture(t)
+	f.credit.Config.GrantWindow = 3 * time.Minute // the window does not cut the grants first
+	reseller := &contract.AccountRef{Tenant: "platform", Account: "r"}
+	f.account("platform", "r", 0.8, nil) // 80 s at a wholesale 0.01/s
+	f.account("r-x", "one", 100, reseller)
+	f.account("r-x", "two", 100, reseller)
+	grant := func(call, account string) contract.GrantReply {
+		t.Helper()
+		r, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: call, Tenant: "r-x",
+			Account: account, CardVersion: "c", Rate: "0.02", WholesaleRate: "0.01", WantSeconds: 50}, f.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := grant("g1", "one"); r.Refused != "" || r.GrantedSeconds != 50 {
+		t.Fatalf("first child's grant %+v, want the 50 s asked", r)
+	}
+	if r := grant("g2", "two"); r.Refused != "" || r.GrantedSeconds != 30 || !r.Final {
+		t.Fatalf("second child's grant %+v, want the 30 s the parent's credit has left, final", r)
+	}
+	if r := grant("g3", "one"); r.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("a third call's grant %+v, want refused: the parent's credit is held whole", r)
+	}
+}

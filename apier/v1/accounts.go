@@ -462,21 +462,21 @@ type AttrDebitAmount struct {
 	// Condition, if any, is checked and written with the money, atomically (engine.MoneyCondition); an engine whose
 	// DataDB takes none refuses it (utils.ErrNotImplemented).
 	Condition *engine.MoneyCondition
-	// Allowance, if any, is applied to allowances with the money, atomically (engine.AllowanceStep).
-	Allowance *engine.AllowanceStep
-	Tenant    string
-	Account   string
-	Key       string
-	Category  string
-	Amount    float64
-	At        time.Time
-	APIOpts   map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+	// Allowances, if any, are applied to allowances with the money, in order and atomically (engine.AllowanceStep).
+	Allowances []*engine.AllowanceStep
+	Tenant     string
+	Account    string
+	Key        string
+	Category   string
+	Amount     float64
+	At         time.Time
+	APIOpts    map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
 // DebitAmountIf is DebitAmount with a Condition or an Allowance step it needs: a caller that must not have its condition ignored calls
 // it, so an engine that predates conditions fails the call (no such method) instead of debiting unchecked.
 func (apierSv1 *APIerSv1) DebitAmountIf(ctx *context.Context, attr *AttrDebitAmount, reply *engine.AmountDebited) error {
-	if attr.Condition == nil && attr.Allowance == nil {
+	if attr.Condition == nil && len(attr.Allowances) == 0 {
 		return fmt.Errorf("%w: DebitAmountIf needs a condition or an allowance step", utils.ErrMoneyConditionInvalid)
 	}
 	return apierSv1.DebitAmount(ctx, attr, reply)
@@ -492,7 +492,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	if tnt == utils.EmptyString {
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
-	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowance: attr.Allowance, Tenant: tnt, Account: attr.Account, Key: attr.Key,
+	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowances: attr.Allowances, Tenant: tnt, Account: attr.Account, Key: attr.Key,
 		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts},
 		apierSv1.FilterS)
 	if err != nil {

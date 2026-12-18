@@ -735,19 +735,13 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 	return excess, func() {
 		for _, w := range before {
 			w.r.Posted = w.posted
-			if w.ru == nil {
-				continue
+			if _, has := w.r.Usages[ruID]; has { // what holds the ID now, whatever changed it since
+				w.r.clearUsage(ruID) // errors only when the ID is not there
 			}
-			if _, has := w.r.Usages[ruID]; !has {
+			if w.ru != nil {
 				w.ru.Units = w.units
 				w.r.putUsage(w.ru)
-				continue
 			}
-			if w.r.tUsage != nil {
-				*w.r.tUsage += w.units - w.ru.Units
-			}
-			w.ru.Units = w.units
-			w.r.touch(ruID)
 		}
 	}, nil
 }
@@ -1079,54 +1073,12 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 			}
 			continue
 		}
-		rID := rPrf.ID
-		var windowEnd, keepUntil time.Time
-		if rPrf.Recurrence != nil {
-			var p period
-			if p, err = rPrf.Recurrence.period(); err != nil {
-				rPrf.unlock()
-				rs.unlock()
-				return nil, fmt.Errorf("resource profile %s of %s: %w", id, tnt, err)
-			}
-			at := time.Now()
-			if ev.Time != nil {
-				at = *ev.Time
-			}
-			var start time.Time
-			start, windowEnd = p.at(at)
-			rID = windowID(rPrf.ID, start)
-			if rPrf.WindowRetention > 0 {
-				keepUntil = windowEnd.Add(rPrf.WindowRetention)
-			}
-		}
-		lkID := guardian.Guardian.GuardIDs(utils.EmptyString,
-			config.CgrConfig().GeneralCfg().LockingTimeout,
-			resourceLockKey(rPrf.Tenant, rID))
 		var r *Resource
-		if r, err = rS.dm.GetResource(rPrf.Tenant, rID, true, true, ""); err == utils.ErrNotFound &&
-			rPrf.Recurrence != nil { // a window no event took yet starts empty
-			r = &Resource{Tenant: rPrf.Tenant, ID: rID, Usages: make(map[string]*ResourceUsage)}
-			err = Cache.Set(utils.CacheResources, r.TenantID(), r, nil, true, utils.NonTransactional)
-		}
-		if err != nil {
-			guardian.Guardian.UnguardIDs(lkID)
+		if r, err = rS.takeResource(rPrf, ev.Time, usageTTL); err != nil {
 			rPrf.unlock()
 			rs.unlock()
 			return nil, err
 		}
-		r.windowEnd, r.keepUntil = windowEnd, keepUntil
-		r.lock(lkID) // pass the lock into resource so we have it as reference
-		if rPrf.Stored && r.dirty == nil {
-			r.dirty = utils.BoolPointer(false)
-		}
-		if usageTTL != nil {
-			if *usageTTL != 0 {
-				r.ttl = usageTTL
-			}
-		} else if rPrf.UsageTTL >= 0 {
-			r.ttl = utils.DurationPointer(rPrf.UsageTTL)
-		}
-		r.rPrf = rPrf
 		rs = append(rs, r)
 	}
 
@@ -1148,6 +1100,56 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 		rs.unlock()
 	}
 	return
+}
+
+// takeResource locks and returns the resource of the locked profile rPrf an event at at takes (now when nil): the
+// profile's own, or with a Recurrence the window at falls in, which starts empty when no event took it yet.
+func (rS *ResourceService) takeResource(rPrf *ResourceProfile, at *time.Time, usageTTL *time.Duration) (*Resource,
+	error) {
+	rID := rPrf.ID
+	var windowEnd, keepUntil time.Time
+	if rPrf.Recurrence != nil {
+		p, err := rPrf.Recurrence.period()
+		if err != nil {
+			return nil, fmt.Errorf("resource profile %s: %w", rPrf.TenantID(), err)
+		}
+		when := time.Now()
+		if at != nil {
+			when = *at
+		}
+		var start time.Time
+		start, windowEnd = p.at(when)
+		rID = windowID(rPrf.ID, start)
+		if rPrf.WindowRetention > 0 {
+			keepUntil = windowEnd.Add(rPrf.WindowRetention)
+		}
+	}
+	lkID := guardian.Guardian.GuardIDs(utils.EmptyString,
+		config.CgrConfig().GeneralCfg().LockingTimeout,
+		resourceLockKey(rPrf.Tenant, rID))
+	r, err := rS.dm.GetResource(rPrf.Tenant, rID, true, true, "")
+	if err == utils.ErrNotFound && rPrf.Recurrence != nil { // a window no event took yet starts empty
+		r = &Resource{Tenant: rPrf.Tenant, ID: rID, Usages: make(map[string]*ResourceUsage)}
+		err = Cache.Set(utils.CacheResources, r.TenantID(), r, nil, true, utils.NonTransactional)
+	}
+	if err != nil {
+		guardian.Guardian.UnguardIDs(lkID)
+		return nil, err
+	}
+	r.windowEnd, r.keepUntil = windowEnd, keepUntil
+	r.lock(lkID) // pass the lock into resource so we have it as reference
+	if rPrf.Stored && r.dirty == nil {
+		r.dirty = utils.BoolPointer(false)
+	}
+	if usageTTL != nil {
+		if *usageTTL != 0 {
+			r.ttl = usageTTL
+		}
+	} else if rPrf.UsageTTL >= 0 {
+		r.ttl = utils.DurationPointer(rPrf.UsageTTL)
+	}
+	r.rPrf = rPrf
+	return r, nil
 }
 
 // V1GetResourcesForEvent returns active resource configs matching the event

@@ -4,12 +4,15 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/cgrates/cgrates/config"
+	"github.com/cgrates/cgrates/guardian"
 	"github.com/cgrates/cgrates/utils"
 )
 
@@ -21,10 +24,12 @@ const (
 	AllowanceRelease = "release" // let the claim go, posting nothing
 )
 
-// AllowanceStep is what a DebitAmount also does to allowances (ResourceS resources) in the same atomic write as the
-// money: it is applied in memory under the resources' locks and the account's, stored in the money's one script with
-// the account and the money record, and undone when that write is refused. The money record keeps what it did, so a
-// repeat answers the same without doing it again.
+// AllowanceStep is one thing a DebitAmount also does to allowances (ResourceS resources) in the same atomic write as
+// the money: the steps are applied in memory, in order, under the resources' locks and the account's, stored in the
+// money's one script with the account and the money record, and undone when that write is refused. The money record
+// keeps what they did, so a repeat answers the same without doing them again. A renewal is two steps: the capture of
+// what the call used, then the claim of its next units, Optional so a refused claim leaves the capture committed
+// (RFC 8506: used units are deducted whether or not new units are granted).
 type AllowanceStep struct {
 	Op         string
 	UsageID    string             // the claim's id
@@ -34,12 +39,16 @@ type AllowanceStep struct {
 	Time       time.Time          // picks each recurring resource's window; zero is now
 	TTL        *time.Duration     // the claim's lifetime; nil is each profile's UsageTTL
 	Event      map[string]any     // what the profiles' filters see
+	// Optional makes a claim refused for room a refused step (AllowanceDone.Refused) instead of a refused request.
+	Optional bool
 }
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
-// commas), and what captures posted past what the claim held, by profile ID.
+// commas) or its refusal (an Optional claim without room), and what captures posted past what the claim held, by
+// profile ID.
 type AllowanceDone struct {
 	Message string             `json:",omitempty"`
+	Refused bool               `json:",omitempty"`
 	Excess  map[string]float64 `json:",omitempty"`
 }
 
@@ -54,6 +63,9 @@ func (s *AllowanceStep) check() error {
 	default:
 		return fmt.Errorf("%w: allowance step %q", utils.ErrInvalidAmount, s.Op)
 	}
+	if s.Optional && s.Op != AllowanceClaim {
+		return fmt.Errorf("%w: only a claim is optional, not a %s", utils.ErrInvalidAmount, s.Op)
+	}
 	if s.UsageID == utils.EmptyString || len(s.ProfileIDs) == 0 {
 		return utils.NewErrMandatoryIeMissing("UsageID", "ProfileIDs")
 	}
@@ -63,7 +75,10 @@ func (s *AllowanceStep) check() error {
 // content is the step as its debit's money record hash covers it: a repeat of the key with another step is refused.
 func (s *AllowanceStep) content() []string {
 	ids := slices.Sorted(slices.Values(s.ProfileIDs))
-	out := []string{"allowance", s.Op, s.UsageID}
+	out := []string{"allowance", s.Op, s.UsageID, strconv.FormatBool(s.Optional)}
+	if !s.Time.IsZero() {
+		out = append(out, s.Time.UTC().Format(time.RFC3339Nano))
+	}
 	for _, id := range ids {
 		out = append(out, id, strconv.FormatFloat(s.UnitsOf[id], 'g', -1, 64))
 	}
@@ -72,7 +87,7 @@ func (s *AllowanceStep) content() []string {
 	return out
 }
 
-// allowanceS is the ResourceS an AllowanceStep runs on, set when ResourceS starts.
+// allowanceS is the ResourceS allowance steps run on, set when ResourceS starts.
 var (
 	allowanceS   *ResourceService
 	allowanceSMu sync.RWMutex
@@ -91,28 +106,159 @@ func allowanceService() *ResourceService {
 	return allowanceS
 }
 
-// lockAllowances takes the step's resources, locked, as ResourceS takes them for an event naming its profiles.
-func lockAllowances(tnt, key string, s *AllowanceStep) (Resources, error) {
+// lockAllowances locks what the steps take and returns each step's resources and what unlocks them all. Profiles are
+// locked first, in sorted order, then the resources, distinct, in sorted order: a capture in a past window and a claim
+// in the current one take one profile twice, and every resource is locked only under its profile's lock, as
+// ResourceS's own matching does, so no two requests wait on each other.
+func lockAllowances(tnt string, steps []*AllowanceStep) ([]Resources, func(), error) {
 	rS := allowanceService()
 	if rS == nil {
-		return nil, fmt.Errorf("%w: no ResourceS for an allowance step", utils.ErrNotImplemented)
+		return nil, nil, fmt.Errorf("%w: no ResourceS for an allowance step", utils.ErrNotImplemented)
 	}
-	ev := &utils.CGREvent{Tenant: tnt, ID: key, Event: s.Event,
-		APIOpts: map[string]any{utils.OptsResourcesProfileIDs: s.ProfileIDs}}
-	if !s.Time.IsZero() {
-		at := s.Time
-		ev.Time = &at
+	var ids []string
+	for _, s := range steps {
+		ids = append(ids, s.ProfileIDs...)
 	}
-	return rS.matchingResourcesForEvent(tnt, ev, s.UsageID, s.TTL)
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	profiles := make(map[string]*ResourceProfile, len(ids))
+	var held Resources
+	unlock := func() {
+		// each resource, then each profile once: Resources.unlock would unlock a profile once per resource of it,
+		// and the second time the lock may already be another request's
+		for _, r := range held {
+			r.unlock()
+		}
+		for _, p := range profiles {
+			p.unlock()
+		}
+	}
+	fail := func(err error) ([]Resources, func(), error) {
+		unlock()
+		return nil, nil, err
+	}
+	for _, id := range ids {
+		lk := guardian.Guardian.GuardIDs("", config.CgrConfig().GeneralCfg().LockingTimeout,
+			resourceProfileLockKey(tnt, id))
+		p, err := rS.dm.GetResourceProfile(tnt, id, true, true, utils.NonTransactional)
+		if err != nil {
+			guardian.Guardian.UnguardIDs(lk)
+			return fail(fmt.Errorf("resource profile %s of %s: %w", id, tnt, err))
+		}
+		p.lock(lk)
+		profiles[id] = p
+	}
+	type want struct {
+		p  *ResourceProfile
+		at *time.Time
+	}
+	wants := make(map[string]want) // by resource ID
+	for _, s := range steps {
+		at := stepTime(s)
+		evNm := utils.MapStorage{utils.MetaReq: s.Event}
+		for _, id := range s.ProfileIDs {
+			p := profiles[id]
+			if p.ActivationInterval != nil && !p.ActivationInterval.IsActiveAtTime(*at) {
+				return fail(fmt.Errorf("resource profile %s of %s is not active then: %w", id, tnt,
+					utils.ErrNotFound))
+			}
+			if pass, err := rS.filterS.Pass(tnt, p.FilterIDs, evNm); err != nil {
+				return fail(err)
+			} else if !pass {
+				return fail(fmt.Errorf("resource profile %s of %s does not match the step: %w", id, tnt,
+					utils.ErrNotFound))
+			}
+			rID, err := resourceIDAt(p, *at)
+			if err != nil {
+				return fail(err)
+			}
+			wants[rID] = want{p: p, at: at}
+		}
+	}
+	byID := make(map[string]*Resource, len(wants))
+	for _, rID := range slices.Sorted(maps.Keys(wants)) {
+		r, err := rS.takeResource(wants[rID].p, wants[rID].at, nil)
+		if err != nil {
+			return fail(err)
+		}
+		held = append(held, r)
+		byID[rID] = r
+	}
+	per := make([]Resources, len(steps))
+	for i, s := range steps {
+		at := stepTime(s)
+		for _, id := range s.ProfileIDs {
+			rID, _ := resourceIDAt(profiles[id], *at) // computed above
+			per[i] = append(per[i], byID[rID])
+		}
+		per[i].Sort()
+	}
+	return per, unlock, nil
 }
 
-// applyAllowances applies the step to its locked resources rs, a ledger resource's limit being spendable, and
-// returns what it did and what undoes it.
-func applyAllowances(rs Resources, s *AllowanceStep, tnt string, spendable float64) (*AllowanceDone, func(),
-	error) {
+// stepTime is when a step happens: its Time, or now.
+func stepTime(s *AllowanceStep) *time.Time {
+	if s.Time.IsZero() {
+		now := time.Now()
+		return &now
+	}
+	at := s.Time
+	return &at
+}
+
+// resourceIDAt is the ID of the resource profile p counts in at at: its own, or its window's.
+func resourceIDAt(p *ResourceProfile, at time.Time) (string, error) {
+	if p.Recurrence == nil {
+		return p.ID, nil
+	}
+	per, err := p.Recurrence.period()
+	if err != nil {
+		return "", fmt.Errorf("resource profile %s: %w", p.TenantID(), err)
+	}
+	start, _ := per.at(at)
+	return windowID(p.ID, start), nil
+}
+
+// applyAllowances applies the steps in order to their locked resources, a ledger resource's limit being spendable,
+// and returns what each did, the resources they changed, and what undoes them all. An Optional claim without room is
+// told as refused and changes nothing; any other failure undoes the steps applied before it.
+func applyAllowances(per []Resources, steps []*AllowanceStep, tnt string, spendable float64) ([]*AllowanceDone,
+	Resources, func(), error) {
+	var undos []func()
+	undo := func() {
+		for i := len(undos) - 1; i >= 0; i-- {
+			undos[i]()
+		}
+	}
+	var changed Resources
+	done := make([]*AllowanceDone, len(steps))
+	for i, s := range steps {
+		d, u, err := applyStep(per[i], s, tnt, spendable)
+		if err == utils.ErrResourceUnavailable && s.Optional {
+			done[i] = &AllowanceDone{Refused: true}
+			continue
+		}
+		if err != nil {
+			undo()
+			return nil, nil, nil, err
+		}
+		done[i], undos = d, append(undos, u)
+		for _, r := range per[i] {
+			if !slices.Contains(changed, r) {
+				changed = append(changed, r)
+			}
+		}
+	}
+	return done, changed, undo, nil
+}
+
+// applyStep applies one step to its locked resources rs, a ledger resource's limit being spendable.
+func applyStep(rs Resources, s *AllowanceStep, tnt string, spendable float64) (*AllowanceDone, func(), error) {
 	for _, r := range rs {
 		if r.rPrf.Ledger {
 			r.ledgerLimit = &spendable
+		}
+		if s.Op == AllowanceClaim && s.TTL != nil && *s.TTL != 0 {
+			r.ttl = s.TTL
 		}
 	}
 	defer func() {

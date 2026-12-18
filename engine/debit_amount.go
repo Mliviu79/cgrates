@@ -23,15 +23,15 @@ const amountKeyPrefix = "amount:"
 type AmountDebit struct {
 	// Condition, if any, is checked and written with the money, atomically (MoneyCondition).
 	Condition *MoneyCondition
-	// Allowance, if any, is applied to allowances with the money, atomically (AllowanceStep).
-	Allowance *AllowanceStep
-	Tenant    string
-	Account   string
-	Key       string
-	Category  string // what the amount is for, kept with the debit as its evidence
-	Amount    float64
-	At        time.Time
-	APIOpts   map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+	// Allowances, if any, are applied to allowances with the money, in order and atomically (AllowanceStep).
+	Allowances []*AllowanceStep
+	Tenant     string
+	Account    string
+	Key        string
+	Category   string // what the amount is for, kept with the debit as its evidence
+	Amount     float64
+	At         time.Time
+	APIOpts    map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 }
 
 // AmountDebited is what an amount debit did: the amount and the account before and after it (AccountSummary, each
@@ -44,8 +44,8 @@ type AmountDebited struct {
 	Cost             float64
 	AccountSummary   *AccountSummary
 	Fresh            bool
-	// Allowance is what the request's AllowanceStep did, as first done when answered from the money record.
-	Allowance *AllowanceDone `json:",omitempty"`
+	// Allowances is what each of the request's AllowanceSteps did, as first done when answered from the record.
+	Allowances []*AllowanceDone `json:",omitempty"`
 }
 
 // DebitAmount takes d.Amount from the account once per key: from its monetary balances in spending order (highest
@@ -79,19 +79,22 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	if _, ok := dm.moneyWriter(); !ok {
 		return nil, utils.ErrNotImplemented
 	}
-	var allowances Resources
-	if d.Allowance != nil {
-		if err := d.Allowance.check(); err != nil {
-			return nil, err
+	var allowances []Resources // each step's
+	if len(d.Allowances) != 0 {
+		for _, s := range d.Allowances {
+			if err := s.check(); err != nil {
+				return nil, err
+			}
 		}
 		if _, ok := dm.dataDB.(allowanceWriter); !ok {
 			return nil, fmt.Errorf("%w: the DataDB stores no allowances with money", utils.ErrNotImplemented)
 		}
 		// the resources first, then the account: nothing takes an account's lock and then a resource's
-		if allowances, err = lockAllowances(d.Tenant, d.Key, d.Allowance); err != nil {
+		var unlock func()
+		if allowances, unlock, err = lockAllowances(d.Tenant, d.Allowances); err != nil {
 			return nil, err
 		}
-		defer allowances.unlock()
+		defer unlock()
 	}
 	accID := utils.ConcatenatedKey(d.Tenant, d.Account)
 	req := moneyRequest{Key: amountKeyPrefix + utils.ConcatenatedKey(accID, d.Key),
@@ -132,14 +135,14 @@ func checkAmount(name string, amount float64, whole bool) error {
 // amountContent is what a debit's money record hash covers: a repeat of the key with any of it other is refused.
 func amountContent(accID string, d AmountDebit) []string {
 	content := []string{accID, d.Category, strconv.FormatFloat(d.Amount, 'g', -1, 64)}
-	if d.Allowance != nil {
-		content = append(content, d.Allowance.content()...)
+	for _, s := range d.Allowances {
+		content = append(content, s.content()...)
 	}
 	return content
 }
 
 func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS,
-	allowances Resources) (*AmountDebited, error) {
+	allowances []Resources) (*AmountDebited, error) {
 	// a debit is written without reading its key first: the write refuses a key already recorded (utils.ErrExists)
 	// before it changes anything, and the debit is then answered from its record. The account comes from the last
 	// debit of it when one kept it (debitAccounts), so a debit is one round trip when nothing else wrote the account
@@ -168,13 +171,13 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		return nil, err
 	}
 	return &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary,
-		Allowance: rec.Allowance}, nil
+		Allowances: rec.Allowances}, nil
 }
 
 // debitAmountFresh debits an amount not recorded yet. It refuses one recorded with utils.ErrExists, before anything
 // is written.
 func debitAmountFresh(accID string, d AmountDebit, req moneyRequest, fltrS *FilterS,
-	allowances Resources) (*AmountDebited, error) {
+	allowances []Resources) (*AmountDebited, error) {
 	acc := takeDebitAccount(accID)
 	if acc == nil {
 		var err error
@@ -223,19 +226,20 @@ func debitAmountFresh(accID string, d AmountDebit, req moneyRequest, fltrS *Filt
 	rec := &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc, CreatedAt: time.Now(), fence: req.fence,
 		condition: d.Condition}
 	undo := func() {}
-	if d.Allowance != nil {
+	if len(d.Allowances) != 0 {
 		// judged on the account as this debit leaves it: a credit claim and the debit it pays for see one state
-		done, undoStep, err := applyAllowances(allowances, d.Allowance, d.Tenant, spendableSteps(acc, d.Category, d.At))
+		done, changed, undoSteps, err := applyAllowances(allowances, d.Allowances, d.Tenant,
+			spendableSteps(acc, d.Category, d.At))
 		if err != nil {
 			return nil, err
 		}
-		rec.Allowance, rec.resources, undo = done, allowances, undoStep
+		rec.Allowances, rec.resources, undo = done, changed, undoSteps
 	}
 	if err := dm.setAccountsWithRecord([]*Account{acc}, rec.sealed()); err != nil {
 		undo()          // memory never shows what was not stored
 		return nil, err // the account taken out is not kept: changed for a debit that did not happen
 	}
-	for _, r := range allowances { // stored with the money
+	for _, r := range rec.resources { // stored with the money
 		r.Stored()
 		if r.dirty != nil {
 			*r.dirty = false
@@ -263,7 +267,7 @@ func debitAmountFresh(accID string, d AmountDebit, req moneyRequest, fltrS *Filt
 	}
 	acc.Publish(initBal)
 	return &AmountDebited{Cost: cc.Cost, AccountSummary: summary, Fresh: true,
-		ConditionWritten: d.Condition != nil, Allowance: rec.Allowance}, nil
+		ConditionWritten: d.Condition != nil, Allowances: rec.Allowances}, nil
 }
 
 // balanceCount is the number of balances the account holds, of every type.

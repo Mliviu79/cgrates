@@ -39,6 +39,7 @@ func NewDataDBConn(dbType, host, port, name, user,
 			opts.RedisTLS, opts.RedisClientCertificate, opts.RedisClientKey, opts.RedisCACertificate)
 		if err == nil {
 			d.(*RedisStorage).moneyRecordTTL = opts.RedisMoneyRecordTTL
+			err = d.(*RedisStorage).setMoneyConditionPrefixes(opts.RedisMoneyCondPrefixes)
 		}
 	case utils.MetaMongo:
 		d, err = NewMongoStorage(opts.MongoConnScheme, host, port, name, user, pass, marshaler, utils.DataDB, nil, opts.MongoQueryTimeout)

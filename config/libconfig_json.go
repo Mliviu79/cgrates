@@ -111,6 +111,7 @@ type DBOptsJson struct {
 	RedisClientKey            *string           `json:"redisClientKey"`
 	RedisCACertificate        *string           `json:"redisCACertificate"`
 	RedisMoneyRecordTTL       *string           `json:"redisMoneyRecordTTL"`
+	RedisMoneyCondPrefixes    *[]string         `json:"redisMoneyConditionPrefixes"`
 	MongoQueryTimeout         *string           `json:"mongoQueryTimeout"`
 	MongoConnScheme           *string           `json:"mongoConnScheme"`
 	SQLMaxOpenConns           *int              `json:"sqlMaxOpenConns"`

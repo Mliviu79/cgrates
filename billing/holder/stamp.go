@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
@@ -352,12 +353,18 @@ func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequ
 type RedisCards struct {
 	Client rueidis.Client
 	Prefix string
+	// MoneyConditions says the engine stores a billed charge's count in its accumulation with the charge's debit,
+	// in one write (a money condition, CheckMoneyConditions); off, the holder counts it after the debit.
+	MoneyConditions bool
+	conditionsOff   atomic.Bool // the engine refused a condition since: counted after the debit from then on
 
 	// stamps, call sheet ids and sheets read are kept in the process (kept): a call's stamp and sheet ids are
 	// written once, and a sheet id names its content. Only what is in Redis is kept: an archived call's keys come
 	// back from the archive as they were.
-	stamps     kept[string, Stamp]  // immutable after insertion
-	callSheets kept[string, string] // by call + "|" + key
+	index      kept[string, map[string]indexedRow]
+	hints      kept[string, totalHint] // never authoritative, checked at commit
+	stamps     kept[string, Stamp]     // immutable after insertion
+	callSheets kept[string, string]    // by call + "|" + key
 	sheets     kept[string, *contract.Sheet]
 }
 

@@ -77,6 +77,17 @@ func idReused(v any) bool {
 	return strings.Contains(s, utils.ErrIDReused.Error()) || strings.Contains(s, utils.ErrMoneyRecordAltered.Error())
 }
 
+// conditionNotTaken tells whether the engine did not take a debit's money condition, and so took no money: the
+// condition no longer held (utils.ErrMoneyCondition), the engine cannot check it (utils.ErrNotImplemented, an invalid
+// condition) or predates it (no such method). Asked without the condition, the debit is the same request.
+func conditionNotTaken(v any) bool {
+	s := fmt.Sprint(v)
+	return strings.Contains(s, utils.ErrMoneyCondition.Error()) ||
+		strings.Contains(s, utils.ErrMoneyConditionInvalid.Error()) ||
+		strings.Contains(s, utils.ErrNotImplemented.Error()) ||
+		strings.Contains(s, "can't find method") || strings.Contains(s, "can't find service")
+}
+
 // invalidAmount tells whether the engine refused an amount it cannot keep exactly (not finite, below zero, or finer
 // than its balances' smallest unit): asked again, it is refused again.
 func invalidAmount(v any) bool {
@@ -374,7 +385,13 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	// never by this time
 	at := pr.now().UTC().Truncate(time.Second)
 	payers, payerErr := payersOf(ctx, st, m)
-	err = pr.recordApplication(ctx, m, payers, at)
+	var joined bool
+	if payerErr == nil && len(payers) > 0 {
+		joined, err = pr.tryJoin(ctx, m, payers[0], at)
+	}
+	if err == nil && !joined {
+		err = pr.recordApplication(ctx, m, payers, at)
+	}
 	defer pr.read.release()
 	if err != nil {
 		return nil, fmt.Errorf("record when line %s was applied: %w", m.LineID, err)
@@ -398,7 +415,15 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 func applyLine(ctx context.Context, pr pricing, m *contract.Usage, payers []payer) ([]contract.Charge, error) {
 	st := pr.st
 	if m.Dimension == contract.DimensionCallSeconds {
-		duration, err := st.Calls.Duration(ctx, *m)
+		var duration contract.Usage
+		var models []contract.Usage
+		var err error
+		lines, joined := st.Calls.(*RedisCallLines)
+		if joined {
+			duration, models, err = lines.durationAndModels(ctx, *m)
+		} else {
+			duration, err = st.Calls.Duration(ctx, *m)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("record the call's duration: %w", err)
 		}
@@ -411,7 +436,9 @@ func applyLine(ctx context.Context, pr pricing, m *contract.Usage, payers []paye
 			return nil, err
 		}
 		out = append(out, burst...)
-		models, err := st.Calls.Models(ctx, m.CallID)
+		if !joined {
+			models, err = st.Calls.Models(ctx, m.CallID)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read the call's models: %w", err)
 		}
@@ -711,13 +738,27 @@ func (pr pricing) sheet(ctx context.Context, p payer, m *contract.Usage) (priced
 func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
 	bill bool) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
+	if f := pr.read; f != nil && f.paid != nil && f.key == key && billed {
+		c := *f.paid
+		f.paid = nil
+		pr.st.took(c)
+		return c, nil
+	}
+	if f := pr.read; f != nil && f.ready != nil && f.key == key && !billed {
+		ready := f.ready
+		f.ready = nil
+		defer f.release()
+		return finishPriced(ctx, pr, m, p, key, bill, ready.sheet, ready.value, ready.adjustment, ready.hash, nil, func(context.Context) error { return nil })
+	}
 	// the sheet is known first (held in process), so the charge's record and its accumulation are read together; a
 	// sheet that cannot price the line is told only after a refusal kept for the charge, as before
 	sheet, sheetErr := pr.sheet(ctx, p, m)
+	var ir indexedRow
 	var tiered *contract.SheetRow
 	if sheetErr == nil {
-		if row, ok := sheet.rowOf(m.Dimension); ok {
-			total := callTotal(row)
+		var ok bool
+		if ir, ok = getRow(pr.st.Cards, sheet, m.Dimension); ok {
+			total := callTotal(ir.row)
 			tiered = &total
 		}
 	}
@@ -743,10 +784,16 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if sheetErr != nil {
 		return contract.Charge{}, sheetErr
 	}
-	row, ok := sheet.rowOf(m.Dimension)
-	if !ok {
+	row := ir.row
+	earlier.plan = ir.plan
+	if tiered == nil {
 		return contract.Charge{}, fmt.Errorf("%w: %s: card %s has no %s price for %s/%s", errNoPrice, key, p.card,
 			m.Dimension, m.Provider, m.Model)
+	}
+	if billed && earlier.done == nil && callTotal(row).Accumulate == contract.AccumulateCall {
+		if r, ok := pr.st.Cards.(*RedisCards); ok && r.conditional() {
+			earlier.tier = &optionalTier{cards: r}
+		}
 	}
 	amount, adjustment, count, err := accrue(ctx, pr, p, m, callTotal(row), key, billed, earlier)
 	if err != nil {
@@ -756,6 +803,11 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if err != nil {
 		return contract.Charge{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
 	}
+	return finishPriced(ctx, pr, m, p, key, bill, sheet, billionths, adjustment, earlier.hash, earlier.tier, count)
+}
+
+func finishPriced(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string, bill bool, sheet priced, billionths int64, adjustment *big.Rat, hash string, tier *optionalTier, count func(context.Context) error) (contract.Charge, error) {
+	var err error
 	recorded := 0 // the rated records kept before this charge's
 	if r, ok := pr.eng.(*ratedEngine); ok {
 		recorded = len(r.taken())
@@ -763,9 +815,8 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	ref := contract.AccountRef{Tenant: p.tenant, Account: p.account}
 	debited := func(known Money) { pr.st.debited(ref, known) }
 	var c contract.Charge
-	c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited)
-	c.CardVersion = p.card
-	c.Layer = p.layer
+	c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited, tier)
+	stampPriced(&c, p)
 	if err != nil && errors.Is(err, errRefused) {
 		if c.Key != "" {
 			c.Partial = true
@@ -774,7 +825,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 		// after money was taken for the line (an earlier payer or place), the refusal is its outcome for good: the
 		// same line sent again is refused again, never charged for what it was refused
 		if pr.st.tookMoney(pr.lineStart) {
-			refusal := Accrual{Hash: earlier.hash, Refused: err.Error()}
+			refusal := Accrual{Hash: hash, Refused: err.Error()}
 			if c.Key != "" {
 				refusal.Taken = &c
 				if r, ok := pr.eng.(*ratedEngine); ok {
@@ -796,11 +847,24 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 	if err := count(ctx); err != nil {
 		return contract.Charge{}, err
 	}
+	withAdjustment(&c, adjustment)
+	pr.st.took(c)
+	return c, nil
+}
+
+// stampPriced says on a charge the card version and the layer it was priced at. Every path that prices a charge
+// stamps it here, so a line charged on the conditional path and the same line replayed on the normal one publish the
+// same charge.
+func stampPriced(c *contract.Charge, p payer) {
+	c.CardVersion = p.card
+	c.Layer = p.layer
+}
+
+// withAdjustment says on a charge the adjustment its accumulation made, if any.
+func withAdjustment(c *contract.Charge, adjustment *big.Rat) {
 	if adjustment.Sign() != 0 {
 		c.Adjustment = contract.Decimal(fixedString(adjustment, RoundingDecimals))
 	}
-	pr.st.took(c)
-	return c, nil
 }
 
 // rate takes a line's amount for a payer. A billed line is one exact debit in the engine (APIerSv1.DebitAmount),
@@ -810,7 +874,7 @@ func charge(ctx context.Context, pr pricing, m *contract.Usage, p payer, key str
 // a late line spends what is spendable now, never a credit whose period has closed.
 // debited is told what the debit left the account with (nil when it did not tell: answered from its record).
 func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, tenant, account, sheetID,
-	key string, applied time.Time, bill bool, debited func(Money)) (contract.Charge, error) {
+	key string, applied time.Time, bill bool, debited func(Money), tier *optionalTier) (contract.Charge, error) {
 	billed := bill && m.KeyOwner == contract.KeyOwnerSeller
 	amount := float64(billionths) / amountScale
 	to := tenantAccount{tenant, account}
@@ -819,7 +883,7 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, 
 		keepRecord(eng, m, c, sheetID, nil)
 		return c, nil
 	}
-	cost, debits, summary, err := debitAmount(ctx, eng, tenant, account, key, m.Dimension, amount, applied, debited)
+	cost, debits, summary, err := debitAmount(ctx, eng, tenant, account, key, m.Dimension, amount, applied, debited, tier)
 	if err != nil {
 		return contract.Charge{}, err
 	}
@@ -830,12 +894,27 @@ func rate(ctx context.Context, eng Engine, m *contract.Usage, billionths int64, 
 }
 
 // debitAmount takes amount from the account once per key (APIerSv1.DebitAmount) and returns what it cost, what it
-// took from each balance and the account summary; debited is told what it left the account with.
+// took from each balance and the account summary; debited is told what it left the account with. tier, if it holds a
+// condition, is sent with the debit and says whether the engine stored it; a condition the engine refuses or that no
+// longer holds is dropped and the debit asked again without it, the holder then counting the charge itself: the
+// holder read the accumulation under its lock, so only a stored form other than its own fails the check.
 func debitAmount(ctx context.Context, eng Engine, tenant, account, key, category string, amount float64,
-	applied time.Time, debited func(Money)) (float64, []contract.Debit, *engine.AccountSummary, error) {
+	applied time.Time, debited func(Money), tier *optionalTier) (float64, []contract.Debit, *engine.AccountSummary, error) {
 	var out engine.AmountDebited
-	err := eng.Call(ctx, utils.APIerSv1DebitAmount, &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key,
-		Category: category, Amount: amount, At: applied}, &out)
+	req := &v1.AttrDebitAmount{Tenant: tenant, Account: account, Key: key, Category: category, Amount: amount,
+		At: applied}
+	if tier != nil {
+		req.Condition = tier.cond
+	}
+	err := eng.Call(ctx, utils.APIerSv1DebitAmount, req, &out)
+	if err != nil && req.Condition != nil && conditionNotTaken(err) {
+		tier.cards.conditionsRefused(err)
+		req.Condition, out = nil, engine.AmountDebited{}
+		err = eng.Call(ctx, utils.APIerSv1DebitAmount, req, &out)
+	}
+	if err == nil && req.Condition != nil && out.Fresh {
+		tier.stored = out.ConditionWritten
+	}
 	switch {
 	case err != nil && noAccount(err):
 		return 0, nil, nil, fmt.Errorf("%w: %s: account %s/%s: %v", errRefused, key, tenant, account, err)

@@ -587,7 +587,7 @@ func TestEngineKeepsALargeBalanceExact(t *testing.T) {
 		micros := int64(i%7 + 1)
 		key := run + "/" + strconv.Itoa(i)
 		if _, _, _, err := debitAmount(t.Context(), eng, "r-acme", acc, key, "text_in", float64(micros)/1e6,
-			time.Now(), func(Money) {}); err != nil {
+			time.Now(), func(Money) {}, nil); err != nil {
 			t.Fatal(err)
 		}
 		want -= micros

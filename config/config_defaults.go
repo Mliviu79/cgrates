@@ -149,6 +149,7 @@ const CGRATES_CFG_JSON = `
 		"redisClientKey":"",			// path to client key
 		"redisCACertificate":"",		// path to CA certificate (populate for self-signed certificate otherwise let it empty)
 		"redisMoneyRecordTTL": "0",		// how long a money record (the proof a charging request was applied) is kept: "0" keeps it for good
+		"redisMoneyConditionPrefixes": [],	// key prefixes outside the engine's own keys that a money write may also check and write in the same atomic step (a caller's own state, such as a billing holder's accumulations); empty: none
 		"mongoQueryTimeout":"10s",		// timeout for query when mongo is used
 		"mongoConnScheme": "mongodb"		// scheme for MongoDB connection <mongodb|mongodb+srv>
 	}

@@ -273,3 +273,32 @@ func TestACaptureNotStoredIsNotKept(t *testing.T) {
 		t.Fatalf("pending and posted %v, want [[0 0] [0 20]]", got)
 	}
 }
+
+// Units are whole counts of an allowance's smallest step (TigerBeetle's integer amounts): a claim or capture of a
+// fraction, or of more than float64 counts exactly, is refused before anything changes, so totals never drift.
+func TestUnitsAreWholeCounts(t *testing.T) {
+	rS, _ := captureService(t)
+	ctx := context.Background()
+	var reply string
+	for _, units := range []map[string]any{{"lines": 1, "seconds": 1.5}, {"lines": 1, "seconds": "0.1"},
+		{"lines": float64(1<<53) + 2, "seconds": 1}} {
+		if err := rS.V1AllocateResources(ctx, claimEvent("claim", "c1", units, false), &reply); err == nil {
+			t.Errorf("claim of %v taken", units)
+		}
+	}
+	if got := [2][2]float64{heldIn(t, rS, "lines"), heldIn(t, rS, "seconds")}; got != [2][2]float64{} {
+		t.Fatalf("pending and posted %v after refused claims, want nothing", got)
+	}
+	if err := rS.V1AllocateResources(ctx, claimEvent("claim", "c1", map[string]any{"lines": 1, "seconds": 60}, false),
+		&reply); err != nil {
+		t.Fatal(err)
+	}
+	var excess map[string]float64
+	if err := rS.V1CaptureResources(ctx, claimEvent("used", "c1", map[string]any{"seconds": 0.1}, false),
+		&excess); err == nil {
+		t.Fatal("a capture of 0.1 s taken")
+	}
+	if got := heldIn(t, rS, "seconds"); got != [2]float64{60, 0} {
+		t.Fatalf("seconds pending, posted %v after a refused capture, want [60 0]", got)
+	}
+}

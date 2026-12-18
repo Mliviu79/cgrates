@@ -2984,7 +2984,8 @@ const (
 	OptsResourcesProfileIDs = "*rsProfileIDs"
 	// OptsResourcesUnitsOf gives each matched resource its own units, by profile ID (with OptsResourcesAllMatched):
 	// one claim takes a different quantity from each resource it holds against (a line from one, seconds from
-	// another), all or none of them. A matched resource it does not name refuses the claim.
+	// another), all or none of them. A matched resource it does not name refuses the claim. Units are whole counts
+	// of each allowance's smallest step, up to 2^53.
 	OptsResourcesUnitsOf = "*rsUnitsOf"
 	// OptsResourcesFinal makes a capture (ResourceSv1.CaptureResources) the usage's last: it posts what it names and
 	// lets the usage go on every matched resource, what the usage still held returning.

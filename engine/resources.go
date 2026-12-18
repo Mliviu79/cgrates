@@ -6,6 +6,7 @@ package engine
 import (
 	"fmt"
 	"maps"
+	"math"
 	"runtime"
 	"slices"
 	"sort"
@@ -531,6 +532,9 @@ func (rs Resources) allocator(args *utils.CGREvent, allMatched bool) (func(*Reso
 	if err != nil {
 		return nil, err
 	}
+	if err = wholeUnits(unitsOf); err != nil {
+		return nil, err
+	}
 	if !all {
 		if len(labels) != 0 {
 			return nil, fmt.Errorf("%s needs %s", utils.OptsResourcesLabels, utils.OptsResourcesAllMatched)
@@ -607,6 +611,22 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 		}
 	}
 	return msg, nil
+}
+
+// maxWholeUnits is the largest count float64 holds exactly (2^53).
+const maxWholeUnits = 1 << 53
+
+// wholeUnits refuses units (*rsUnitsOf) that are not whole counts of the allowance's smallest step, up to
+// maxWholeUnits: amounts are integers (TigerBeetle), so what claims and captures add up to never drifts. Which step a
+// count stands for (a credit's millionth, a second) is the caller's to know.
+func wholeUnits(unitsOf map[string]float64) error {
+	for id, units := range unitsOf {
+		if units != math.Trunc(units) || math.Abs(units) > maxWholeUnits {
+			return fmt.Errorf("%s: units %v for resource %s are not a whole count up to 2^53",
+				utils.OptsResourcesUnitsOf, units, id)
+		}
+	}
+	return nil
 }
 
 // capture posts the units each resource used (unitsOf, by profile ID; a resource it does not name posts nothing)
@@ -1377,6 +1397,9 @@ func (rS *ResourceService) V1CaptureResources(ctx *context.Context, args *utils.
 	}
 	if unitsOf == nil {
 		return utils.NewErrMandatoryIeMissing(utils.OptsResourcesUnitsOf)
+	}
+	if err = wholeUnits(unitsOf); err != nil {
+		return err
 	}
 	final, err := utils.GetBoolOpts(args, false, utils.OptsResourcesFinal)
 	if err != nil {

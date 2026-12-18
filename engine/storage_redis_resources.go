@@ -97,6 +97,10 @@ func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
 		if len(gone) != 0 {
 			cmds = append(cmds, rs.client.B().Hdel().Key(key).Field(gone...).Build())
 		}
+		if !r.keepUntil.IsZero() { // a window's record goes once usage reported late can no longer reach it
+			cmds = append(cmds, rs.client.B().Pexpireat().Key(key).MillisecondsTimestamp(r.keepUntil.UnixMilli()).
+				Build())
+		}
 	}
 	cmds = append(cmds, rs.client.B().Exec().Build())
 	resps := rs.client.DoMulti(context.Background(), cmds...)

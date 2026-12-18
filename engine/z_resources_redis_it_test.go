@@ -177,3 +177,25 @@ func TestRedisKeepsWhatWasPosted(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRedisLetsAWindowGoAfterItsRetention: a window's record carries its keep-until as the key's expiry.
+func TestRedisLetsAWindowGoAfterItsRetention(t *testing.T) {
+	rs := newResourcesRedis(t)
+	id := "seconds@" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	keep := time.Now().Add(48 * time.Hour).Truncate(time.Millisecond)
+	r := &Resource{Tenant: "t", ID: id, Usages: map[string]*ResourceUsage{}, Posted: 1, keepUntil: keep}
+	if err := rs.SetResourceDrv(r); err != nil {
+		t.Fatal(err)
+	}
+	at, err := rs.client.Do(context.Background(), rs.client.B().Pexpiretime().Key(utils.ResourcesPrefix+
+		r.TenantID()).Build()).AsInt64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at != keep.UnixMilli() {
+		t.Fatalf("expires at %d, want %d", at, keep.UnixMilli())
+	}
+	if err := rs.RemoveResourceDrv("t", id); err != nil {
+		t.Fatal(err)
+	}
+}

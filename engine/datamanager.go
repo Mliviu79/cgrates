@@ -2040,6 +2040,11 @@ func (dm *DataManager) SetResourceProfile(rp *ResourceProfile, withIndex bool) (
 	if dm == nil {
 		return utils.ErrNoDatabaseConn
 	}
+	if rp.Recurrence != nil {
+		if _, err = rp.Recurrence.period(); err != nil {
+			return fmt.Errorf("resource profile %s: %w", rp.TenantID(), err)
+		}
+	}
 	if withIndex {
 		if err = dm.checkFilters(rp.Tenant, rp.FilterIDs); err != nil {
 			// if we get a broken filter do not set the profile
@@ -2074,6 +2079,9 @@ func (dm *DataManager) SetResourceProfile(rp *ResourceProfile, withIndex bool) (
 			APIOpts: utils.GenerateDBItemOpts(itm.APIKey, itm.RouteID,
 				config.CgrConfig().DataDbCfg().RplCache, utils.EmptyString),
 		}, itm)
+	if rp.Recurrence != nil {
+		return // each window's resource starts when an event first takes it
+	}
 	// a changed limit keeps the usages held: lines bought or given up change what may be taken next, not what is
 	// held, or every allocation would be forgotten each time an account's lines change
 	if oldRes == nil || // create the resource if it didn't exist before

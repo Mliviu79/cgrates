@@ -32,6 +32,12 @@ type ResourceProfile struct {
 	Stored             bool
 	Weight             float64  // Weight to sort the resources
 	ThresholdIDs       []string // Thresholds to check after changing Limit
+	// Recurrence, when set, counts the resource per window: an event takes the window its Time falls in (now when
+	// it has none), each window a resource of its own, ID windowID(ID, start); a usage held lapses at its window's
+	// end at the latest, so no claim spans two windows (RFC 8506 Validity-Time).
+	Recurrence *Recurrence
+	// WindowRetention is how long a window's record is kept past its end, for usage reported late; 0 keeps it.
+	WindowRetention time.Duration
 
 	lkID string // holds the reference towards guardian lock key
 }
@@ -50,6 +56,8 @@ func (rp *ResourceProfile) Clone() *ResourceProfile {
 		Blocker:           rp.Blocker,
 		Stored:            rp.Stored,
 		Weight:            rp.Weight,
+		Recurrence:        rp.Recurrence.Clone(),
+		WindowRetention:   rp.WindowRetention,
 	}
 	if rp.FilterIDs != nil {
 		clone.FilterIDs = make([]string, len(rp.FilterIDs))
@@ -160,6 +168,9 @@ type Resource struct {
 	// changed holds the IDs of the usages recorded or cleared since the resource was last loaded or stored, so a
 	// store that keeps each usage on its own writes only those; nil when that is not known: everything is written
 	changed map[string]bool
+	// windowEnd is when the window this resource counts ends (ResourceProfile.Recurrence), zero for no window: a
+	// usage recorded lapses then at the latest. keepUntil is when its record may go (WindowRetention), zero: kept.
+	windowEnd, keepUntil time.Time
 }
 
 // touch records that the usage with id was recorded or cleared. Past twice the usages held (a resource not stored
@@ -195,9 +206,11 @@ func (r *Resource) Clone() *Resource {
 		return nil
 	}
 	clone := &Resource{
-		Tenant: r.Tenant,
-		ID:     r.ID,
-		Posted: r.Posted,
+		Tenant:    r.Tenant,
+		ID:        r.ID,
+		Posted:    r.Posted,
+		windowEnd: r.windowEnd,
+		keepUntil: r.keepUntil,
 	}
 	if r.Usages != nil {
 		clone.Usages = make(map[string]*ResourceUsage, len(r.Usages))
@@ -339,6 +352,10 @@ func (r *Resource) recordUsage(ru *ResourceUsage) (err error) {
 		}
 		ru = ru.Clone() // don't influence the initial ru
 		ru.ExpiryTime = time.Now().Add(*r.ttl)
+	}
+	if !r.windowEnd.IsZero() && (ru.ExpiryTime.IsZero() || ru.ExpiryTime.After(r.windowEnd)) {
+		ru = ru.Clone()
+		ru.ExpiryTime = r.windowEnd
 	}
 	r.putUsage(ru)
 	return
@@ -999,16 +1016,42 @@ func (rS *ResourceService) matchingResourcesForEvent(tnt string, ev *utils.CGREv
 			}
 			continue
 		}
+		rID := rPrf.ID
+		var windowEnd, keepUntil time.Time
+		if rPrf.Recurrence != nil {
+			var p period
+			if p, err = rPrf.Recurrence.period(); err != nil {
+				rPrf.unlock()
+				rs.unlock()
+				return nil, fmt.Errorf("resource profile %s of %s: %w", id, tnt, err)
+			}
+			at := time.Now()
+			if ev.Time != nil {
+				at = *ev.Time
+			}
+			var start time.Time
+			start, windowEnd = p.at(at)
+			rID = windowID(rPrf.ID, start)
+			if rPrf.WindowRetention > 0 {
+				keepUntil = windowEnd.Add(rPrf.WindowRetention)
+			}
+		}
 		lkID := guardian.Guardian.GuardIDs(utils.EmptyString,
 			config.CgrConfig().GeneralCfg().LockingTimeout,
-			resourceLockKey(rPrf.Tenant, rPrf.ID))
+			resourceLockKey(rPrf.Tenant, rID))
 		var r *Resource
-		if r, err = rS.dm.GetResource(rPrf.Tenant, rPrf.ID, true, true, ""); err != nil {
+		if r, err = rS.dm.GetResource(rPrf.Tenant, rID, true, true, ""); err == utils.ErrNotFound &&
+			rPrf.Recurrence != nil { // a window no event took yet starts empty
+			r = &Resource{Tenant: rPrf.Tenant, ID: rID, Usages: make(map[string]*ResourceUsage)}
+			err = Cache.Set(utils.CacheResources, r.TenantID(), r, nil, true, utils.NonTransactional)
+		}
+		if err != nil {
 			guardian.Guardian.UnguardIDs(lkID)
 			rPrf.unlock()
 			rs.unlock()
 			return nil, err
 		}
+		r.windowEnd, r.keepUntil = windowEnd, keepUntil
 		r.lock(lkID) // pass the lock into resource so we have it as reference
 		if rPrf.Stored && r.dirty == nil {
 			r.dirty = utils.BoolPointer(false)

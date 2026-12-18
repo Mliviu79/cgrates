@@ -17,7 +17,7 @@ CGO_ENABLED=0 go -C load build -o ../bin/billload .
 ./bin/billload watch -out run/position.log &
 ./holder.sh &                             # cgr-billing, restarted if it exits
 ./writer.sh &                             # cgr-billing -write-rated into Postgres 127.0.0.1:15432, restarted if it exits
-./crash.sh <last seq> 4                   # docker kill of Redis: a process crash
+./crash.sh <last seq> 4                   # docker kill of Redis: a process crash (KILL=holder or KILL=engine: kill -9 of either)
 #   or ./crash-tail.sh <last seq> 4 1     # host crash: the AOF loses its last second
 ./bin/billload check -in run/expected.json
 ./rated.sh                                # rated records written, conflicts, rejected, pending

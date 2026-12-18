@@ -76,3 +76,9 @@ second. Accounts and top-ups ran at about 280 per second.
 
 docs/spike/harness/billing: up.sh, down.sh, engine.json, engine.sh, holder.sh, crash.sh (process kills),
 crash-tail.sh (emulated host crash), load/ (billload: publish, pos, watch, check, lost). See README.md there.
+
+== 2026-12-18 at f1833f231: kill -9 of the holder, then of the engine (KILL=holder|engine ./crash.sh 54501 4, -workers 8)
+holder: kills at positions 9140, 17951, 32561, 44036 (holder.sh restarted it each time)
+  accounts exact 1000, wrong 0; charged too much 0, too little 0; rated records written 50000, conflicts 0, rejected 0
+engine: kills at positions 12233, 21997, 33399, 40397 (engine.sh restarted it each time)
+  accounts exact 1000, wrong 0; charged too much 0, too little 0; rated records written 50000, conflicts 0, rejected 0

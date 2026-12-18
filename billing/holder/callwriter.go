@@ -32,9 +32,14 @@ type callWriter struct {
 	mu      sync.Mutex
 	pending map[string]callWrite // by call id
 	order   []string             // pending call ids, in the order first asked
-	busy    bool
-	// writing are the calls of the write under way
-	writing map[string]bool
+	busy    bool                 // the loop runs (run), or writes wait for their journal (inflight)
+	running bool                 // the loop runs
+	// inflight are the batches stored and waiting for their journal; last is closed once the last of them is done, so
+	// they are done in the order they were stored
+	inflight int
+	last     chan struct{}
+	// writing are the calls of the writes under way (stored, or waiting for their journal), by how many
+	writing map[string]int
 	// idle are closed once nothing is pending or under way (drain)
 	idle []chan struct{}
 	// failed are the calls whose last write failed: their state in the credit may be ahead of what is stored
@@ -129,7 +134,7 @@ type callPutter interface {
 }
 
 func newCallWriter(store CreditStore, refence func(context.Context) error) *callWriter {
-	return &callWriter{store: store, refence: refence, pending: map[string]callWrite{}, writing: map[string]bool{},
+	return &callWriter{store: store, refence: refence, pending: map[string]callWrite{}, writing: map[string]int{},
 		failed: map[string]bool{}}
 }
 
@@ -150,7 +155,7 @@ func (w *callWriter) unstored(callID string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, pending := w.pending[callID]
-	return pending || w.writing[callID] || w.failed[callID]
+	return pending || w.writing[callID] > 0 || w.failed[callID]
 }
 
 // stored says every call's state in the credit is what is stored, as once the calls are read back (Credit.Load):
@@ -208,24 +213,25 @@ func (w *callWriter) enqueue(cw callWrite) <-chan error {
 	}
 	cw.done = append(cw.done, done)
 	w.pending[cw.call.CallID] = cw
-	if !w.busy {
-		w.busy = true
+	if !w.running {
+		w.busy, w.running = true, true
 		go w.run()
 	}
 	w.mu.Unlock()
 	return done
 }
 
-// run writes what is pending until nothing is.
+// maxJournalWaits bounds the batches stored and waiting for their journal: the next batch is stored meanwhile.
+const maxJournalWaits = 16
+
+// run writes what is pending until nothing is. A batch stored waits for its journal apart, in order, while the next
+// is stored.
 func (w *callWriter) run() {
 	for {
 		w.mu.Lock()
 		if len(w.order) == 0 {
-			w.busy = false
-			for _, ch := range w.idle {
-				close(ch)
-			}
-			w.idle = nil
+			w.running = false
+			w.idleIfDone()
 			w.mu.Unlock()
 			return
 		}
@@ -236,7 +242,7 @@ func (w *callWriter) run() {
 		for i, id := range ids {
 			batch[i] = w.pending[id]
 			delete(w.pending, id)
-			w.writing[id] = true
+			w.writing[id]++
 		}
 		w.mu.Unlock()
 		errs := w.store1(batch)
@@ -254,31 +260,82 @@ func (w *callWriter) run() {
 				}
 			}
 		}
-		w.journal1(batch, errs)
+		sent := w.journal1(batch, errs)
 		w.mu.Lock()
-		for i, cw := range batch {
-			delete(w.writing, cw.call.CallID)
-			if errs[i] != nil {
-				w.failed[cw.call.CallID] = true
-			} else {
-				delete(w.failed, cw.call.CallID)
-			}
+		for w.inflight >= maxJournalWaits {
+			last := w.last
+			w.mu.Unlock()
+			<-last
+			w.mu.Lock()
 		}
+		prev, mine := w.last, make(chan struct{})
+		w.last = mine
+		w.inflight++
 		w.mu.Unlock()
-		for i, cw := range batch {
-			for _, done := range cw.done {
-				done <- errs[i]
-			}
+		go w.finish(batch, errs, sent, prev, mine)
+	}
+}
+
+// finish waits for a batch's journal, then, once the batch stored before it is done, tells its writes.
+func (w *callWriter) finish(batch []callWrite, errs []error, sent []Stored, prev <-chan struct{},
+	mine chan struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), callWriteTimeout)
+	for i, s := range sent {
+		if s == nil {
+			continue
+		}
+		if err := s(ctx); err != nil {
+			errs[i] = fmt.Errorf("journal the decision of call %s: %w", batch[i].call.CallID, err)
+		}
+	}
+	cancel()
+	if prev != nil {
+		<-prev
+	}
+	w.mu.Lock()
+	for i, cw := range batch {
+		id := cw.call.CallID
+		if w.writing[id]--; w.writing[id] <= 0 {
+			delete(w.writing, id)
+		}
+		if errs[i] != nil {
+			w.failed[id] = true
+		} else {
+			delete(w.failed, id)
+		}
+	}
+	w.inflight--
+	close(mine)
+	if w.last == mine {
+		w.last = nil
+	}
+	w.idleIfDone()
+	w.mu.Unlock()
+	for i, cw := range batch {
+		for _, done := range cw.done {
+			done <- errs[i]
 		}
 	}
 }
 
-// journal1 journals the decisions of a batch's writes stored (errs nil), all sent together and then waited for: a
-// write whose decision the stream does not hold fails, so it is not answered, and is written and journaled again
-// before it is answered again (unstored).
-func (w *callWriter) journal1(batch []callWrite, errs []error) {
-	if w.journal == nil {
+// idleIfDone ends busy once the loop stopped and no batch waits for its journal: drain's waits end. Under w.mu.
+func (w *callWriter) idleIfDone() {
+	if w.running || w.inflight > 0 {
 		return
+	}
+	w.busy = false
+	for _, ch := range w.idle {
+		close(ch)
+	}
+	w.idle = nil
+}
+
+// journal1 sends the decisions of a batch's writes stored (errs nil), all together; finish waits for them: a write
+// whose decision the stream does not hold fails, so it is not answered, and is written and journaled again before it
+// is answered again (unstored).
+func (w *callWriter) journal1(batch []callWrite, errs []error) []Stored {
+	if w.journal == nil {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), callWriteTimeout)
 	defer cancel()
@@ -295,14 +352,7 @@ func (w *callWriter) journal1(batch []callWrite, errs []error) {
 			errs[i] = fmt.Errorf("journal the decision of call %s: %w", cw.call.CallID, err)
 		}
 	}
-	for i, s := range sent {
-		if s == nil {
-			continue
-		}
-		if err := s(ctx); err != nil {
-			errs[i] = fmt.Errorf("journal the decision of call %s: %w", batch[i].call.CallID, err)
-		}
-	}
+	return sent
 }
 
 // store1 stores one batch and says how each of its writes went: the puts in one round trip when the store can, then

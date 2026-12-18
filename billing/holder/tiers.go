@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -75,18 +76,48 @@ func keptRecords(kept []keptRated) []contract.RatedRecord {
 	return out
 }
 
-// chargeHash is the SHA-256 of what a charge is of: the line as sent and the payer it is charged to.
-func chargeHash(m *contract.Usage, p payer, billed bool) (string, error) {
-	b, err := json.Marshal(struct {
-		Line                  *contract.Usage
-		Tenant, Account, Card string
-		Billed                bool
-	}{m, p.tenant, p.account, p.card, billed})
-	if err != nil {
-		return "", err
+// chargeHash is the SHA-256 of what a charge is of: the line as sent and the payer it is charged to. Every field is
+// written straight into the hash, each string behind its length, so no two different lines write the same bytes.
+func chargeHash(m *contract.Usage, p payer, billed bool) string {
+	var b [512]byte
+	w := b[:0]
+	str := func(s string) {
+		w = binary.AppendUvarint(w, uint64(len(s)))
+		w = append(w, s...)
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	w = binary.AppendVarint(w, int64(m.V))
+	str(m.LineID)
+	str(m.CallID)
+	str(m.Tenant)
+	str(m.Account)
+	w = binary.AppendUvarint(w, uint64(len(m.Resources)))
+	for _, r := range m.Resources {
+		str(r.Kind)
+		str(r.ID)
+	}
+	var at [40]byte
+	occurred := m.OccurredAt.AppendFormat(at[:0], time.RFC3339Nano)
+	w = binary.AppendUvarint(w, uint64(len(occurred)))
+	w = append(w, occurred...)
+	str(m.Role)
+	str(m.Provider)
+	str(m.Model)
+	str(m.Dimension)
+	str(string(m.Count))
+	str(string(m.KeyOwner))
+	str(m.CardVersion)
+	str(m.WholesaleCardVersion)
+	str(m.Reservation)
+	str(p.tenant)
+	str(p.account)
+	str(p.card)
+	if billed {
+		w = append(w, 1)
+	} else {
+		w = append(w, 0)
+	}
+	sum := sha256.Sum256(w)
+	return hex.EncodeToString(sum[:])
 }
 
 // Accrued is what an accumulation of a tiered row counted and was charged so far.
@@ -221,10 +252,8 @@ type earlierCharge struct {
 // accumulation the line would count in is read in the same round trip, for accrue.
 func chargedBefore(ctx context.Context, pr pricing, m *contract.Usage, p payer, key string,
 	billed bool, row *contract.SheetRow) (earlierCharge, error) {
-	hash, err := chargeHash(m, p, billed)
-	if err != nil {
-		return earlierCharge{}, err
-	}
+	hash := chargeHash(m, p, billed)
+	var err error
 	var acc, accumulate string
 	var keep time.Duration
 	if row != nil {

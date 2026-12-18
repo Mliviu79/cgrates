@@ -293,3 +293,64 @@ func TestSplitLinesAddUpToOneLinesPrice(t *testing.T) {
 			want.FloatString(9))
 	}
 }
+
+// TestChargeHashTellsEveryFieldApart changes each field of a line and its payer in turn: each change is another
+// charge, and the same line hashes the same.
+func TestChargeHashTellsEveryFieldApart(t *testing.T) {
+	base := func() (*contract.Usage, payer, bool) {
+		return &contract.Usage{V: 1, LineID: "l", CallID: "c", Tenant: "t", Account: "a",
+			Resources:  []contract.Resource{{Kind: "campaign", ID: "1"}},
+			OccurredAt: time.Date(2026, 12, 18, 10, 0, 0, 5, time.UTC), Role: "base", Provider: "p", Model: "m",
+			Dimension: "tokens", Count: "12.5", KeyOwner: contract.KeyOwnerSeller, CardVersion: "cv",
+			WholesaleCardVersion: "wv", Reservation: "r"}, payer{tenant: "t", account: "a", card: "card"}, true
+	}
+	m, p, b := base()
+	want := chargeHash(m, p, b)
+	if again := chargeHash(m, p, b); again != want {
+		t.Fatalf("the same line hashed %s then %s", want, again)
+	}
+	changes := map[string]func(*contract.Usage, *payer, *bool){
+		"v":         func(m *contract.Usage, _ *payer, _ *bool) { m.V = 2 },
+		"line":      func(m *contract.Usage, _ *payer, _ *bool) { m.LineID = "l2" },
+		"call":      func(m *contract.Usage, _ *payer, _ *bool) { m.CallID = "" },
+		"tenant":    func(m *contract.Usage, _ *payer, _ *bool) { m.Tenant = "t2" },
+		"account":   func(m *contract.Usage, _ *payer, _ *bool) { m.Account = "a2" },
+		"resources": func(m *contract.Usage, _ *payer, _ *bool) { m.Resources = nil },
+		"resource":  func(m *contract.Usage, _ *payer, _ *bool) { m.Resources[0].ID = "2" },
+		"kind":      func(m *contract.Usage, _ *payer, _ *bool) { m.Resources[0].Kind = "campaign1" },
+		"occurred":  func(m *contract.Usage, _ *payer, _ *bool) { m.OccurredAt = m.OccurredAt.Add(time.Nanosecond) },
+		"role":      func(m *contract.Usage, _ *payer, _ *bool) { m.Role = "r2" },
+		"provider":  func(m *contract.Usage, _ *payer, _ *bool) { m.Provider = "p2" },
+		"model":     func(m *contract.Usage, _ *payer, _ *bool) { m.Model = "m2" },
+		"dimension": func(m *contract.Usage, _ *payer, _ *bool) { m.Dimension = "chars" },
+		"count":     func(m *contract.Usage, _ *payer, _ *bool) { m.Count = "12.6" },
+		"owner":     func(m *contract.Usage, _ *payer, _ *bool) { m.KeyOwner = "customer" },
+		"card":      func(m *contract.Usage, _ *payer, _ *bool) { m.CardVersion = "cv2" },
+		"wholesale": func(m *contract.Usage, _ *payer, _ *bool) { m.WholesaleCardVersion = "wv2" },
+		"reserve":   func(m *contract.Usage, _ *payer, _ *bool) { m.Reservation = "" },
+		"p.tenant":  func(_ *contract.Usage, p *payer, _ *bool) { p.tenant = "t2" },
+		"p.account": func(_ *contract.Usage, p *payer, _ *bool) { p.account = "a2" },
+		"p.card":    func(_ *contract.Usage, p *payer, _ *bool) { p.card = "card2" },
+		"billed":    func(_ *contract.Usage, _ *payer, b *bool) { *b = false },
+		// the same bytes moved across a field boundary
+		"boundary": func(m *contract.Usage, _ *payer, _ *bool) { m.Role, m.Provider = "basep", "" },
+	}
+	for name, change := range changes {
+		m, p, b := base()
+		change(m, &p, &b)
+		if got := chargeHash(m, p, b); got == want {
+			t.Errorf("%s: a changed line hashed as the original", name)
+		}
+	}
+}
+
+func BenchmarkChargeHash(b *testing.B) {
+	m := &contract.Usage{V: 1, LineID: "line-000123", CallID: "call-0001", Tenant: "platform", Account: "acc-1",
+		OccurredAt: time.Now(), Role: "base", Provider: "openai", Model: "gpt", Dimension: "tokens", Count: "120",
+		KeyOwner: contract.KeyOwnerSeller}
+	p := payer{tenant: "platform", account: "acc-1", card: "card"}
+	b.ReportAllocs()
+	for b.Loop() {
+		chargeHash(m, p, true)
+	}
+}

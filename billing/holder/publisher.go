@@ -145,7 +145,7 @@ func (p *NATSPublisher) Charged(ctx context.Context, seq uint64, cs []contract.C
 	if len(cs) == 0 && len(rated) == 0 {
 		return func(context.Context) error { return nil }, nil
 	}
-	b, err := json.Marshal(contract.Outcome{V: contract.Version, Seq: seq, Charges: cs, Rated: rated})
+	b, err := outcomeJSON(contract.Outcome{V: contract.Version, Seq: seq, Charges: cs, Rated: rated})
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +168,37 @@ func (p *NATSPublisher) Charged(ctx context.Context, seq uint64, cs []contract.C
 			return ctx.Err()
 		}
 	}, nil
+}
+
+// outcomeJSON is json.Marshal(o), byte for byte, with the rated records' data, already JSON as the holder made it,
+// written in as it is: encoding/json would scan and compact each record again.
+func outcomeJSON(o contract.Outcome) ([]byte, error) {
+	rated := o.Rated
+	o.Rated = nil
+	b, err := json.Marshal(o)
+	if err != nil || len(rated) == 0 {
+		return b, err
+	}
+	b = append(b[:len(b)-1], `,"rated":[`...)
+	for i, r := range rated {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		id, err := json.Marshal(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		b = append(b, `{"id":`...)
+		b = append(b, id...)
+		b = append(b, `,"data":`...)
+		if r.Data == nil {
+			b = append(b, "null"...)
+		} else {
+			b = append(b, r.Data...)
+		}
+		b = append(b, '}')
+	}
+	return append(b, "]}"...), nil
 }
 
 // Group commit of outcomes. With every write synced to disk the stream stores one message per disk sync, so one

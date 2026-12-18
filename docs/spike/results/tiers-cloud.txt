@@ -1,0 +1,19 @@
+# tiers gate, cloud box (4 vCPU Xeon 2.3 GHz), engine + own redis-server (AOF everysec) on one host, 10 s a run,
+# fork ae6e79f47. engine = engine prices F(p+q)-F(p) under the accumulator lock; optimistic = caller prices from the
+# total it saw, capture expects it, refused with the real one and retried. Every run checked exact.
+mode=engine topo=shared calls=1 commits/s=2822 p50=327µs p99=711µs retries/commit=0.00 engineCPU/commit=288us exact redisCmds/commit=8.00
+mode=optimistic topo=shared calls=1 commits/s=3188 p50=293µs p99=571µs retries/commit=0.00 engineCPU/commit=255us exact redisCmds/commit=8.00
+mode=engine topo=shared calls=10 commits/s=4736 p50=2.059ms p99=3.651ms retries/commit=0.00 engineCPU/commit=232us exact redisCmds/commit=8.00
+mode=optimistic topo=shared calls=10 commits/s=477 p50=2.105ms p99=163.982ms retries/commit=8.98 engineCPU/commit=2415us exact redisCmds/commit=26.02
+mode=engine topo=shared calls=100 commits/s=4328 p50=21.91ms p99=44.87ms retries/commit=0.00 engineCPU/commit=255us exact redisCmds/commit=8.01
+mode=optimistic topo=shared calls=100 commits/s=61 p50=18.228ms p99=10.913736s retries/commit=91.45 engineCPU/commit=18912us exact redisCmds/commit=207.20
+mode=engine topo=shared calls=1000 commits/s=4307 p50=228.254ms p99=274.384ms retries/commit=0.00 engineCPU/commit=263us exact redisCmds/commit=8.16
+mode=optimistic topo=shared calls=1000 commits/s=10 p50=1m15.296161s p99=1m40.219232s retries/commit=523.53 engineCPU/commit=111445us exact redisCmds/commit=11099.36
+mode=engine topo=independent calls=1 commits/s=3453 p50=271µs p99=530µs retries/commit=0.00 engineCPU/commit=235us exact redisCmds/commit=8.00
+mode=optimistic topo=independent calls=1 commits/s=3737 p50=250µs p99=467µs retries/commit=0.00 engineCPU/commit=215us exact redisCmds/commit=8.00
+mode=engine topo=independent calls=10 commits/s=15895 p50=558µs p99=2.097ms retries/commit=0.00 engineCPU/commit=113us exact redisCmds/commit=8.00
+mode=optimistic topo=independent calls=10 commits/s=13851 p50=633µs p99=2.546ms retries/commit=0.00 engineCPU/commit=126us exact redisCmds/commit=8.00
+mode=engine topo=independent calls=100 commits/s=21884 p50=3.944ms p99=13.191ms retries/commit=0.00 engineCPU/commit=105us exact redisCmds/commit=8.01
+mode=optimistic topo=independent calls=100 commits/s=20647 p50=4.159ms p99=14.551ms retries/commit=0.00 engineCPU/commit=101us exact redisCmds/commit=8.01
+mode=engine topo=independent calls=1000 commits/s=21872 p50=42.647ms p99=115.013ms retries/commit=0.00 engineCPU/commit=115us exact redisCmds/commit=8.11
+mode=optimistic topo=independent calls=1000 commits/s=20398 p50=46.375ms p99=125.108ms retries/commit=0.00 engineCPU/commit=111us exact redisCmds/commit=8.14

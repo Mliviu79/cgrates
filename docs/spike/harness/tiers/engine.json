@@ -1,0 +1,10 @@
+{
+"general": {"node_id": "tiers", "log_level": 3, "rounding_decimals": 6},
+"listen": {"rpc_json": "127.0.0.1:2412", "rpc_gob": "127.0.0.1:2413", "http": "127.0.0.1:2480"},
+"data_db": {"db_type": "*redis", "db_host": "127.0.0.1", "db_port": REDIS_PORT, "db_name": "0",
+	"opts": {"redisMoneyRecordTTL": "0"}},
+"stor_db": {"db_type": "*internal"},
+"rals": {"enabled": true, "max_increments": 100000000},
+"resources": {"enabled": true, "store_interval": "-1"},
+"apiers": {"enabled": true}
+}

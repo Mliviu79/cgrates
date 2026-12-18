@@ -207,21 +207,25 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		return err
 	}
 	now := time.Now()
-	type counted struct {
-		total float64
-		added bool
-	}
-	counts := make([]counted, len(uses))
+	add := make([]Counter, len(uses))
 	for i, u := range uses {
 		ttl := time.Duration(0)
 		if !u.end.IsZero() {
 			ttl = max(u.end.Sub(now), 0) + 2*24*time.Hour
 		}
-		total, added, err := c.Store.AddSpent(ctx, u.key, ch.Key, cost, ttl, c.Remember)
-		if err != nil {
-			return fmt.Errorf("count %s against %s: %w", ch.Key, u.key, err)
-		}
-		counts[i] = counted{total, added}
+		add[i] = Counter{Key: u.key, By: ch.Key, Amount: cost, Keep: ttl}
+	}
+	got, err := c.Store.Count(ctx, add, c.Remember) // every budget of the charge in one write
+	if err != nil {
+		return fmt.Errorf("count %s against its budgets: %w", ch.Key, err)
+	}
+	type counted struct {
+		total float64
+		added bool
+	}
+	counts := make([]counted, len(uses))
+	for i, g := range got {
+		counts[i] = counted{g.Total, g.Added}
 	}
 	c.mu.Lock()
 	for i, u := range uses {

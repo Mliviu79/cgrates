@@ -151,17 +151,23 @@ func (c *Credit) Count(ctx context.Context, u contract.Usage, first bool) (float
 	return kept, nil
 }
 
-// countUsage counts the line against each of the account's limits on its dimension, with no lock held. It returns
-// how much of the line was past them, the totals to keep and the notices to send.
+// countUsage counts the line against each of the account's limits on its dimension in one write, with no lock held.
+// It returns how much of the line was past them, the totals to keep and the notices to send.
 func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settings Settings, u contract.Usage,
 	count float64) (float64, []spentTotal, []contract.Notice, error) {
 	if count <= 0 {
 		return 0, nil, nil, nil
 	}
 	now := time.Now()
-	beyond := 0.0
-	var kept []spentTotal
-	var notices []contract.Notice
+	type counting struct {
+		l                contract.Limit
+		limit, exhausted float64
+		notice           contract.Notice
+		end              time.Time
+		at               int // its counter in counts; -1 for a request's limit, counted on its own line
+	}
+	var each []counting
+	var counts []Counter
 	for _, l := range settings.Limits {
 		if l.Metric != u.Dimension {
 			continue
@@ -170,66 +176,79 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settin
 		if err != nil {
 			return 0, nil, nil, err
 		}
-		notice := contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account, Dimension: l.Metric,
-			Period: l.Period, Limit: l.Max, Burst: l.Burst, At: now}
+		k := counting{l: l, limit: limit, exhausted: exhausted, at: -1, notice: contract.Notice{V: contract.Version,
+			Tenant: ref.Tenant, Account: ref.Account, Dimension: l.Metric, Period: l.Period, Limit: l.Max,
+			Burst: l.Burst, At: now}}
 		var key string
-		var end time.Time
 		keep := callLimitKept
 		switch l.Period {
 		case contract.PeriodRequest:
-			beyond = max(beyond, count-limit)
-			notice.Percent, notice.Used, notice.Line = 100, string(u.Count), u.LineID
-			for _, k := range []struct {
-				kind string
-				over bool
-			}{{contract.NoticeLimitReached, count > limit}, {contract.NoticeLimitExhausted, count > exhausted}} {
-				if !k.over {
-					continue
-				}
-				notice.Kind = k.kind
-				notices = append(notices, notice)
-			}
+			each = append(each, k)
 			continue
 		case contract.PeriodCall:
 			if u.CallID == "" {
 				continue // a line of no call is in no call's limit
 			}
-			key, notice.CallID = limitKey(ref, l, u.CallID), u.CallID
+			key, k.notice.CallID = limitKey(ref, l, u.CallID), u.CallID
 		default:
 			start, periodEnd, err := budgetWindow(l.Period, settings.TimeZone, settings.Anchor, settings.Cycle,
 				u.OccurredAt)
 			if err != nil {
 				return 0, nil, nil, err
 			}
-			key, keep, end = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)),
+			key, keep, k.end = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)),
 				max(periodEnd.Sub(now), 0)+2*24*time.Hour, periodEnd
 		}
-		total, over, added, err := c.Store.CountLimit(ctx, key, u.LineID, count, limit, keep, c.Remember)
-		if err != nil {
-			return 0, nil, nil, fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
+		k.at = len(counts)
+		counts = append(counts, Counter{Key: key, By: u.LineID, Amount: count, Limit: &k.limit, Keep: keep})
+		each = append(each, k)
+	}
+	got, err := c.Store.Count(ctx, counts, c.Remember)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("count %s against its limits: %w", u.LineID, err)
+	}
+	beyond := 0.0
+	var kept []spentTotal
+	var notices []contract.Notice
+	for _, k := range each {
+		notice := k.notice
+		if k.at < 0 { // a request's limit: the line alone
+			beyond = max(beyond, count-k.limit)
+			notice.Percent, notice.Used, notice.Line = 100, string(u.Count), u.LineID
+			for _, r := range []struct {
+				kind string
+				over bool
+			}{{contract.NoticeLimitReached, count > k.limit}, {contract.NoticeLimitExhausted, count > k.exhausted}} {
+				if r.over {
+					notice.Kind = r.kind
+					notices = append(notices, notice)
+				}
+			}
+			continue
 		}
-		if !end.IsZero() {
-			kept = append(kept, spentTotal{key, total, end})
+		total := got[k.at].Total
+		if !k.end.IsZero() {
+			kept = append(kept, spentTotal{counts[k.at].Key, total, k.end})
 		}
-		beyond = max(beyond, over)
-		if !added {
+		beyond = max(beyond, got[k.at].Over)
+		if !got[k.at].Added {
 			continue
 		}
 		before := total - count
 		notice.Used = strconv.FormatFloat(total, 'f', -1, 64)
 		crossed := func(mark float64) bool { return before < mark && total >= mark }
-		for _, pct := range l.WarnAt {
-			if crossed(limit * float64(pct) / 100) {
+		for _, pct := range k.l.WarnAt {
+			if crossed(k.limit * float64(pct) / 100) {
 				notice.Kind, notice.Percent = contract.NoticeLimitWarning, pct
 				notices = append(notices, notice)
 			}
 		}
-		for _, k := range []struct {
+		for _, r := range []struct {
 			kind string
 			mark float64
-		}{{contract.NoticeLimitReached, limit}, {contract.NoticeLimitExhausted, exhausted}} {
-			if crossed(k.mark) {
-				notice.Kind, notice.Percent = k.kind, 100
+		}{{contract.NoticeLimitReached, k.limit}, {contract.NoticeLimitExhausted, k.exhausted}} {
+			if crossed(r.mark) {
+				notice.Kind, notice.Percent = r.kind, 100
 				notices = append(notices, notice)
 			}
 		}

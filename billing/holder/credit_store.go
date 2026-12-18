@@ -566,44 +566,84 @@ func (r *RedisCredit) AddSpent(ctx context.Context, key, chargeKey string, amoun
 	return total, added == 1, err
 }
 
-// countLimitScript adds ARGV[1] to the limit usage KEYS[1] once per line: KEYS[2] keeps, for ARGV[3] seconds (0: for
-// good), how much of the line was past the limit ARGV[4] when it was counted. The usage is kept ARGV[2] seconds (0:
-// for good). It returns whether it added, the usage and the line's part past the limit.
-var countLimitScript = rueidis.NewLuaScript(`
-local over = redis.call('GET', KEYS[2])
-if over then return {0, redis.call('GET', KEYS[1]) or '0', over} end
-local total = redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
-if tonumber(ARGV[2]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
-local after, limit = tonumber(total), tonumber(ARGV[4])
-over = string.format('%.17g', math.max(after - limit, 0) - math.max(after - tonumber(ARGV[1]) - limit, 0))
-if tonumber(ARGV[3]) > 0 then redis.call('SET', KEYS[2], over, 'EX', ARGV[3])
-else redis.call('SET', KEYS[2], over) end
-return {1, total, over}`)
+// countScript counts each pair of keys KEYS[2i-1] (the counter) and KEYS[2i] (the line's or charge's marker), with
+// ARGV[4i-3] the amount, ARGV[4i-2] the counter's keep seconds (0: for good), ARGV[4i-1] the marker's (0: for good)
+// and ARGV[4i] the limit (” for a budget). A budget's count adds once per marker; a limit's keeps in its marker how
+// much of the line was past the limit. It returns, per pair, whether it added, the total and the part past.
+var countScript = rueidis.NewLuaScript(`
+local out = {}
+for i = 1, #KEYS / 2 do
+  local key, by, b = KEYS[2*i-1], KEYS[2*i], 4*(i-1)
+  local amount, keep, seen, limit = ARGV[b+1], tonumber(ARGV[b+2]), tonumber(ARGV[b+3]), ARGV[b+4]
+  if limit == '' then
+    local fresh
+    if seen > 0 then fresh = redis.call('SET', by, '1', 'NX', 'EX', seen)
+    else fresh = redis.call('SET', by, '1', 'NX') end
+    if fresh then
+      local total = redis.call('INCRBYFLOAT', key, amount)
+      if keep > 0 then redis.call('EXPIRE', key, keep) end
+      out[#out+1] = 1; out[#out+1] = total; out[#out+1] = '0'
+    else
+      out[#out+1] = 0; out[#out+1] = redis.call('GET', key) or '0'; out[#out+1] = '0'
+    end
+  else
+    local over = redis.call('GET', by)
+    if over then
+      out[#out+1] = 0; out[#out+1] = redis.call('GET', key) or '0'; out[#out+1] = over
+    else
+      local total = redis.call('INCRBYFLOAT', key, amount)
+      if keep > 0 then redis.call('EXPIRE', key, keep) end
+      local after, cap = tonumber(total), tonumber(limit)
+      over = string.format('%.17g', math.max(after - cap, 0) - math.max(after - tonumber(amount) - cap, 0))
+      if seen > 0 then redis.call('SET', by, over, 'EX', seen) else redis.call('SET', by, over) end
+      out[#out+1] = 1; out[#out+1] = total; out[#out+1] = over
+    end
+  end
+end
+return out`)
 
-// CountLimit implements CreditStore.
-func (r *RedisCredit) CountLimit(ctx context.Context, key, lineID string, count, limit float64, keep,
-	seen time.Duration) (float64, float64, bool, error) {
-	res, err := countLimitScript.Exec(ctx, r.Client, []string{r.spentKey(key), r.spentKey(key) + ":by:" + lineID},
-		[]string{strconv.FormatFloat(count, 'f', -1, 64), strconv.Itoa(int(keep.Seconds())),
-			strconv.Itoa(int(seen.Seconds())), strconv.FormatFloat(limit, 'f', -1, 64)}).ToArray()
-	if err != nil {
-		return 0, 0, false, err
+// Count implements CreditStore.
+func (r *RedisCredit) Count(ctx context.Context, counts []Counter, seen time.Duration) ([]Counted, error) {
+	if len(counts) == 0 {
+		return nil, nil
 	}
-	added, err := res[0].AsInt64()
-	if err != nil {
-		return 0, 0, false, err
+	keys, args := make([]string, 0, 2*len(counts)), make([]string, 0, 4*len(counts))
+	seenS := strconv.Itoa(int(seen.Seconds()))
+	for _, c := range counts {
+		limit := ""
+		if c.Limit != nil {
+			limit = strconv.FormatFloat(*c.Limit, 'f', -1, 64)
+		}
+		keys = append(keys, r.spentKey(c.Key), r.spentKey(c.Key)+":by:"+c.By)
+		args = append(args, strconv.FormatFloat(c.Amount, 'f', -1, 64), strconv.Itoa(int(c.Keep.Seconds())), seenS,
+			limit)
 	}
-	var vals [2]float64
-	for i := range vals {
-		s, err := res[i+1].ToString()
+	res, err := countScript.Exec(ctx, r.Client, keys, args).ToArray()
+	if err != nil {
+		return nil, err
+	}
+	if len(res) != 3*len(counts) {
+		return nil, fmt.Errorf("count: %d answers for %d counts", len(res), len(counts))
+	}
+	out := make([]Counted, len(counts))
+	for i := range out {
+		added, err := res[3*i].AsInt64()
 		if err != nil {
-			return 0, 0, false, err
+			return nil, err
 		}
-		if vals[i], err = strconv.ParseFloat(s, 64); err != nil {
-			return 0, 0, false, err
+		var vals [2]float64
+		for j := range vals {
+			s, err := res[3*i+1+j].ToString()
+			if err != nil {
+				return nil, err
+			}
+			if vals[j], err = strconv.ParseFloat(s, 64); err != nil {
+				return nil, err
+			}
 		}
+		out[i] = Counted{Total: vals[0], Over: vals[1], Added: added == 1}
 	}
-	return vals[0], vals[1], added == 1, nil
+	return out, nil
 }
 
 func (r *RedisCredit) reservationsKey(a contract.AccountRef) string {

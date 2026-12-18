@@ -139,6 +139,21 @@ type Settings struct {
 	Options       json.RawMessage   `json:"options,omitempty"`
 }
 
+// Counter is one count of a line or charge (By) against a budget's spend or a limit's usage (Key), kept Keep (0: for
+// good). Limit is the limit's cap, nil for a budget.
+type Counter struct {
+	Key, By string
+	Amount  float64
+	Limit   *float64
+	Keep    time.Duration
+}
+
+// Counted is what a Counter found: the counter's total, the part of the line past the limit and whether it added.
+type Counted struct {
+	Total, Over float64
+	Added       bool
+}
+
 // CreditStore keeps the calls and settings the credit states need, in the engine's Redis beside the position.
 type CreditStore interface {
 	// Calls reads the running calls. Calls it cannot read are kept aside and named in an *UnreadableCalls error,
@@ -166,11 +181,11 @@ type CreditStore interface {
 	// for keep (0: for good); it returns the total and whether it added.
 	AddSpent(ctx context.Context, key, chargeKey string, amount float64, keep, seen time.Duration) (float64, bool,
 		error)
-	// CountLimit adds a line's count to a limit's usage once per line (remembered for seen), keeping the usage for
-	// keep (0: for good). It returns the usage and how much of this line was past limit, as its first count found it:
-	// a repeat returns what the first count kept, so what a line took past a limit is never lost between two writes.
-	CountLimit(ctx context.Context, key, lineID string, count, limit float64, keep, seen time.Duration) (
-		total, over float64, added bool, err error)
+	// Count adds each count to its counter once per line or charge (remembered for seen), all in one write, and
+	// returns each counter's total. A limit's count (Limit set) also returns how much of the line was past it, as its
+	// first count found it: a repeat returns what the first count kept, so what a line took past a limit is never lost
+	// between two writes. A budget's count (AddSpent) returns no part past.
+	Count(ctx context.Context, counts []Counter, seen time.Duration) ([]Counted, error)
 	// Reservations reads an account's reservations by id, lapsed ones included.
 	Reservations(ctx context.Context, a contract.AccountRef) (map[string]Reservation, error)
 	// PutReservation keeps a reservation; an account's reservations go once none was kept for ReservationLapse.

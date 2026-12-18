@@ -7,6 +7,7 @@ package holder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"testing"
@@ -176,7 +177,14 @@ func TestRedisKeepsWhatALineTookPastALimitWithItsCount(t *testing.T) {
 		over         float64
 		added        bool
 	}{{"l1", 8, 8, 0, true}, {"l2", 4, 12, 2, true}, {"l2", 4, 12, 2, false}, {"l3", 4, 16, 4, true}} {
-		total, over, added, err := st.CountLimit(ctx, "limit:t:a:m:cycle:1", c.line, c.count, 10, time.Hour, 0)
+		limit := 10.0
+		got, err := st.Count(ctx, []Counter{{Key: "limit:t:a:m:cycle:1", By: c.line, Amount: c.count, Limit: &limit,
+			Keep: time.Hour}}, 0)
+		var total, over float64
+		var added bool
+		if err == nil {
+			total, over, added = got[0].Total, got[0].Over, got[0].Added
+		}
 		if err != nil || total != c.total || over != c.over || added != c.added {
 			t.Fatalf("%s: total %v over %v added %v (%v), want %v %v %v", c.line, total, over, added, err, c.total,
 				c.over, c.added)
@@ -519,5 +527,41 @@ func TestRedisReadsTheCallsItCanAndKeepsTheOthersAside(t *testing.T) {
 	}
 	if calls, err := r.Calls(ctx); err != nil || len(calls) != 1 { // moved: not named again at the next load
 		t.Fatalf("read again: %+v, %v; want good alone and nothing unreadable", calls, err)
+	}
+}
+
+// One write counts a line against several counters, budgets and limits alike, each once: the line counted again
+// adds nothing and returns the totals and the part past each limit its first count found.
+func TestRedisCountsALineAgainstEveryCounterInOneWrite(t *testing.T) {
+	ctx := t.Context()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
+		SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	st := &RedisCredit{Client: rc, Prefix: "count_it_" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
+	day, call := 10.0, 5.0
+	counts := func(line string, n float64) []Counter {
+		return []Counter{
+			{Key: "budget:day", By: line, Amount: n, Keep: time.Hour},
+			{Key: "limit:day", By: line, Amount: n, Limit: &day, Keep: time.Hour},
+			{Key: "limit:call", By: line, Amount: n, Limit: &call},
+		}
+	}
+	for _, c := range []struct {
+		line string
+		n    float64
+		want []Counted
+	}{
+		{"l1", 4, []Counted{{4, 0, true}, {4, 0, true}, {4, 0, true}}},
+		{"l2", 3, []Counted{{7, 0, true}, {7, 0, true}, {7, 2, true}}},
+		{"l2", 3, []Counted{{7, 0, false}, {7, 0, false}, {7, 2, false}}}, // applied again
+		{"l3", 5, []Counted{{12, 0, true}, {12, 2, true}, {12, 5, true}}},
+	} {
+		got, err := st.Count(ctx, counts(c.line, c.n), time.Minute)
+		if err != nil || fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Fatalf("%s: %v (%v), want %v", c.line, got, err, c.want)
+		}
 	}
 }

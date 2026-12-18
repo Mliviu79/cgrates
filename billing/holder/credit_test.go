@@ -87,17 +87,31 @@ func (s *fakeCreditStore) AddSpent(_ context.Context, key, chargeKey string, amo
 	return s.spent[key], true, nil
 }
 
-func (s *fakeCreditStore) CountLimit(_ context.Context, key, lineID string, count, limit float64, _,
-	seen time.Duration) (float64, float64, bool, error) {
+func (s *fakeCreditStore) Count(_ context.Context, counts []Counter, seen time.Duration) ([]Counted, error) {
 	s.seenFor = append(s.seenFor, seen)
-	if over, ok := s.over[key+"|"+lineID]; ok {
-		return s.spent[key], over, false, nil
+	out := make([]Counted, len(counts))
+	for i, c := range counts {
+		if c.Limit == nil {
+			if s.seen[c.Key+"|"+c.By] {
+				out[i] = Counted{Total: s.spent[c.Key]}
+				continue
+			}
+			s.seen[c.Key+"|"+c.By] = true
+			s.spent[c.Key] += c.Amount
+			out[i] = Counted{Total: s.spent[c.Key], Added: true}
+			continue
+		}
+		if over, ok := s.over[c.Key+"|"+c.By]; ok {
+			out[i] = Counted{Total: s.spent[c.Key], Over: over}
+			continue
+		}
+		before := s.spent[c.Key]
+		s.spent[c.Key] += c.Amount
+		over := max(s.spent[c.Key]-*c.Limit, 0) - max(before-*c.Limit, 0)
+		s.over[c.Key+"|"+c.By] = over
+		out[i] = Counted{Total: s.spent[c.Key], Over: over, Added: true}
 	}
-	before := s.spent[key]
-	s.spent[key] += count
-	over := max(s.spent[key]-limit, 0) - max(before-limit, 0)
-	s.over[key+"|"+lineID] = over
-	return s.spent[key], over, true, nil
+	return out, nil
 }
 
 func (s *fakeCreditStore) PastLines(_ context.Context, a contract.AccountRef, callID string, lines *int) (bool,

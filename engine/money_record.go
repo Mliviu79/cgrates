@@ -35,6 +35,8 @@ type MoneyRecord struct {
 	ResultHash string `json:",omitempty"`
 	// Allowances is what each of the request's AllowanceSteps did, stored with the money it was written with.
 	Allowances []*AllowanceDone `json:",omitempty"`
+	// Legs is what each further account of the request (AmountDebit.Legs) gave, in its order.
+	Legs []*CallCost `json:",omitempty"`
 
 	condition *MoneyCondition // checked and written with it (DebitAmount's Condition); not stored
 	resources Resources       // the allowances an AllowanceStep changed, written with it; not stored
@@ -70,7 +72,7 @@ const moneyRecordVersion = 2
 func (rec *MoneyRecord) resultHash() string {
 	f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 	fields := []string{strconv.Itoa(moneyRecordVersion), f(rec.Filled)}
-	if cc := rec.CallCost; cc != nil {
+	costFields := func(cc *CallCost) {
 		fields = append(fields, "cost", f(cc.Cost))
 		if as := cc.AccountSummary; as != nil {
 			fields = append(fields, "account", as.Tenant, as.AccountID)
@@ -79,11 +81,18 @@ func (rec *MoneyRecord) resultHash() string {
 			}
 		}
 	}
+	if rec.CallCost != nil {
+		costFields(rec.CallCost)
+	}
 	for _, a := range rec.Allowances {
 		fields = append(fields, "allowance", a.Message, strconv.FormatBool(a.Refused))
 		for _, id := range slices.Sorted(maps.Keys(a.Excess)) {
 			fields = append(fields, id, f(a.Excess[id]))
 		}
+	}
+	for _, cc := range rec.Legs {
+		fields = append(fields, "leg")
+		costFields(cc)
 	}
 	return contentHash(fields...)
 }

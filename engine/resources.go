@@ -44,6 +44,9 @@ type ResourceProfile struct {
 	// (10^rounding_decimals a credit), and captures post nothing (the debit itself took the credit). It is claimed
 	// only through such a debit (available = spendable - pending).
 	Ledger bool
+	// LedgerAccount is the account a Ledger resource holds claims on, one of the accounts its debit debits (the
+	// debit's own or one of its Legs); empty is the debit's own account.
+	LedgerAccount string
 
 	lkID string // holds the reference towards guardian lock key
 }
@@ -65,6 +68,7 @@ func (rp *ResourceProfile) Clone() *ResourceProfile {
 		Recurrence:        rp.Recurrence.Clone(),
 		WindowRetention:   rp.WindowRetention,
 		Ledger:            rp.Ledger,
+		LedgerAccount:     rp.LedgerAccount,
 	}
 	if rp.FilterIDs != nil {
 		clone.FilterIDs = make([]string, len(rp.FilterIDs))

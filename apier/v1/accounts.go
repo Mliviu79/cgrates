@@ -471,6 +471,8 @@ type AttrDebitAmount struct {
 	Amount     float64
 	At         time.Time
 	APIOpts    map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+	// Legs are further accounts of the tenant debited in the same write (engine.AmountLeg).
+	Legs []*engine.AmountLeg
 }
 
 // DebitAmountIf is DebitAmount with a Condition or an Allowance step it needs: a caller that must not have its condition ignored calls
@@ -493,7 +495,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowances: attr.Allowances, Tenant: tnt, Account: attr.Account, Key: attr.Key,
-		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts},
+		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts, Legs: attr.Legs},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)

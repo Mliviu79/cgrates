@@ -218,11 +218,11 @@ func resourceIDAt(p *ResourceProfile, at time.Time) (string, error) {
 	return windowID(p.ID, start), nil
 }
 
-// applyAllowances applies the steps in order to their locked resources, a ledger resource's limit being spendable,
-// and returns what each did, the resources they changed, and what undoes them all. An Optional claim without room is
+// applyAllowances applies the steps in order to their locked resources, a ledger resource's limit being the
+// spendable credit of its account (spendable, by tenant:account; own is the debit's own account), and returns what each did, the resources they changed, and what undoes them all. An Optional claim without room is
 // told as refused and changes nothing; any other failure undoes the steps applied before it.
-func applyAllowances(per []Resources, steps []*AllowanceStep, tnt string, spendable float64) ([]*AllowanceDone,
-	Resources, func(), error) {
+func applyAllowances(per []Resources, steps []*AllowanceStep, tnt, own string,
+	spendable map[string]float64) ([]*AllowanceDone, Resources, func(), error) {
 	var undos []func()
 	undo := func() {
 		for i := len(undos) - 1; i >= 0; i-- {
@@ -232,7 +232,7 @@ func applyAllowances(per []Resources, steps []*AllowanceStep, tnt string, spenda
 	var changed Resources
 	done := make([]*AllowanceDone, len(steps))
 	for i, s := range steps {
-		d, u, err := applyStep(per[i], s, tnt, spendable)
+		d, u, err := applyStep(per[i], s, tnt, own, spendable)
 		if err == utils.ErrResourceUnavailable && s.Optional {
 			done[i] = &AllowanceDone{Refused: true}
 			continue
@@ -251,11 +251,24 @@ func applyAllowances(per []Resources, steps []*AllowanceStep, tnt string, spenda
 	return done, changed, undo, nil
 }
 
-// applyStep applies one step to its locked resources rs, a ledger resource's limit being spendable.
-func applyStep(rs Resources, s *AllowanceStep, tnt string, spendable float64) (*AllowanceDone, func(), error) {
+// applyStep applies one step to its locked resources rs, a ledger resource's limit being its account's spendable.
+func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[string]float64) (*AllowanceDone,
+	func(), error) {
 	for _, r := range rs {
 		if r.rPrf.Ledger {
-			r.ledgerLimit = &spendable
+			acc := own
+			if r.rPrf.LedgerAccount != utils.EmptyString {
+				acc = utils.ConcatenatedKey(tnt, r.rPrf.LedgerAccount)
+			}
+			limit, debited := spendable[acc]
+			if !debited {
+				for _, r := range rs {
+					r.ledgerLimit = nil
+				}
+				return nil, nil, fmt.Errorf("%w: ledger resource %s holds account %s, which the debit does not debit",
+					utils.ErrInvalidAmount, r.rPrf.TenantID(), acc)
+			}
+			r.ledgerLimit = &limit
 		}
 		if s.Op == AllowanceClaim && s.TTL != nil && *s.TTL != 0 {
 			r.ttl = s.TTL

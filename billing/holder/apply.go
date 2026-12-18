@@ -806,8 +806,7 @@ func finishPriced(ctx context.Context, pr pricing, m *contract.Usage, p payer, k
 	debited := func(known Money) { pr.st.debited(ref, known) }
 	var c contract.Charge
 	c, err = rate(ctx, pr.eng, m, billionths, p.tenant, p.account, sheet.id, key, pr.applied, bill, debited, tier)
-	c.CardVersion = p.card
-	c.Layer = p.layer
+	stampPriced(&c, p)
 	if err != nil && errors.Is(err, errRefused) {
 		if c.Key != "" {
 			c.Partial = true
@@ -838,11 +837,24 @@ func finishPriced(ctx context.Context, pr pricing, m *contract.Usage, p payer, k
 	if err := count(ctx); err != nil {
 		return contract.Charge{}, err
 	}
+	withAdjustment(&c, adjustment)
+	pr.st.took(c)
+	return c, nil
+}
+
+// stampPriced says on a charge the card version and the layer it was priced at. Every path that prices a charge
+// stamps it here, so a line charged on the conditional path and the same line replayed on the normal one publish the
+// same charge.
+func stampPriced(c *contract.Charge, p payer) {
+	c.CardVersion = p.card
+	c.Layer = p.layer
+}
+
+// withAdjustment says on a charge the adjustment its accumulation made, if any.
+func withAdjustment(c *contract.Charge, adjustment *big.Rat) {
 	if adjustment.Sign() != 0 {
 		c.Adjustment = contract.Decimal(fixedString(adjustment, RoundingDecimals))
 	}
-	pr.st.took(c)
-	return c, nil
 }
 
 // rate takes a line's amount for a payer. A billed line is one exact debit in the engine (APIerSv1.DebitAmount),

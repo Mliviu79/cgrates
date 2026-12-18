@@ -138,9 +138,8 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 		c := chargeOf(m, tenantAccount{p.tenant, p.account}, key, at, true, out.Cost, debitsOfSummary(out.AccountSummary))
 		c.EvidenceMissing = !debitsAddUpTo(c.Debits, c.Cost)
 		keepRecord(pr.eng, m, c, id, out.AccountSummary)
-		if adjustment.Sign() != 0 {
-			c.Adjustment = contract.Decimal(a.Adjustment)
-		}
+		stampPriced(&c, p)
+		withAdjustment(&c, adjustment)
 		pr.read = &firstRead{key: key, paid: &c}
 		return true, nil
 	}

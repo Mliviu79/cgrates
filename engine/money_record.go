@@ -86,6 +86,9 @@ func (rec *MoneyRecord) resultHash() string {
 	}
 	for _, a := range rec.Allowances {
 		fields = append(fields, "allowance", a.Message, strconv.FormatBool(a.Refused))
+		if a.Granted != 0 {
+			fields = append(fields, "granted", f(a.Granted))
+		}
 		for _, id := range slices.Sorted(maps.Keys(a.Excess)) {
 			fields = append(fields, id, f(a.Excess[id]))
 		}

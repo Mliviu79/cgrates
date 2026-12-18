@@ -125,3 +125,88 @@ func TestALedgerResourceOfAnotherAccountIsRefused(t *testing.T) {
 		t.Fatalf("parent %v, want 4", p)
 	}
 }
+
+// upToClaim is a claim of up to upTo seconds on seconds, the child's credit and the parent's, at their rates.
+func upToClaim(key, usage string, upTo, childRate, parentRate float64, optional bool) AmountDebit {
+	d := legDebit(key, 0, 0, AllowanceClaim, usage, map[string]float64{"seconds": 1,
+		"credit": credits(childRate), "parent_credit": credits(parentRate)})
+	d.Allowances[0].ProfileIDs = []string{"seconds", "credit", "parent_credit"}
+	d.Allowances[0].UpTo, d.Allowances[0].Optional = upTo, optional
+	return d
+}
+
+// An up-to claim takes the largest quantity every allowance has room for, each at its own rate (RFC 8506 granted up
+// to requested): the child's 13 credits at 0.25/s give 52 s, the parent's 4 at 0.10/s 40 s, the seconds 100: 40 s.
+// The next one finds the parent's credit held: refused, or told as refused when optional.
+func TestAnUpToClaimTakesWhatEveryAllowanceHasRoomFor(t *testing.T) {
+	_, rS := legsDM(t)
+	got, err := DebitAmount(upToClaim("u1", "c1", 120, 0.25, 0.1, false), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Allowances[0].Granted != 40 {
+		t.Fatalf("granted %v, want 40", got.Allowances[0].Granted)
+	}
+	for id, want := range map[string]float64{"seconds": 40, "credit": credits(10), "parent_credit": credits(4)} {
+		if h := inMemory(t, rS, id); h[0] != want {
+			t.Fatalf("%s holds %v, want %v", id, h, want)
+		}
+	}
+	again, err := DebitAmount(upToClaim("u1", "c1", 120, 0.25, 0.1, false), nil)
+	if err != nil || again.Fresh || again.Allowances[0].Granted != 40 {
+		t.Fatalf("repeat answered %+v, %v", again, err)
+	}
+	if _, err := DebitAmount(upToClaim("u1", "c1", 60, 0.25, 0.1, false), nil); !errors.Is(err, utils.ErrIDReused) {
+		t.Fatalf("same key up to 60: %v, want ErrIDReused", err)
+	}
+	if _, err := DebitAmount(upToClaim("u2", "c2", 120, 0.25, 0.1, false), nil); !errors.Is(err,
+		utils.ErrResourceUnavailable) {
+		t.Fatalf("a claim with the parent's credit held: %v, want refused", err)
+	}
+	opt, err := DebitAmount(upToClaim("u3", "c3", 120, 0.25, 0.1, true), nil)
+	if err != nil || !opt.Allowances[0].Refused {
+		t.Fatalf("an optional claim with no room answered %+v, %v", opt, err)
+	}
+	// claimed again under its own id (a renewal), what it holds counts as free: the same 40 s
+	renew, err := DebitAmount(upToClaim("u4", "c1", 120, 0.25, 0.1, false), nil)
+	if err != nil || renew.Allowances[0].Granted != 40 {
+		t.Fatalf("the claim again under its id answered %+v, %v", renew, err)
+	}
+}
+
+// A rate that does not divide the room never takes past it: 0.3 units a second on 10 units of room is 33 s (9.9,
+// taken as 10), never 34.
+func TestAnUpToClaimNeverTakesPastTheRoom(t *testing.T) {
+	_, rS := legsDM(t)
+	d := stepDebit("r1", 0, AllowanceClaim, "c1", map[string]float64{"seconds": 0.3, "credit": 0})
+	d.Allowances[0].UpTo = 1000
+	d.Allowances[0].ProfileIDs = []string{"seconds"}
+	d.Allowances[0].UnitsOf = map[string]float64{"seconds": 0.3}
+	// 90 of the 100 seconds held first
+	pre := stepDebit("r0", 0, AllowanceClaim, "c0", map[string]float64{"seconds": 90, "credit": 0})
+	if _, err := DebitAmount(pre, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DebitAmount(d, nil)
+	if err != nil || got.Allowances[0].Granted != 33 {
+		t.Fatalf("answered %+v, %v; want 33", got, err)
+	}
+	if h := inMemory(t, rS, "seconds"); h[0] != 100 {
+		t.Fatalf("seconds hold %v, want 100", h)
+	}
+}
+
+// UpTo is a claim's only: on a capture it is refused, and a fraction is refused, before anything changes.
+func TestAnUpToStepIsCheckedFirst(t *testing.T) {
+	legsDM(t)
+	d := stepDebit("v1", 0, AllowanceCapture, "c1", map[string]float64{"seconds": 1, "credit": 0})
+	d.Allowances[0].UpTo = 10
+	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrInvalidAmount) {
+		t.Fatalf("an up-to capture: %v, want ErrInvalidAmount", err)
+	}
+	d = stepDebit("v2", 0, AllowanceClaim, "c1", map[string]float64{"seconds": 1, "credit": 0})
+	d.Allowances[0].UpTo = 10.5
+	if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrInvalidAmount) {
+		t.Fatalf("an up-to claim of 10.5: %v, want ErrInvalidAmount", err)
+	}
+}

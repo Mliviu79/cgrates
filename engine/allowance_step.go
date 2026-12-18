@@ -41,6 +41,10 @@ type AllowanceStep struct {
 	Event      map[string]any     // what the profiles' filters see
 	// Optional makes a claim refused for room a refused step (AllowanceDone.Refused) instead of a refused request.
 	Optional bool
+	// UpTo makes a claim take the largest whole quantity q, at most UpTo, that every resource has room for, each
+	// taking ceil(q x UnitsOf[id]) (UnitsOf are then units per quantity, of zero or more); refused only when q is 0
+	// (RFC 8506 Granted-Service-Unit up to the Requested-Service-Unit). Labels never limit q.
+	UpTo float64
 }
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
@@ -50,6 +54,8 @@ type AllowanceDone struct {
 	Message string             `json:",omitempty"`
 	Refused bool               `json:",omitempty"`
 	Excess  map[string]float64 `json:",omitempty"`
+	// Granted is the quantity an UpTo claim took.
+	Granted float64 `json:",omitempty"`
 }
 
 // check refuses a step that cannot be applied, before anything is locked.
@@ -69,6 +75,20 @@ func (s *AllowanceStep) check() error {
 	if s.UsageID == utils.EmptyString || len(s.ProfileIDs) == 0 {
 		return utils.NewErrMandatoryIeMissing("UsageID", "ProfileIDs")
 	}
+	if s.UpTo != 0 {
+		if s.Op != AllowanceClaim {
+			return fmt.Errorf("%w: only a claim takes up to a quantity, not a %s", utils.ErrInvalidAmount, s.Op)
+		}
+		if err := wholeUnits(map[string]float64{"UpTo": s.UpTo}); err != nil || s.UpTo < 0 {
+			return fmt.Errorf("%w: UpTo %v is not a whole quantity above zero", utils.ErrInvalidAmount, s.UpTo)
+		}
+		for id, f := range s.UnitsOf {
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+				return fmt.Errorf("%w: units per quantity %v for resource %s", utils.ErrInvalidAmount, f, id)
+			}
+		}
+		return nil
+	}
 	return wholeUnits(s.UnitsOf)
 }
 
@@ -76,6 +96,9 @@ func (s *AllowanceStep) check() error {
 func (s *AllowanceStep) content() []string {
 	ids := slices.Sorted(slices.Values(s.ProfileIDs))
 	out := []string{"allowance", s.Op, s.UsageID, strconv.FormatBool(s.Optional)}
+	if s.UpTo != 0 {
+		out = append(out, "upto", strconv.FormatFloat(s.UpTo, 'g', -1, 64))
+	}
 	if !s.Time.IsZero() {
 		out = append(out, s.Time.UTC().Format(time.RFC3339Nano))
 	}
@@ -286,14 +309,25 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		if s.Labels != nil {
 			labels = utils.NewStringSet(s.Labels)
 		}
-		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, s.UnitsOf, false, labels)
+		unitsOf, granted := s.UnitsOf, 0.0
+		if s.UpTo != 0 {
+			var err error
+			if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
+				return nil, nil, err
+			}
+			unitsOf = make(map[string]float64, len(s.UnitsOf))
+			for id, f := range s.UnitsOf {
+				unitsOf[id] = math.Ceil(granted * f)
+			}
+		}
+		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, unitsOf, false, labels)
 		if err != nil {
 			return nil, nil, err
 		}
 		if labels == nil {
 			msg = utils.EmptyString // without labels the message is the first resource's, which tells nothing
 		}
-		return &AllowanceDone{Message: msg}, restore, nil
+		return &AllowanceDone{Message: msg, Granted: granted}, restore, nil
 	case AllowanceCapture, AllowanceFinal:
 		excess, undo, err := rs.capture(s.UsageID, s.UnitsOf, s.Op == AllowanceFinal)
 		if err != nil {

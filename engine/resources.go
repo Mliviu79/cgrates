@@ -637,6 +637,51 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 	return msg, nil
 }
 
+// largestFit is the largest whole quantity q, at most upTo, for which every resource not in labels has room for
+// ceil(q x perUnit[id]) more units, the usage id's own units counted as free (a claim again replaces them); it
+// refuses with utils.ErrResourceUnavailable when q is 0.
+func (rs Resources) largestFit(id string, perUnit map[string]float64, upTo float64, labels utils.StringSet) (float64,
+	error) {
+	q := upTo
+	for _, r := range rs {
+		r.removeExpiredUnits()
+		if r.rPrf == nil {
+			return 0, fmt.Errorf("empty configuration for resourceID: %s", r.TenantID())
+		}
+		f, ok := perUnit[r.rPrf.ID]
+		if !ok {
+			return 0, fmt.Errorf("%s names no units for resource %s", utils.OptsResourcesUnitsOf, r.rPrf.ID)
+		}
+		if f == 0 || labels.Has(r.rPrf.ID) {
+			continue
+		}
+		limit := r.rPrf.Limit
+		if r.rPrf.Ledger {
+			if r.ledgerLimit == nil {
+				return 0, fmt.Errorf("resource %s holds credit: it is claimed with its account's debit", r.rPrf.ID)
+			}
+			limit = *r.ledgerLimit
+		}
+		if limit == -1 {
+			continue
+		}
+		used := r.TotalUsage()
+		if own, has := r.Usages[id]; has {
+			used -= own.Units
+		}
+		room := math.Max(limit-used, 0)
+		fit := math.Floor(room / f)
+		for fit > 0 && math.Ceil(fit*f) > room { // float rounding: never past the room
+			fit--
+		}
+		q = math.Min(q, fit)
+	}
+	if q <= 0 {
+		return 0, utils.ErrResourceUnavailable
+	}
+	return q, nil
+}
+
 // keepUsage keeps what each resource holds under the usage id, and returns what puts it back: for an allocation or
 // a release whose store failed, so memory never shows what was not stored.
 func (rs Resources) keepUsage(id string) (restore func()) {

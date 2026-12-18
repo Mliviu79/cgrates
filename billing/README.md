@@ -148,7 +148,7 @@ prices a call is its hash of lines (`<prefix>call:<call id>`), its stamp (`<pref
 (`<prefix>sheets:<call id>`), when each line was first applied (`<prefix>applied:<call id>`), its per-call tier
 counts and what each of its lines accrued (both listed in `<prefix>callkeys:<call id>`). Redis keeps them while the call may still be busy: every message of a
 call lists it in `<prefix>touched` by when. With an archive (`CGR_BILLING_ARCHIVE_URL`, the engine's own Postgres),
-a call untouched for `-archive-window` (72 hours by default) moves to the table `billing_calls`, saved before its keys
+a call untouched for `-archive-window` (6 hours by default) moves to the table `billing_calls`, saved before its keys
 go, a sweep every 10 seconds of at most `-archive-batch` calls, between messages. A call whose lines wait for its
 answer stays. A message of an archived call brings its evidence back first, then applies as it would have. The
 window only says how long a call stays in memory; it is no limit on late lines. Sheets themselves

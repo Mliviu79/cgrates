@@ -96,7 +96,7 @@ func main() {
 		"count accounts' lines in the engine's ResourceS and answer billing.authorize (the engine must run ResourceS)")
 	flag.DurationVar(&c.credit.SettleGrace, "settle-grace", holder.DefaultSettleGrace, "longest an ended call's estimated cost counts while its duration line is not charged")
 	flag.Float64Var(&c.credit.IdleRate, "idle-rate", 0, "per-second rate the low threshold assumes for an account with no call seen")
-	flag.DurationVar(&c.archiveWindow, "archive-window", 72*time.Hour,
+	flag.DurationVar(&c.archiveWindow, "archive-window", 6*time.Hour,
 		"how long a call's evidence stays in Redis after its last message before it moves to the archive")
 	flag.Int64Var(&c.archiveBatch, "archive-batch", 20, "most calls one archive sweep moves")
 	flag.StringVar(&c.prepareStorDB, "prepare-stordb", "",

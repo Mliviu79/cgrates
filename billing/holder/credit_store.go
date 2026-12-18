@@ -39,8 +39,24 @@ type RedisCredit struct {
 // Forget implements forgetter.
 func (r *RedisCredit) Forget() { r.settingsMu.Lock(); defer r.settingsMu.Unlock(); r.settings.clear() }
 
-// Calls implements CreditStore. A call it cannot read is copied as it is to the hash Prefix+"calls:unreadable", for
-// whoever looks into it, and named in an *UnreadableCalls error with the calls read.
+// moveAside moves calls (ARGV[2..] id, record pairs) from the hash KEYS[2] to KEYS[3], each only while its record is
+// still the one read, under the fence KEYS[1] when ARGV[1] names a generation.
+var moveAside = rueidis.NewLuaScript(`
+if ARGV[1] ~= '' then
+ local cur = redis.call('GET', KEYS[1]) or '0'
+ if cur ~= ARGV[1] then return redis.error_reply('MONEY_FENCED ' .. cur) end
+end
+for i = 2, #ARGV, 2 do
+ if redis.call('HGET', KEYS[2], ARGV[i]) == ARGV[i+1] then
+  redis.call('HSET', KEYS[3], ARGV[i], ARGV[i+1])
+  redis.call('HDEL', KEYS[2], ARGV[i])
+ end
+end
+return 'OK'`)
+
+// Calls implements CreditStore. A call it cannot read is moved as it is to the hash Prefix+"calls:unreadable", for
+// whoever looks into it, and named in an *UnreadableCalls error with the calls read: it is named once, not again at
+// every load.
 func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	all, err := r.Client.Do(ctx, r.Client.B().Hgetall().Key(r.Prefix+"calls").Build()).AsStrMap()
 	if err != nil {
@@ -60,12 +76,17 @@ func (r *RedisCredit) Calls(ctx context.Context) ([]Call, error) {
 	if len(unreadable.IDs) == 0 {
 		return calls, nil
 	}
-	aside := r.Client.B().Hset().Key(r.Prefix + "calls:unreadable").FieldValue()
+	args := []string{r.Fence.value()}
 	for _, id := range unreadable.IDs {
-		aside = aside.FieldValue(id, all[id])
+		args = append(args, id, all[id])
 	}
-	if err := r.Client.Do(ctx, aside.Build()).Error(); err != nil {
-		return nil, fmt.Errorf("keep %d unreadable calls aside: %w", len(unreadable.IDs), err)
+	fenceKey := r.Prefix + "calls"
+	if args[0] != "" {
+		fenceKey = r.Fence.Key
+	}
+	if err := fencedErr(moveAside.Exec(ctx, r.Client, []string{fenceKey, r.Prefix + "calls",
+		r.Prefix + "calls:unreadable"}, args).Error()); err != nil {
+		return nil, fmt.Errorf("move %d unreadable calls aside: %w", len(unreadable.IDs), err)
 	}
 	return calls, &unreadable
 }

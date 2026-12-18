@@ -212,7 +212,9 @@ func apply(ctx context.Context, eng Engine, st state, msg any) ([]contract.Charg
 			if st.Waits != nil {
 				*st.Waits = true
 			}
-			if err := st.Calls.Pend(ctx, *m, pricing{st: st}.now()); err != nil {
+			// kept as of the clock, not the line's applied time: the waiting is noticed by the clock (noticeWaiting),
+			// and a holder catching up applies the call's answer after it, in its turn
+			if err := st.Calls.Pend(ctx, *m, time.Now()); err != nil {
 				return nil, fmt.Errorf("keep line %s until its call is answered: %w", m.LineID, err)
 			}
 			return nil, nil

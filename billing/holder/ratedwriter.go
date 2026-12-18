@@ -54,11 +54,13 @@ var ratedBillingFields = `(t.tenant, t.account, t.subject, t.category, t.destina
 	t.cost, t.answer_time, ` + ratedDebits("t") + `) IS DISTINCT FROM (c.tenant, c.account, c.subject,
 	c.category, c.destination, c.request_type, c.usage, c.cost, c.answer_time, ` + ratedDebits("c") + `)`
 
-// ratedDebits is, for the record of table alias, what its debit took from each balance of its account summary, by
-// balance id (Initial less Value).
+// ratedDebits is, for the record of table alias, what its debit took from each monetary balance of its account
+// summary, by balance id (Initial less Value), leaving out the balances it took nothing from: a credit added or one
+// expired since the first debit is no other debit.
 func ratedDebits(alias string) string {
-	return `(SELECT jsonb_object_agg(b->>'ID', round((b->>'Initial')::numeric - (b->>'Value')::numeric, 9))
-	FROM jsonb_array_elements(` + alias + `.cost_details->'AccountSummary'->'BalanceSummaries') b)`
+	return `COALESCE((SELECT jsonb_object_agg(b->>'ID', round((b->>'Initial')::numeric - (b->>'Value')::numeric, 9))
+	FROM jsonb_array_elements(` + alias + `.cost_details->'AccountSummary'->'BalanceSummaries') b
+	WHERE b->>'Type' = '*monetary' AND round((b->>'Initial')::numeric - (b->>'Value')::numeric, 9) <> 0), '{}')`
 }
 
 // PrepareRated makes the writer's own tables beside cdrs; writers starting together make them once.

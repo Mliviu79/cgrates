@@ -490,7 +490,7 @@ func TestRedisLeavesOutOnlyTheCallInConflict(t *testing.T) {
 	}
 }
 
-// A call whose record cannot be read is copied aside and named; the others are read.
+// A call whose record cannot be read is moved aside and named once; the others are read.
 func TestRedisReadsTheCallsItCanAndKeepsTheOthersAside(t *testing.T) {
 	ctx := t.Context()
 	client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")},
@@ -516,5 +516,8 @@ func TestRedisReadsTheCallsItCanAndKeepsTheOthersAside(t *testing.T) {
 	if s, err := client.Do(ctx, client.B().Hget().Key(prefix+"calls:unreadable").Field("bad").Build()).ToString(); err != nil ||
 		s != `{"call_id":` {
 		t.Fatalf("kept aside %q (%v), want the record as it was", s, err)
+	}
+	if calls, err := r.Calls(ctx); err != nil || len(calls) != 1 { // moved: not named again at the next load
+		t.Fatalf("read again: %+v, %v; want good alone and nothing unreadable", calls, err)
 	}
 }

@@ -132,8 +132,10 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 		return r
 	}
 	publish(rated("e-1", spent([3]any{"main", 10.0, 9.5})))
-	publish(rated("e-2", spent([3]any{"main", 8.25, 7.75})))                              // the same debit, later balances
-	publish(rated("e-3", spent([3]any{"main", 10.0, 9.8}, [3]any{"credit:x", 1.0, 0.7}))) // another split: a conflict
+	publish(rated("e-2", spent([3]any{"main", 8.25, 7.75})))                                 // the same debit, later balances
+	publish(rated("e-4", spent([3]any{"main", 8.25, 7.75}, [3]any{"credit:new", 5.0, 5.0}))) // a credit added since
+	publish(rated("e-3", spent([3]any{"main", 10.0, 9.8}, [3]any{"credit:x", 1.0, 0.7})))    // another split: a conflict
+	publish(rated("e-5", spent([3]any{"credit:y", 3.0, 2.5})))                               // as much from another balance: too
 	// an outcome that is not one: refused whole under its message id
 	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: contract.SubjectOutcomes, Data: []byte("{"),
 		Header: nats.Header{jetstream.MsgIDHeader: []string{"outcomes/broken"}}}); err != nil {
@@ -177,8 +179,9 @@ func TestRatedWriterKeepsEachRecordOnce(t *testing.T) {
 	if n := count(`SELECT count(*) FROM cdrs WHERE origin_id = 'a' AND cost = 0.5`); n != 1 {
 		t.Errorf("record a: %d as first sent, want 1", n)
 	}
-	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 2 {
-		t.Errorf("%d conflicts, want 2 (a with another cost, kept once however often it comes; e split otherwise)", n)
+	if n := count(`SELECT count(*) FROM rated_conflicts`); n != 3 {
+		t.Errorf("%d conflicts, want 3 (a with another cost, kept once however often it comes; e split otherwise, e "+
+			"from another balance)", n)
 	}
 	if n := count(`SELECT count(*) FROM rated_rejected WHERE id IN ('bad', 'long', 'outcomes/broken')`); n != 3 {
 		t.Errorf("%d rejected, want 3 (not an event, too long a tenant, not an outcome)", n)

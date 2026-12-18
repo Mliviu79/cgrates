@@ -36,6 +36,7 @@ type ResourceSv1Interface interface {
 	AuthorizeResources(ctx *context.Context, args *utils.CGREvent, reply *string) error
 	AllocateResources(ctx *context.Context, args *utils.CGREvent, reply *string) error
 	ReleaseResources(ctx *context.Context, args *utils.CGREvent, reply *string) error
+	CaptureResources(ctx *context.Context, args *utils.CGREvent, reply *map[string]float64) error
 	GetResource(ctx *context.Context, args *utils.TenantIDWithAPIOpts, reply *engine.Resource) error
 	GetResourceWithConfig(ctx *context.Context, args *utils.TenantIDWithAPIOpts, reply *engine.ResourceWithConfig) error
 }

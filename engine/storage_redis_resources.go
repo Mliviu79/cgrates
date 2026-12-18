@@ -12,9 +12,9 @@ import (
 	"github.com/redis/rueidis"
 )
 
-// A resource is kept in Redis as a hash: the resource itself without its usages under redisResourceField, and each
-// usage on its own under redisUsageField and its ID. Recording or clearing a usage writes that usage only, so what a
-// change costs does not grow with the usages held.
+// A resource is kept in Redis as a hash: the resource itself without its usages (what was posted included) under
+// redisResourceField, and each usage on its own under redisUsageField and its ID. Recording or clearing a usage
+// writes that usage and the head only, so what a change costs does not grow with the usages held.
 const (
 	redisResourceField = "*resource"
 	redisUsageField    = "u:"
@@ -68,7 +68,7 @@ func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
 	cmds := rueidis.Commands{rs.client.B().Multi().Build()}
 	for _, r := range resources {
 		key := utils.ResourcesPrefix + r.TenantID()
-		head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID})
+		head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted})
 		if err != nil {
 			return err
 		}

@@ -1954,6 +1954,7 @@ const (
 	ResourceSv1AuthorizeResources    = "ResourceSv1.AuthorizeResources"
 	ResourceSv1AllocateResources     = "ResourceSv1.AllocateResources"
 	ResourceSv1ReleaseResources      = "ResourceSv1.ReleaseResources"
+	ResourceSv1CaptureResources      = "ResourceSv1.CaptureResources"
 	APIerSv1SetResourceProfile       = "APIerSv1.SetResourceProfile"
 	APIerSv1RemoveResourceProfile    = "APIerSv1.RemoveResourceProfile"
 	APIerSv1GetResourceProfile       = "APIerSv1.GetResourceProfile"
@@ -2919,7 +2920,7 @@ var CGROptionsSet = NewStringSet([]string{OptsSessionsTTL,
 	OptsRoutesProfileCount, OptsDispatchersProfilesCount, OptsAttributesProfileRuns,
 	OptsAttributesProfileIgnoreFilters, OptsStatsProfileIDs, OptsStatsProfileIgnoreFilters,
 	OptsThresholdsProfileIDs, OptsThresholdsProfileIgnoreFilters, OptsResourcesUsageID, OptsResourcesUsageTTL,
-	OptsResourcesUnits, OptsResourcesUnitsOf, OptsResourcesAllMatched, OptsResourcesLabels, OptsResourcesProfileIDs, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
+	OptsResourcesUnits, OptsResourcesUnitsOf, OptsResourcesFinal, OptsResourcesAllMatched, OptsResourcesLabels, OptsResourcesProfileIDs, OptsIPsAllocationID, OptsIPsTTL, OptsAttributeS, OptsThresholdS, OptsChargerS,
 	OptsStatS, OptsRALs, OptsRerate, OptsRefund, MetaAccountID})
 
 // EventExporter metrics
@@ -2985,6 +2986,9 @@ const (
 	// one claim takes a different quantity from each resource it holds against (a line from one, seconds from
 	// another), all or none of them. A matched resource it does not name refuses the claim.
 	OptsResourcesUnitsOf = "*rsUnitsOf"
+	// OptsResourcesFinal makes a capture (ResourceSv1.CaptureResources) the usage's last: it posts what it names and
+	// lets the usage go on every matched resource, what the usage still held returning.
+	OptsResourcesFinal = "*rsFinal"
 
 	// IPs
 	OptsIPsAllocationID = "*ipAllocationID"

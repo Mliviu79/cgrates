@@ -400,6 +400,11 @@ func (dRs *DispatcherResourceSv1) ReleaseResources(ctx *context.Context, args *u
 	return dRs.dRs.ResourceSv1ReleaseResources(ctx, args, reply)
 }
 
+func (dRs *DispatcherResourceSv1) CaptureResources(ctx *context.Context, args *utils.CGREvent,
+	reply *map[string]float64) error {
+	return dRs.dRs.ResourceSv1CaptureResources(ctx, args, reply)
+}
+
 func NewDispatcherIPsV1(dps *dispatchers.DispatcherService) *DispatcherIPsV1 {
 	return &DispatcherIPsV1{dRs: dps}
 }

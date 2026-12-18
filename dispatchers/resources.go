@@ -85,6 +85,21 @@ func (dS *DispatcherService) ResourceSv1ReleaseResources(ctx *context.Context, a
 	return dS.Dispatch(args, utils.MetaResources, utils.ResourceSv1ReleaseResources, args, reply)
 }
 
+func (dS *DispatcherService) ResourceSv1CaptureResources(ctx *context.Context, args *utils.CGREvent,
+	reply *map[string]float64) (err error) {
+	tnt := dS.cfg.GeneralCfg().DefaultTenant
+	if args != nil && args.Tenant != utils.EmptyString {
+		tnt = args.Tenant
+	}
+	if len(dS.cfg.DispatcherSCfg().AttributeSConns) != 0 {
+		if err = dS.authorize(utils.ResourceSv1CaptureResources, tnt,
+			utils.IfaceAsString(args.APIOpts[utils.OptsAPIKey]), args.Time); err != nil {
+			return
+		}
+	}
+	return dS.Dispatch(args, utils.MetaResources, utils.ResourceSv1CaptureResources, args, reply)
+}
+
 func (dS *DispatcherService) ResourceSv1GetResource(ctx *context.Context, args *utils.TenantIDWithAPIOpts, reply *engine.Resource) (err error) {
 	tnt := dS.cfg.GeneralCfg().DefaultTenant
 	if args.TenantID != nil && args.TenantID.Tenant != utils.EmptyString {

@@ -147,6 +147,10 @@ type Resource struct {
 	Tenant string
 	ID     string
 	Usages map[string]*ResourceUsage
+	// Posted is what captures consumed for good, apart from what the usages still hold: a usage is pending, a
+	// capture moves what was used from it to Posted (TigerBeetle debits_pending / debits_posted). Leases (lines)
+	// are only ever released, so theirs stays 0.
+	Posted float64
 	TTLIdx []string         // holds ordered list of ResourceIDs based on their TTL, empty if feature is disableda
 	lkID   string           // ID of the lock used when matching the resource
 	ttl    *time.Duration   // time to leave for this resource, picked up on each Resource initialization out of config
@@ -193,6 +197,7 @@ func (r *Resource) Clone() *Resource {
 	clone := &Resource{
 		Tenant: r.Tenant,
 		ID:     r.ID,
+		Posted: r.Posted,
 	}
 	if r.Usages != nil {
 		clone.Usages = make(map[string]*ResourceUsage, len(r.Usages))
@@ -304,9 +309,9 @@ func (r *Resource) removeExpiredUnits() {
 	r.tUsage = nil
 }
 
-// TotalUsage returns the sum of all usage units
+// TotalUsage returns what the resource has taken: the units its usages hold and what was posted.
 // Exported to be used in FilterS
-func (r *Resource) TotalUsage() (tU float64) {
+func (r *Resource) TotalUsage() float64 {
 	if r.tUsage == nil {
 		var tu float64
 		for _, ru := range r.Usages {
@@ -314,10 +319,7 @@ func (r *Resource) TotalUsage() (tU float64) {
 		}
 		r.tUsage = &tu
 	}
-	if r.tUsage != nil {
-		tU = *r.tUsage
-	}
-	return
+	return *r.tUsage + r.Posted
 }
 
 // Available returns the available number of units
@@ -338,6 +340,12 @@ func (r *Resource) recordUsage(ru *ResourceUsage) (err error) {
 		ru = ru.Clone() // don't influence the initial ru
 		ru.ExpiryTime = time.Now().Add(*r.ttl)
 	}
+	r.putUsage(ru)
+	return
+}
+
+// putUsage holds ru as it is, its expiry included.
+func (r *Resource) putUsage(ru *ResourceUsage) {
 	r.Usages[ru.ID] = ru
 	r.touch(ru.ID)
 	if r.tUsage != nil {
@@ -352,7 +360,6 @@ func (r *Resource) recordUsage(ru *ResourceUsage) (err error) {
 		})
 		r.TTLIdx = slices.Insert(r.TTLIdx, at, ru.ID)
 	}
-	return
 }
 
 // clearUsage clears the usage for an ID
@@ -583,6 +590,86 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 		}
 	}
 	return msg, nil
+}
+
+// capture posts the units each resource used (unitsOf, by profile ID; a resource it does not name posts nothing)
+// against the usage ruID: Posted grows by all of it and the usage shrinks by as much as it holds, at most. Usage is
+// never refused: what the usage did not hold (or all of it, the usage gone) is posted too and returned as excess, by
+// profile ID. final lets the usage go on every resource, what it still held returning (Stripe multicapture with
+// final_capture; RFC 8506 per rating group). Every unit is checked before anything changes; undo puts every
+// resource back as it was, for a capture whose store failed.
+func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool) (excess map[string]float64,
+	undo func(), err error) {
+	for _, r := range rs {
+		if r.rPrf == nil {
+			return nil, nil, fmt.Errorf("empty configuration for resourceID: %s", r.TenantID())
+		}
+		if units := unitsOf[r.rPrf.ID]; units < 0 {
+			return nil, nil, fmt.Errorf("%s: negative units %v for resource %s", utils.OptsResourcesUnitsOf, units,
+				r.rPrf.ID)
+		}
+	}
+	type was struct {
+		r      *Resource
+		posted float64
+		ru     *ResourceUsage // nil: the resource did not hold the usage
+		units  float64
+	}
+	before := make([]was, 0, len(rs))
+	for _, r := range rs {
+		r.removeExpiredUnits()
+		used := unitsOf[r.rPrf.ID]
+		ru := r.Usages[ruID]
+		before = append(before, was{r: r, posted: r.Posted, ru: ru})
+		if ru != nil {
+			before[len(before)-1].units = ru.Units
+		}
+		r.Posted += used
+		taken := used
+		if ru == nil {
+			taken = 0
+		} else if taken > ru.Units {
+			taken = ru.Units
+		}
+		if over := used - taken; over > 0 {
+			if excess == nil {
+				excess = make(map[string]float64)
+			}
+			excess[r.rPrf.ID] = over
+		}
+		if ru == nil {
+			continue
+		}
+		if final {
+			r.clearUsage(ruID) // errors only when the ID is not there
+			continue
+		}
+		if taken != 0 {
+			ru.Units -= taken
+			if r.tUsage != nil {
+				*r.tUsage -= taken
+			}
+			r.touch(ruID)
+		}
+	}
+	return excess, func() {
+		for _, w := range before {
+			w.r.Posted = w.posted
+			if w.ru == nil {
+				continue
+			}
+			if _, has := w.r.Usages[ruID]; !has {
+				w.ru.Units = w.units
+				w.r.putUsage(w.ru)
+				continue
+			}
+			if w.r.tUsage != nil {
+				*w.r.tUsage += w.units - w.ru.Units
+			}
+			w.ru.Units = w.units
+			w.r.touch(ruID)
+		}
+	}, nil
 }
 
 // NewResourceService  returns a new ResourceService
@@ -1223,6 +1310,76 @@ func (rS *ResourceService) V1ReleaseResources(ctx *context.Context, args *utils.
 
 	*reply = utils.OK
 	return
+}
+
+// V1CaptureResources posts what the usage *rsUsageID used on each matched resource, *rsUnitsOf giving the units
+// by profile ID, and with *rsFinal lets the usage go: see Resources.capture. Usage is never refused; the reply is
+// what was posted past what the usage held, by profile ID (empty when none was). A capture whose store fails is
+// undone: memory never shows what was not stored.
+func (rS *ResourceService) V1CaptureResources(ctx *context.Context, args *utils.CGREvent,
+	reply *map[string]float64) (err error) {
+	if args == nil {
+		return utils.NewErrMandatoryIeMissing(utils.Event)
+	}
+	if missing := utils.MissingStructFields(args, []string{utils.ID, utils.Event}); len(missing) != 0 {
+		return utils.NewErrMandatoryIeMissing(missing...)
+	}
+	usageID := utils.GetStringOpts(args, rS.cgrcfg.ResourceSCfg().Opts.UsageID, utils.OptsResourcesUsageID)
+	if usageID == utils.EmptyString {
+		return utils.NewErrMandatoryIeMissing(utils.UsageID)
+	}
+	unitsOf, err := utils.GetFloat64MapOpts(args, utils.OptsResourcesUnitsOf)
+	if err != nil {
+		return err
+	}
+	if unitsOf == nil {
+		return utils.NewErrMandatoryIeMissing(utils.OptsResourcesUnitsOf)
+	}
+	final, err := utils.GetBoolOpts(args, false, utils.OptsResourcesFinal)
+	if err != nil {
+		return err
+	}
+	tnt := utils.FirstNonEmpty(args.Tenant, rS.cgrcfg.GeneralCfg().DefaultTenant)
+
+	// RPC caching
+	if config.CgrConfig().CacheCfg().Partitions[utils.CacheRPCResponses].Limit != 0 {
+		cacheKey := utils.ConcatenatedKey(utils.ResourceSv1CaptureResources, utils.ConcatenatedKey(tnt, args.ID))
+		refID := guardian.Guardian.GuardIDs("",
+			config.CgrConfig().GeneralCfg().LockingTimeout, cacheKey) // RPC caching needs to be atomic
+		defer guardian.Guardian.UnguardIDs(refID)
+		if itm, has := Cache.Get(utils.CacheRPCResponses, cacheKey); has {
+			cachedResp := itm.(*utils.CachedRPCResponse)
+			if cachedResp.Error == nil {
+				*reply = *cachedResp.Result.(*map[string]float64)
+			}
+			return cachedResp.Error
+		}
+		defer func() {
+			Cache.Set(utils.CacheRPCResponses, cacheKey,
+				&utils.CachedRPCResponse{Result: reply, Error: err},
+				nil, true, utils.NonTransactional)
+		}()
+	}
+	// end of RPC caching
+
+	mtcRLs, err := rS.matchingResourcesForEvent(tnt, args, usageID, nil)
+	if err != nil {
+		return err
+	}
+	defer mtcRLs.unlock()
+	excess, undo, err := mtcRLs.capture(usageID, unitsOf, final)
+	if err != nil {
+		return err
+	}
+	if err = rS.storeMatchedResources(mtcRLs); err != nil {
+		undo()
+		return err
+	}
+	if err = rS.processThresholds(mtcRLs, args.APIOpts); err != nil {
+		return err
+	}
+	*reply = excess
+	return nil
 }
 
 // V1GetResource returns a resource configuration

@@ -41,6 +41,12 @@ func (rsv1 *ResourceSv1) ReleaseResources(ctx *context.Context, args *utils.CGRE
 	return rsv1.rls.V1ReleaseResources(ctx, args, reply)
 }
 
+// CaptureResources posts what a usage used on each matched resource; the reply is what was posted past what it held.
+func (rsv1 *ResourceSv1) CaptureResources(ctx *context.Context, args *utils.CGREvent,
+	reply *map[string]float64) error {
+	return rsv1.rls.V1CaptureResources(ctx, args, reply)
+}
+
 // GetResource returns a resource configuration
 func (rsv1 *ResourceSv1) GetResource(ctx *context.Context, args *utils.TenantIDWithAPIOpts, reply *engine.Resource) error {
 	return rsv1.rls.V1GetResource(ctx, args, reply)

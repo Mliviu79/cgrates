@@ -148,3 +148,32 @@ func BenchmarkRedisStoresOneUsage(b *testing.B) {
 		r.Stored()
 	}
 }
+
+// TestRedisKeepsWhatWasPosted: what captures posted is stored with the resource and reads back, a later store of
+// one usage keeping it.
+func TestRedisKeepsWhatWasPosted(t *testing.T) {
+	rs := newResourcesRedis(t)
+	id := "seconds-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	r := &Resource{Tenant: "t", ID: id, Usages: map[string]*ResourceUsage{}, Posted: 75}
+	if err := rs.SetResourceDrv(r); err != nil {
+		t.Fatal(err)
+	}
+	r.Stored()
+	if err := r.recordUsage(&ResourceUsage{Tenant: "t", ID: "c1", Units: 10}); err != nil {
+		t.Fatal(err)
+	}
+	r.Posted += 5
+	if err := rs.SetResourceDrv(r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rs.GetResourceDrv("t", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Posted != 80 || got.TotalUsage() != 90 {
+		t.Fatalf("read back posted %v total %v, want 80 and 90", got.Posted, got.TotalUsage())
+	}
+	if err := rs.RemoveResourceDrv("t", id); err != nil {
+		t.Fatal(err)
+	}
+}

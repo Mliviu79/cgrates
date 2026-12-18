@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -60,6 +61,13 @@ const (
 	RedisLimit     = 524287 // https://github.com/StackExchange/StackExchange.Redis/issues/201#issuecomment-98639005
 )
 
+// redisIdleCheck is how often an idle Redis connection is checked with a PING; redisWriteTimeout is how long a write
+// or a PING may take before the connection is given up (the client's default with its one-second check).
+const (
+	redisIdleCheck    = 30 * time.Second
+	redisWriteTimeout = 10 * time.Second
+)
+
 func NewRedisStorage(address string, db int, user, pass, mrshlerStr string,
 	maxConns, retryAttempts int, sentinelName string, isCluster bool, clusterSync,
 	clusterOnDownDelay, connTimeout, pipelineWindow time.Duration, pipelineLimit int,
@@ -68,8 +76,14 @@ func NewRedisStorage(address string, db int, user, pass, mrshlerStr string,
 	if ms, err = NewMarshaler(mrshlerStr); err != nil {
 		return
 	}
+	if connTimeout <= 0 {
+		connTimeout = redisWriteTimeout
+	}
 	opt := rueidis.ClientOption{
-		InitAddress:      []string{address},
+		InitAddress: []string{address},
+		// an idle connection is checked with a PING every redisIdleCheck, not every second (the client's default):
+		// a connection in use is checked by its own commands' deadline
+		Dialer:           net.Dialer{KeepAlive: redisIdleCheck},
 		ConnWriteTimeout: connTimeout,
 		BlockingPoolSize: maxConns,
 		ClusterOption: rueidis.ClusterOption{

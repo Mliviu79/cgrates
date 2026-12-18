@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -241,8 +242,11 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("entitlement bucket %s: %w", c.entitleBucket, err)
 	}
+	// an idle connection is checked with a PING every 30 s, not every second (the client's default); a connection in
+	// use is checked by its own commands' 10 s deadline
 	redis, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{c.redisAddr}, SelectDB: c.redisDB,
-		Username: c.redisUser, Password: c.redisPassword, DisableCache: true})
+		Username: c.redisUser, Password: c.redisPassword, DisableCache: true,
+		Dialer: net.Dialer{KeepAlive: 30 * time.Second}, ConnWriteTimeout: 10 * time.Second})
 	if err != nil {
 		return fmt.Errorf("connect to Redis: %w", err)
 	}

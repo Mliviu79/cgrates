@@ -95,6 +95,11 @@ func TestKeptDecisionsMatchOnesWorkedOutFromEveryCall(t *testing.T) {
 						}
 					}
 				}
+				if r.IntN(4) == 0 { // the credit's tick: lets go of ended calls, keeps every other kept result
+					if err := f.credit.Tick(t.Context(), now); err != nil {
+						t.Fatalf("step %d tick: %v", step, err)
+					}
+				}
 				for _, later := range []time.Duration{0, 200 * time.Millisecond, 700 * time.Millisecond} {
 					compared += checkKept(t, f.credit, now.Add(later), step)
 				}

@@ -665,7 +665,6 @@ func (c *Credit) callOf(callID string) (contract.AccountRef, *account, *Call, bo
 // with budgets into their next budget period.
 func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 	c.mu.Lock()
-	c.changed()
 	defer c.mu.Unlock()
 	var errs []error
 	c.pruneSpent(now)
@@ -694,6 +693,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 					errs = append(errs, err)
 					continue
 				}
+				c.dirtyCall(call)
 				delete(a.calls, id)
 				c.letCallGo(ref)
 				c.calls.drop(id)
@@ -705,6 +705,7 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 				if !call.AnsweredAt.IsZero() {
 					unsettled.Add(ctx, 1)
 				}
+				c.dirtyCall(call) // its call time is counted, then it is let go
 				if err := c.countCall(ctx, ref, a, call); err != nil {
 					errs = append(errs, err)
 					continue
@@ -792,6 +793,10 @@ func (call *Call) heldLine(now time.Time) line {
 	switch {
 	case !call.EndedAt.IsZero():
 		return line{v: h}
+	case now.Before(call.AnsweredAt):
+		// answered at a time this clock has yet to reach (the runtime's clock runs ahead): the line bends there, so
+		// nothing is kept of it until then
+		return line{v: h, end: now}
 	case call.AnsweredAt.IsZero():
 		if !call.SetupUntil.IsZero() && !now.Before(call.SetupUntil) {
 			return line{v: h}

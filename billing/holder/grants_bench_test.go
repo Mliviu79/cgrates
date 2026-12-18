@@ -160,3 +160,46 @@ func BenchmarkGrantOnACallTimeLimitedAccount(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkTick runs the credit's tick over 1,000 accounts of 10 answered calls each, a tick a second as the holder
+// does, with a renewal of one call of each account between ticks.
+func BenchmarkTick(b *testing.B) {
+	const accounts, calls = 1000, 10
+	f := newCreditFixture(&testing.T{})
+	acc := func(i int) string { return "a" + strconv.Itoa(i) }
+	for i := range accounts {
+		f.eng.balances["platform/"+acc(i)] = 1e9
+		_ = f.credit.OnAccount(b.Context(), &contract.Account{V: 1, Tenant: "platform", Account: acc(i),
+			Status: contract.AccountActive})
+		for k := range calls {
+			id := acc(i) + "/" + strconv.Itoa(k)
+			r := &contract.GrantRequest{V: 1, CallID: id, Tenant: "platform", Account: acc(i), CardVersion: "c",
+				Rate: "0.01", WantSeconds: 60}
+			if _, err := f.credit.Grant(b.Context(), r, f.start); err != nil {
+				b.Fatal(err)
+			}
+			if err := f.credit.OnAnswered(b.Context(), &contract.CallAnswered{V: 1, CallID: id, AnsweredAt: f.start,
+				Tenant: "platform", Account: acc(i), CardVersion: "c", Rate: "0.01"}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	now := f.start
+	seq := 0
+	for b.Loop() {
+		now = now.Add(time.Second)
+		if err := f.credit.Tick(b.Context(), now); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		seq++
+		if seq < 60 {
+			for i := range accounts {
+				req := &contract.GrantRequest{V: 1, CallID: acc(i) + "/" + strconv.Itoa(seq%calls), Seq: seq/calls + 1,
+					Tenant: "platform", Account: acc(i), CardVersion: "c", Rate: "0.01", WantSeconds: 60}
+				_, _ = f.credit.Grant(b.Context(), req, now)
+			}
+		}
+		b.StartTimer()
+	}
+}

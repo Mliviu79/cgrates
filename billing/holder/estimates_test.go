@@ -320,3 +320,39 @@ func TestAnAnswerAppliedAgainKeepsTheCallEnded(t *testing.T) {
 		t.Fatalf("past %v (%v): the ended call counts as under way again", past, err)
 	}
 }
+
+// A grant for a call naming no model, or a model its card prices nothing of, is refused as invalid rather than
+// priced at nothing, with or without prices kept for grants.
+func TestAGrantOnNoModelOrAnUnpricedOneIsInvalid(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		for _, models := range [][]string{nil, {"openai/unknown"}} {
+			s, _, _ := orderState(t)
+			if keep {
+				s.Estimates = &rateCache{}
+			}
+			grant := &contract.GrantRequest{V: contract.Version, CallID: "x1", Tenant: "platform",
+				Account: "acc-acme", Models: models, WantSeconds: 30}
+			if _, err := stampGrant(t.Context(), &fakeEngine{}, s, grant, nil); !errors.Is(err, errRefused) {
+				t.Fatalf("kept %v, models %v: %v, want refused", keep, models, err)
+			}
+		}
+	}
+}
+
+// A call whose time is priced at nothing (models priced by tokens alone) is granted up to the window while the
+// account has credit, and refused once it has none: its seconds are not worked out by dividing by zero.
+func TestACallTimePricedAtNothingIsGrantedWhileThereIsCredit(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 5, nil)
+	r, err := f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "z1", Tenant: "platform",
+		Account: "a", CardVersion: "c", Rate: "0", WantSeconds: 60}, f.start)
+	if err != nil || r.Refused != "" || r.GrantedSeconds != 60 {
+		t.Fatalf("grant at rate 0 with credit: %+v (%v), want 60 s", r, err)
+	}
+	f.account("platform", "b", 0, nil)
+	r, err = f.credit.Grant(t.Context(), &contract.GrantRequest{V: 1, CallID: "z2", Tenant: "platform",
+		Account: "b", CardVersion: "c", Rate: "0", WantSeconds: 60}, f.start)
+	if err != nil || r.Refused != contract.RefusedInsufficientCredit {
+		t.Fatalf("grant at rate 0 without credit: %+v (%v), want refused for credit", r, err)
+	}
+}

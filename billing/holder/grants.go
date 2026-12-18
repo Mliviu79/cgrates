@@ -185,8 +185,8 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 	}
 	// what the call takes per second is its call time rate, or what the account's calls took per second when more
 	rate = callRate(a, &Call{Rate: rate})
-	seconds := int(math.Floor(avail / rate))
-	creditSeconds := int(math.Floor(credit / rate))
+	seconds := secondsAt(avail, rate)
+	creditSeconds := secondsAt(credit, rate)
 	if parent != nil && call.WholesaleRate > 0 {
 		pa, err := c.account(ctx, *parent)
 		if err != nil {
@@ -196,8 +196,8 @@ func (c *Credit) decideGrant(ctx context.Context, req *contract.GrantRequest, no
 		if err != nil {
 			return grantDecision{}, err
 		}
-		seconds = min(seconds, int(math.Floor(parentOrg.avail/call.WholesaleRate)))
-		creditSeconds = min(creditSeconds, int(math.Floor(parentCredit/call.WholesaleRate)))
+		seconds = min(seconds, secondsAt(parentOrg.avail, call.WholesaleRate))
+		creditSeconds = min(creditSeconds, secondsAt(parentCredit, call.WholesaleRate))
 	}
 	limitSeconds, err := c.limitSeconds(ctx, ref, a, call, now, min(req.WantSeconds, int(math.Ceil(c.window(a)))))
 	if err != nil {
@@ -400,4 +400,16 @@ func (c *Credit) prepTake(a *account, was, next *Call, known bool, now time.Time
 		p.change(now, line{v: w * wasHeld.v, s: w * wasHeld.s}, line{v: w * held.v, s: w * held.s, end: held.end},
 			nil, started, w)
 	}
+}
+
+// secondsAt is how many whole seconds amount covers at rate. A call whose time is priced at nothing (its models are
+// priced by tokens or characters alone) is covered while there is any amount left, up to the grant window.
+func secondsAt(amount, rate float64) int {
+	if rate <= 0 {
+		if amount > 0 {
+			return math.MaxInt32
+		}
+		return 0
+	}
+	return int(min(math.Floor(amount/rate), math.MaxInt32))
 }

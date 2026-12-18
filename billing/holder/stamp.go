@@ -5,6 +5,7 @@ package holder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -155,6 +156,10 @@ func cardOf(ctx context.Context, st state, ref contract.AccountRef) (string, err
 	return s.CardVersion, nil
 }
 
+// errNoPrices is a model the card prices nothing of: a grant for a call on it is refused as invalid (errRefused), as
+// is one naming no model, rather than priced at nothing.
+var errNoPrices = fmt.Errorf("%w: the card prices nothing of the model", errRefused)
+
 // estimate is what a call costs per second at the card: the per-minute prices of each of its models, and for a
 // burst call their burst prices too.
 func estimate(ctx context.Context, eng Engine, st state, callID string, at time.Time, tenant, card string,
@@ -180,6 +185,11 @@ func estimate(ctx context.Context, eng Engine, st state, callID string, at time.
 			rate, err = st.Estimates.rate(ctx, estimateKey(tenant, card, m, burst), time.Now(), price)
 		} else {
 			rate, err = price(ctx)
+		}
+		if errors.Is(err, errNoPrices) && callID != "" {
+			// a call already under way, stamped at its first line: it is priced line by line, an unpriced line is
+			// told (a notice), not refused
+			rate, err = new(big.Rat), nil
 		}
 		if err != nil {
 			return "", err
@@ -243,6 +253,9 @@ func modelPerSecond(ctx context.Context, eng Engine, st state, callID string, at
 // sheetPerSecond is what a second of a call costs at a model's sheet: its call_seconds price, and for a burst call
 // its burst price too.
 func sheetPerSecond(sheet *contract.Sheet, tenant, card, model string, burst bool) (*big.Rat, error) {
+	if len(sheet.Prices) == 0 {
+		return nil, fmt.Errorf("%w: card %s of %s, model %s", errNoPrices, card, tenant, model)
+	}
 	rate, err := perSecond(sheet)
 	if err != nil {
 		return nil, fmt.Errorf("%w: card %s of %s, model %s: %v", errRefused, card, tenant, model, err)
@@ -318,6 +331,8 @@ func stampGrant(ctx context.Context, eng Engine, st state, m *contract.GrantRequ
 	var s Stamp
 	if stored != nil {
 		s = *stored
+	} else if m.Rate == "" && len(m.Models) == 0 {
+		return Stamp{}, fmt.Errorf("%w: call %s names no model to price", errRefused, m.CallID)
 	} else if s, err = makeStamp(ctx, eng, st, time.Now(), m.Tenant, m.Account, m.CallID, "", m.CardVersion, "",
 		m.Rate, m.WholesaleRate, m.Models, burst); err != nil {
 		return Stamp{}, err

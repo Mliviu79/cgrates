@@ -64,3 +64,60 @@ func BenchmarkPreparedTier(b *testing.B) {
 		}
 	}
 }
+
+// fuzzRow is a graduated or volume row of 1 to 6 tiers from the fuzzer's numbers: each tier's price is a byte of
+// prices (every fifth one free), each bound a byte of bounds above the one before, the last tier open.
+func fuzzRow(volume bool, n, unit uint8, prices, bounds uint64) contract.SheetRow {
+	r := contract.SheetRow{Unit: contract.Decimal([]string{"1", "1000", "3.7", "0.5", "60"}[unit%5]),
+		ChargeModel: contract.ChargeGraduated}
+	if volume {
+		r.ChargeModel = contract.ChargeVolume
+	}
+	up := 0
+	for i := range int(n%6) + 1 {
+		p := byte(prices >> (8 * i))
+		t := contract.Tier{UnitPrice: contract.Decimal(fmt.Sprintf("%d.%03d", p/50, int(p)*7%1000))}
+		if p%5 == 0 {
+			t.UnitPrice = "0"
+		}
+		if i < int(n%6) {
+			up += 1 + int(byte(bounds>>(8*i)))
+			t.UpTo = contract.Decimal(fmt.Sprint(up))
+		}
+		r.Tiers = append(r.Tiers, t)
+	}
+	return r
+}
+
+// The prepared plan prices every line as chargeAtTotal does, from any hint: any row it takes, any count already
+// accrued and any amount it was charged (a volume price above what the count now costs is owed back).
+func FuzzPreparedEquivalence(f *testing.F) {
+	f.Add(false, uint8(0), uint8(0), uint64(7), uint64(0), uint32(0), uint32(0), uint32(1500), int8(0))  // one tier, unit 1
+	f.Add(true, uint8(0), uint8(1), uint64(0), uint64(0), uint32(10), uint32(0), uint32(20), int8(0))    // one free tier
+	f.Add(true, uint8(2), uint8(1), uint64(0x3c1e0f), uint64(0x0a0a0a), uint32(4000), uint32(900000000), // a refund
+		uint32(1), int8(1))
+	f.Add(false, uint8(3), uint8(2), uint64(0x05140a32), uint64(0x63ff10), uint32(99999), uint32(5), uint32(1),
+		int8(-1)) // on a bound
+	f.Add(true, uint8(5), uint8(4), uint64(0xffeeddccbbaa), uint64(0x010203040506), uint32(0), uint32(0),
+		uint32(4000000), int8(100)) // across every tier
+	f.Fuzz(func(t *testing.T, volume bool, n, unit uint8, prices, bounds uint64, oldCount, oldAmount, add uint32,
+		hint int8) {
+		r := fuzzRow(volume, n, unit, prices, bounds)
+		p := prepareBands(r)
+		if p == nil {
+			t.Fatalf("row %+v not prepared", r)
+		}
+		old := Accrued{big.NewRat(int64(oldCount%10_000_000), 1000), big.NewRat(int64(oldAmount), 1_000_000)}
+		q := new(big.Rat).Add(old.Count, big.NewRat(int64(add%10_000_000), 1000))
+		want, wantAdj, err := chargeAtTotal(r, old, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, gotAdj := p.delta(r.ChargeModel, old, q, int(hint))
+		if got.Cmp(want) != 0 || gotAdj.Cmp(wantAdj) != 0 {
+			t.Fatalf("row %+v from %s (charged %s) to %s, hint %d: prepared %s adj %s, chargeAtTotal %s adj %s",
+				r, old.Count.FloatString(3), old.Amount.FloatString(6), q.FloatString(3), hint,
+				got.FloatString(9), gotAdj.FloatString(9), want.FloatString(9), wantAdj.FloatString(9))
+		}
+	})
+}

@@ -37,6 +37,9 @@ type AmountDebit struct {
 	// and At: a call charged to its account and to every account above it, all or none (linked transfers). Each
 	// account appears once, the debit's own included.
 	Legs []*AmountLeg
+	// Priced are amounts the engine adds from registered calculations of the quantities the steps post on
+	// accumulators (PricedQuantity), priced under the accumulators' locks.
+	Priced []*PricedQuantity
 }
 
 // AmountLeg is one further account an AmountDebit debits, and its amount.
@@ -59,6 +62,8 @@ type AmountDebited struct {
 	Allowances []*AllowanceDone `json:",omitempty"`
 	// Legs is what each of the request's Legs took, in its order.
 	Legs []*LegDebited `json:",omitempty"`
+	// Priced is what each of the request's Priced took, as first done when answered from the record.
+	Priced []*PricedDone `json:",omitempty"`
 }
 
 // LegDebited is what an AmountLeg took: its cost and its account before and after.
@@ -98,6 +103,11 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	}
 	if d.Condition != nil {
 		if err := checkMoneyCondition(d.Condition, fence); err != nil {
+			return nil, err
+		}
+	}
+	if len(d.Priced) != 0 {
+		if err := checkPriced(d); err != nil {
 			return nil, err
 		}
 	}
@@ -192,6 +202,9 @@ func amountContent(accID string, d AmountDebit) []string {
 	for _, l := range d.Legs {
 		content = append(content, "leg", l.Account, f(l.Amount))
 	}
+	for _, p := range d.Priced {
+		content = append(content, p.content()...)
+	}
 	return content
 }
 
@@ -225,7 +238,7 @@ func debitAmountLocked(accIDs []string, d AmountDebit, req moneyRequest, fltrS *
 		return nil, err
 	}
 	out = &AmountDebited{Cost: rec.CallCost.Cost, AccountSummary: rec.CallCost.AccountSummary,
-		Allowances: rec.Allowances}
+		Allowances: rec.Allowances, Priced: rec.Priced}
 	for i, cc := range rec.Legs {
 		if err := triggersAgain(accIDs[i+1], cc.AccountSummary, fltrS); err != nil {
 			return nil, err
@@ -254,6 +267,13 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 	took := make([]debited, len(accIDs))
 	accs := make([]*Account, len(accIDs))
 	spendable := make(map[string]float64, len(accIDs))
+	var priced []*PricedDone
+	if len(d.Priced) != 0 {
+		var err error
+		if amounts, priced, err = priceQuantities(d, allowances, amounts); err != nil {
+			return nil, err
+		}
+	}
 	for i, accID := range accIDs {
 		var err error
 		if took[i], err = debitOne(accID, amounts[i], d); err != nil {
@@ -263,7 +283,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 		spendable[accID] = spendableSteps(took[i].acc, d.Category, d.At)
 	}
 	rec := &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: took[0].cc, CreatedAt: time.Now(), fence: req.fence,
-		condition: d.Condition}
+		condition: d.Condition, Priced: priced}
 	for _, t := range took[1:] {
 		rec.Legs = append(rec.Legs, t.cc)
 	}
@@ -290,7 +310,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 		afterDebit(t, fltrS)
 	}
 	out := &AmountDebited{Cost: took[0].cc.Cost, AccountSummary: took[0].cc.AccountSummary, Fresh: true,
-		ConditionWritten: d.Condition != nil, Allowances: rec.Allowances}
+		ConditionWritten: d.Condition != nil, Allowances: rec.Allowances, Priced: priced}
 	for i, t := range took[1:] {
 		out.Legs = append(out.Legs, &LegDebited{Account: d.Legs[i].Account, Cost: t.cc.Cost,
 			AccountSummary: t.cc.AccountSummary})

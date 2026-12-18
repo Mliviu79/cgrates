@@ -473,12 +473,14 @@ type AttrDebitAmount struct {
 	APIOpts    map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
 	// Legs are further accounts of the tenant debited in the same write (engine.AmountLeg).
 	Legs []*engine.AmountLeg
+	// Priced are amounts priced from registered calculations (engine.PricedQuantity, APIerSv1.SetCalculation).
+	Priced []*engine.PricedQuantity
 }
 
 // DebitAmountIf is DebitAmount with a Condition, an Allowance step or a Leg it needs: a caller that must not have
 // them ignored calls it, so an engine that predates them fails the call (no such method) instead of debiting without.
 func (apierSv1 *APIerSv1) DebitAmountIf(ctx *context.Context, attr *AttrDebitAmount, reply *engine.AmountDebited) error {
-	if attr.Condition == nil && len(attr.Allowances) == 0 && len(attr.Legs) == 0 {
+	if attr.Condition == nil && len(attr.Allowances) == 0 && len(attr.Legs) == 0 && len(attr.Priced) == 0 {
 		return fmt.Errorf("%w: DebitAmountIf needs a condition, an allowance step or a leg",
 			utils.ErrMoneyConditionInvalid)
 	}
@@ -496,12 +498,26 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowances: attr.Allowances, Tenant: tnt, Account: attr.Account, Key: attr.Key,
-		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts, Legs: attr.Legs},
+		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts, Legs: attr.Legs,
+		Priced: attr.Priced},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
 	*reply = *out
+	return nil
+}
+
+// SetCalculation registers a calculation that debits price accumulated quantities with (engine.Calculation): a
+// version once registered is never changed.
+func (apierSv1 *APIerSv1) SetCalculation(ctx *context.Context, c *engine.Calculation, reply *string) error {
+	if c.Tenant == utils.EmptyString {
+		c.Tenant = apierSv1.Config.GeneralCfg().DefaultTenant
+	}
+	if err := engine.SetCalculation(c); err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = utils.OK
 	return nil
 }
 

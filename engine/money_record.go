@@ -37,6 +37,8 @@ type MoneyRecord struct {
 	Allowances []*AllowanceDone `json:",omitempty"`
 	// Legs is what each further account of the request (AmountDebit.Legs) gave, in its order.
 	Legs []*CallCost `json:",omitempty"`
+	// Priced is what each of the request's priced quantities (AmountDebit.Priced) took.
+	Priced []*PricedDone `json:",omitempty"`
 
 	condition *MoneyCondition // checked and written with it (DebitAmount's Condition); not stored
 	resources Resources       // the allowances an AllowanceStep changed, written with it; not stored
@@ -96,6 +98,10 @@ func (rec *MoneyRecord) resultHash() string {
 	for _, cc := range rec.Legs {
 		fields = append(fields, "leg")
 		costFields(cc)
+	}
+	for _, p := range rec.Priced {
+		fields = append(fields, "priced", strconv.FormatUint(p.Before, 10), strconv.FormatUint(p.After, 10),
+			f(p.Charged), f(p.Owed))
 	}
 	return contentHash(fields...)
 }

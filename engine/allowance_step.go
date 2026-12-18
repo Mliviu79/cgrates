@@ -46,6 +46,9 @@ type AllowanceStep struct {
 	// taking ceil(q x UnitsOf[id]) (UnitsOf are then units per quantity, of zero or more); refused only when q is 0
 	// (RFC 8506 Granted-Service-Unit up to the Requested-Service-Unit). Labels never limit q.
 	UpTo float64
+	// Expect is the total each named profile's resource must have posted before a capture or a final, or the step
+	// is refused (ErrPostedChanged, telling what it holds): an optimistic caller that priced from a total it read.
+	Expect map[string]float64
 }
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
@@ -69,6 +72,9 @@ func (s *AllowanceStep) check() error {
 	case AllowanceRelease:
 	default:
 		return fmt.Errorf("%w: allowance step %q", utils.ErrInvalidAmount, s.Op)
+	}
+	if len(s.Expect) != 0 && s.Op != AllowanceCapture && s.Op != AllowanceFinal {
+		return fmt.Errorf("%w: only a capture expects a posted total, not a %s", utils.ErrInvalidAmount, s.Op)
 	}
 	if s.Optional && s.Op != AllowanceClaim {
 		return fmt.Errorf("%w: only a claim is optional, not a %s", utils.ErrInvalidAmount, s.Op)
@@ -108,6 +114,9 @@ func (s *AllowanceStep) content() []string {
 	}
 	out = append(out, "labels")
 	out = append(out, slices.Sorted(slices.Values(s.Labels))...)
+	for _, id := range slices.Sorted(maps.Keys(s.Expect)) {
+		out = append(out, "expect", id, strconv.FormatFloat(s.Expect[id], 'g', -1, 64))
+	}
 	return out
 }
 
@@ -349,6 +358,11 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		}
 		return &AllowanceDone{Message: msg, Granted: granted}, restore, nil
 	case AllowanceCapture, AllowanceFinal:
+		for _, r := range rs {
+			if want, has := s.Expect[r.rPrf.ID]; has && r.Posted != want {
+				return nil, nil, &errPostedChanged{id: r.rPrf.ID, posted: r.Posted}
+			}
+		}
 		excess, undo, err := rs.capture(s.UsageID, s.UnitsOf, s.Op == AllowanceFinal)
 		if err != nil {
 			return nil, nil, err

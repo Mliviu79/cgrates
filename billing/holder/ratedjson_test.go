@@ -25,7 +25,7 @@ func FuzzRatedEventJSONIsEncodingJSONs(f *testing.F) {
 		usage := time.Duration(nanos)
 		e := ratedEvent{Account: s1, AnswerTime: at, CGRID: s2, Category: s1 + s2, Cost: cost,
 			CostDetails: &engine.EventCost{CGRID: s2, RunID: "*default", StartTime: at, Usage: &usage, Cost: &cost},
-			CostSource: "billing", Destination: "*any", OriginHost: "billing", OriginID: s2, RequestType: "*rated",
+			CostSource:  "billing", Destination: "*any", OriginHost: "billing", OriginID: s2, RequestType: "*rated",
 			RunID: "*default", SetupTime: at.UTC(), Subject: s1, Tenant: s2, ToR: "*generic", Usage: usage}
 		if withSummary {
 			exp := at.Add(time.Hour)

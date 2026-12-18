@@ -275,6 +275,9 @@ type account struct {
 	due      *deadline
 	callDues map[string]*deadline
 	redue    map[string]bool
+	// reserved is the account's reservations by id (Reserve), read from the store once and kept as they are made,
+	// used and released: grants and reservations draw on the same limits (reservedOn). nil: not read yet.
+	reserved map[string]Reservation
 }
 
 // Credit derives each account's credit state from its balance, its limit and its running calls.

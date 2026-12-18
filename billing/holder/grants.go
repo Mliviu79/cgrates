@@ -363,7 +363,11 @@ func (c *Credit) limitSeconds(ctx context.Context, ref contract.AccountRef, a *a
 		return 0, err
 	}
 	if ok {
-		left = min(left, perCall)
+		held, err := c.reservedOn(ctx, a, now) // what reservations of this call hold counts too
+		if err != nil {
+			return 0, err
+		}
+		left = min(left, perCall-held[callLimitKey(a, call)])
 	}
 	if math.IsInf(left, 1) {
 		return math.MaxInt, nil

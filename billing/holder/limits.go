@@ -109,6 +109,11 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage, charges []contra
 	if limited {
 		c.dirty(ref)
 	}
+	if u.Reservation != "" { // the line is counted: what it held is used, no longer held
+		if a, ok := c.accounts[ref]; ok && a.reserved != nil {
+			delete(a.reserved, u.Reservation)
+		}
+	}
 	done, err := c.markCounted(ctx, ref, u)
 	c.mu.Unlock()
 	if err != nil {
@@ -287,10 +292,17 @@ func limitResults(u contract.Usage, count float64, ls lineLimits,
 // callSecondsLeft is what the account's call_seconds limits of a day, week or cycle have left of their Max plus Burst
 // at now: less their counted usage and the time each call not counted yet (its duration line has not come) spent
 // since its answer within the period, and with granted also the time each call's grants hold that it has not spent
-// yet. ok is false with no such limit.
+// yet and the time the account's reservations hold. ok is false with no such limit.
 func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a *account, now time.Time,
 	granted bool) (float64, bool, error) {
 	left, ok := math.Inf(1), false
+	var held map[string]float64
+	if granted && limitsOn(a, contract.DimensionCallSeconds) {
+		var err error
+		if held, err = c.reservedOn(ctx, a, now); err != nil {
+			return 0, false, err
+		}
+	}
 	for _, l := range a.settings.Limits {
 		if l.Metric != contract.DimensionCallSeconds || l.Period == contract.PeriodRequest ||
 			l.Period == contract.PeriodCall {
@@ -304,10 +316,12 @@ func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a
 		if err != nil {
 			return 0, false, err
 		}
-		used, err := c.spentOf(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), end)
+		key := limitKey(ref, l, strconv.FormatInt(start.Unix(), 10))
+		used, err := c.spentOf(ctx, key, end)
 		if err != nil {
 			return 0, false, err
 		}
+		used += held[key]
 		for _, call := range a.calls {
 			used += call.uncountedSeconds(start, now, granted)
 		}
@@ -317,11 +331,16 @@ func (c *Credit) callSecondsLeft(ctx context.Context, ref contract.AccountRef, a
 }
 
 // callLimitPrep is, for each of the account's call_seconds limits of a day, week or cycle, its period and what it has
-// left at now past what every call's grants hold, and how many of the account's calls are answered and under way
-// (each adds a second a second at most).
+// left at now past what every call's grants and the account's reservations hold, and how many of the account's calls
+// are answered and under way (each adds a second a second at most). A reservation lapsing frees what it held: until
+// then what this found stays a lower bound.
 func (c *Credit) callLimitPrep(ctx context.Context, ref contract.AccountRef, a *account, now time.Time) ([]limitPrep,
 	float64, error) {
 	var limits []limitPrep
+	held, err := c.reservedOn(ctx, a, now)
+	if err != nil {
+		return nil, 0, err
+	}
 	for _, l := range a.settings.Limits {
 		if l.Metric != contract.DimensionCallSeconds || l.Period == contract.PeriodRequest ||
 			l.Period == contract.PeriodCall {
@@ -335,10 +354,12 @@ func (c *Credit) callLimitPrep(ctx context.Context, ref contract.AccountRef, a *
 		if err != nil {
 			return nil, 0, err
 		}
-		used, err := c.spentOf(ctx, limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), end)
+		key := limitKey(ref, l, strconv.FormatInt(start.Unix(), 10))
+		used, err := c.spentOf(ctx, key, end)
 		if err != nil {
 			return nil, 0, err
 		}
+		used += held[key]
 		for _, call := range a.calls {
 			used += call.uncountedSeconds(start, now, true)
 		}
@@ -380,6 +401,16 @@ func callLimitLeft(a *account, call *Call, now time.Time, granted bool) (float64
 		return exhausted - call.uncountedSeconds(time.Time{}, now, granted), true, nil
 	}
 	return 0, false, nil
+}
+
+// callLimitKey is the key the call's call_seconds limit per call counts in, "" with no such limit.
+func callLimitKey(a *account, call *Call) string {
+	for _, l := range a.settings.Limits {
+		if l.Metric == contract.DimensionCallSeconds && l.Period == contract.PeriodCall {
+			return limitKey(a.ref, l, call.CallID)
+		}
+	}
+	return ""
 }
 
 // stopLimited stops a running call of the account that spent its call_seconds limit per call, Max plus Burst, once.
@@ -428,22 +459,16 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 	if err != nil {
 		return reply, err
 	}
-	held, err := c.Store.Reservations(ctx, ref)
-	if err != nil {
+	if err := c.loadReserved(ctx, a); err != nil {
 		return reply, err
 	}
-	holding := map[string]float64{}
-	for id, r := range held {
-		if !now.Before(r.Until) {
-			continue // lapsed
-		}
-		if id == req.ID {
-			return contract.ReserveReply{V: contract.Version, Allowed: true,
-				Remaining: contract.Decimal(r.Remaining), Period: r.Period, ValidUntil: r.Until}, nil
-		}
-		for _, k := range r.Keys {
-			holding[k] += r.Quantity
-		}
+	if r, ok := a.reserved[req.ID]; ok && now.Before(r.Until) {
+		return contract.ReserveReply{V: contract.Version, Allowed: true,
+			Remaining: contract.Decimal(r.Remaining), Period: r.Period, ValidUntil: r.Until}, nil
+	}
+	holding, err := c.reservedOn(ctx, a, now)
+	if err != nil {
+		return reply, err
 	}
 	format := func(v float64) contract.Decimal { return contract.Decimal(strconv.FormatFloat(max(v, 0), 'f', -1, 64)) }
 	var keys []string
@@ -503,8 +528,13 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 	if len(keys) == 0 {
 		return reply, nil // only a limit per line: nothing runs up
 	}
-	return reply, c.Store.PutReservation(ctx, ref, req.ID, Reservation{Metric: req.Metric, Keys: keys,
-		Quantity: qty, Until: reply.ValidUntil, Remaining: string(reply.Remaining), Period: period})
+	r := Reservation{Metric: req.Metric, Keys: keys, Quantity: qty, Until: reply.ValidUntil,
+		Remaining: string(reply.Remaining), Period: period}
+	if err := c.Store.PutReservation(ctx, ref, req.ID, r); err != nil {
+		return reply, err
+	}
+	a.reserved[req.ID] = r
+	return reply, nil
 }
 
 // Release lets go of a reservation no line will use; an unknown one is already gone.
@@ -513,7 +543,48 @@ func (c *Credit) Release(ctx context.Context, req *contract.ReleaseRequest) erro
 	c.mu.Lock()
 	c.dirty(ref)
 	defer c.mu.Unlock()
+	if a, ok := c.accounts[ref]; ok && a.reserved != nil {
+		delete(a.reserved, req.ID)
+	}
 	return c.Store.DropReservation(ctx, ref, req.ID)
+}
+
+// loadReserved reads the account's reservations from the store once. Under c.mu.
+func (c *Credit) loadReserved(ctx context.Context, a *account) error {
+	if a.reserved != nil {
+		return nil
+	}
+	held, err := c.Store.Reservations(ctx, a.ref)
+	if err != nil {
+		return err
+	}
+	if held == nil {
+		held = make(map[string]Reservation)
+	}
+	a.reserved = held
+	return nil
+}
+
+// reservedOn is what the account's reservations not lapsed at now hold, by the limit key each counts in; lapsed ones
+// are forgotten (the store lets them go on its own). Under c.mu.
+func (c *Credit) reservedOn(ctx context.Context, a *account, now time.Time) (map[string]float64, error) {
+	if err := c.loadReserved(ctx, a); err != nil {
+		return nil, err
+	}
+	var held map[string]float64
+	for id, r := range a.reserved {
+		if !now.Before(r.Until) {
+			delete(a.reserved, id)
+			continue
+		}
+		if held == nil {
+			held = make(map[string]float64)
+		}
+		for _, k := range r.Keys {
+			held[k] += r.Quantity
+		}
+	}
+	return held, nil
 }
 
 // limitsOn says whether any of the account's limits counts dimension.

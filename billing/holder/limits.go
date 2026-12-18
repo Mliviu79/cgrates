@@ -63,31 +63,73 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 		return 0, err
 	}
 	ref := contract.AccountRef{Tenant: u.Tenant, Account: u.Account}
+	// the account's limits are read under the lock; the usage has happened (it is never refused), so the counts are
+	// written outside it, the totals they return kept under it again and the notices sent after
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
+		c.mu.Unlock()
 		return 0, err
 	}
-	if limitsOn(a, u.Dimension) { // a line no limit counts leaves what evaluate found of the account as it was
+	settings, limited := a.settings, limitsOn(a, u.Dimension)
+	if limited { // a line no limit counts leaves what evaluate found of the account as it was
 		c.dirty(ref)
 	}
-	beyond, err := c.countUsage(ctx, ref, a, u, count)
+	c.mu.Unlock()
+	beyond, kept, notices, err := c.countUsage(ctx, ref, settings, u, count)
 	if err != nil {
 		return 0, err
 	}
-	if call, ok := a.calls[u.CallID]; ok && u.Dimension == contract.DimensionCallSeconds && !call.Counted {
-		counted := *call
-		counted.Counted = true
-		if err := c.writes().put(ctx, counted); err != nil {
+	c.mu.Lock()
+	for _, k := range kept {
+		c.keepSpent(k.key, k.total, k.end)
+	}
+	if limited {
+		c.dirty(ref)
+	}
+	err = c.markCounted(ctx, ref, u)
+	c.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range notices {
+		if err := c.Out.Notify(ctx, n); err != nil {
 			return 0, err
 		}
-		*call = counted
 	}
 	if u.Reservation == "" {
 		return beyond, nil
 	}
 	return beyond, c.Store.DropReservation(ctx, ref, u.Reservation)
+}
+
+// markCounted marks the usage's call counted once its call_seconds line is counted. Callers hold c.mu.
+func (c *Credit) markCounted(ctx context.Context, ref contract.AccountRef, u contract.Usage) error {
+	if u.Dimension != contract.DimensionCallSeconds {
+		return nil
+	}
+	a, err := c.account(ctx, ref)
+	if err != nil {
+		return err
+	}
+	call, ok := a.calls[u.CallID]
+	if !ok || call.Counted {
+		return nil
+	}
+	counted := *call
+	counted.Counted = true
+	if err := c.writes().put(ctx, counted); err != nil {
+		return err
+	}
+	*call = counted
+	return nil
+}
+
+// spentTotal is a day, week or cycle limit's count as CountLimit returned it, kept until its period ends.
+type spentTotal struct {
+	key   string
+	total float64
+	end   time.Time
 }
 
 // Count counts a usage line against its account's limits (OnUsage) and returns how much of it was past them when it
@@ -108,25 +150,29 @@ func (c *Credit) Count(ctx context.Context, u contract.Usage, first bool) (float
 	return kept, nil
 }
 
-func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *account, u contract.Usage,
-	count float64) (float64, error) {
+// countUsage counts the line against each of the account's limits on its dimension, with no lock held. It returns
+// how much of the line was past them, the totals to keep and the notices to send.
+func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settings Settings, u contract.Usage,
+	count float64) (float64, []spentTotal, []contract.Notice, error) {
 	if count <= 0 {
-		return 0, nil
+		return 0, nil, nil, nil
 	}
 	now := time.Now()
 	beyond := 0.0
-	ends := make(map[string]time.Time, 1) // the period end of each day, week or cycle limit's key
-	for _, l := range a.settings.Limits {
+	var kept []spentTotal
+	var notices []contract.Notice
+	for _, l := range settings.Limits {
 		if l.Metric != u.Dimension {
 			continue
 		}
 		limit, exhausted, err := limitCaps(l)
 		if err != nil {
-			return 0, err
+			return 0, nil, nil, err
 		}
 		notice := contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account, Dimension: l.Metric,
 			Period: l.Period, Limit: l.Max, Burst: l.Burst, At: now}
 		var key string
+		var end time.Time
 		keep := callLimitKept
 		switch l.Period {
 		case contract.PeriodRequest:
@@ -140,9 +186,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 					continue
 				}
 				notice.Kind = k.kind
-				if err := c.Out.Notify(ctx, notice); err != nil {
-					return 0, err
-				}
+				notices = append(notices, notice)
 			}
 			continue
 		case contract.PeriodCall:
@@ -151,20 +195,20 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 			}
 			key, notice.CallID = limitKey(ref, l, u.CallID), u.CallID
 		default:
-			start, end, err := budgetWindow(l.Period, a.settings.TimeZone, a.settings.Anchor, a.settings.Cycle,
+			start, periodEnd, err := budgetWindow(l.Period, settings.TimeZone, settings.Anchor, settings.Cycle,
 				u.OccurredAt)
 			if err != nil {
-				return 0, err
+				return 0, nil, nil, err
 			}
-			key, keep = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)), max(end.Sub(now), 0)+2*24*time.Hour
-			ends[key] = end
+			key, keep, end = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)),
+				max(periodEnd.Sub(now), 0)+2*24*time.Hour, periodEnd
 		}
 		total, over, added, err := c.Store.CountLimit(ctx, key, u.LineID, count, limit, keep, c.Remember)
 		if err != nil {
-			return 0, fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
+			return 0, nil, nil, fmt.Errorf("count %s against %s: %w", u.LineID, key, err)
 		}
-		if periodEnd, ok := ends[key]; ok {
-			c.keepSpent(key, total, periodEnd)
+		if !end.IsZero() {
+			kept = append(kept, spentTotal{key, total, end})
 		}
 		beyond = max(beyond, over)
 		if !added {
@@ -176,9 +220,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 		for _, pct := range l.WarnAt {
 			if crossed(limit * float64(pct) / 100) {
 				notice.Kind, notice.Percent = contract.NoticeLimitWarning, pct
-				if err := c.Out.Notify(ctx, notice); err != nil {
-					return 0, err
-				}
+				notices = append(notices, notice)
 			}
 		}
 		for _, k := range []struct {
@@ -187,13 +229,11 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, a *acc
 		}{{contract.NoticeLimitReached, limit}, {contract.NoticeLimitExhausted, exhausted}} {
 			if crossed(k.mark) {
 				notice.Kind, notice.Percent = k.kind, 100
-				if err := c.Out.Notify(ctx, notice); err != nil {
-					return 0, err
-				}
+				notices = append(notices, notice)
 			}
 		}
 	}
-	return max(beyond, 0), nil
+	return max(beyond, 0), kept, notices, nil
 }
 
 // callSecondsLeft is what the account's call_seconds limits of a day, week or cycle have left of their Max plus Burst

@@ -40,6 +40,11 @@ type AmountDebit struct {
 	// Priced are amounts the engine adds from registered calculations of the quantities the steps post on
 	// accumulators (PricedQuantity), priced under the accumulators' locks.
 	Priced []*PricedQuantity
+	// Identity, when set, is what makes the request the same request: its money record hash covers the account
+	// and Identity only, not the amounts and steps derived from it. A repeat of the key with the same Identity is
+	// answered from the record whatever it derived this time (a caller whose own state moved since, applying the
+	// same operation again); another Identity is refused (utils.ErrIDReused). Stripe idempotency keys.
+	Identity string
 }
 
 // AmountLeg is one further account an AmountDebit debits, and its amount.
@@ -194,6 +199,9 @@ func checkAmount(name string, amount float64, whole bool) error {
 
 // amountContent is what a debit's money record hash covers: a repeat of the key with any of it other is refused.
 func amountContent(accID string, d AmountDebit) []string {
+	if d.Identity != utils.EmptyString {
+		return []string{accID, "identity", d.Identity}
+	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 	content := []string{accID, d.Category, f(d.Amount)}
 	for _, s := range d.Allowances {

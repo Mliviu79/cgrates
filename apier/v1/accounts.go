@@ -475,6 +475,8 @@ type AttrDebitAmount struct {
 	Legs []*engine.AmountLeg
 	// Priced are amounts priced from registered calculations (engine.PricedQuantity, APIerSv1.SetCalculation).
 	Priced []*engine.PricedQuantity
+	// Identity makes a repeat of the key the same request by the caller's content (engine.AmountDebit.Identity).
+	Identity string
 }
 
 // DebitAmountIf is DebitAmount with a Condition, an Allowance step or a Leg it needs: a caller that must not have
@@ -499,7 +501,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowances: attr.Allowances, Tenant: tnt, Account: attr.Account, Key: attr.Key,
 		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts, Legs: attr.Legs,
-		Priced: attr.Priced},
+		Priced: attr.Priced, Identity: attr.Identity},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)

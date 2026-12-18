@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,5 +76,36 @@ func TestADebitWritesOnlyWhatChanged(t *testing.T) {
 	d.Allowances = []*AllowanceStep{step(AllowanceCapture, map[string]float64{"seconds": 0, "tokens": 0})}
 	if types, hset, exp := written(t, rs, d); types+hset+exp != 0 {
 		t.Fatalf("a capture of nothing wrote %d resources, %d hashes, %d expiries; want none", types, hset, exp)
+	}
+}
+
+// A repeat of a key with the same Identity is answered from its record however its amounts and steps came out this
+// time (a caller that applies the same operation again after its own state moved); another Identity is refused (A26).
+func TestARepeatWithTheSameIdentityIsAnsweredFromItsRecord(t *testing.T) {
+	rs, rS := allowanceDM(t)
+	d := stepDebit("u1", 0.5, AllowanceCapture, "c1", map[string]float64{"seconds": 60, "credit": 0})
+	d.Identity = "line-1 seconds 60"
+	if _, err := DebitAmount(d, nil); err != nil {
+		t.Fatal(err)
+	}
+	again := stepDebit("u1", 0.7, AllowanceCapture, "c1", map[string]float64{"seconds": 70, "credit": 0})
+	again.Identity = d.Identity
+	got, err := DebitAmount(again, nil)
+	if err != nil {
+		t.Fatalf("the same operation again: %v", err)
+	}
+	if got.Fresh || got.Cost != 0.5 {
+		t.Fatalf("answered %+v, want the first answer (0.5, not fresh)", got)
+	}
+	if m, r := inMemory(t, rS, "seconds"), inRedis(t, rs, "seconds"); m != [2]float64{0, 60} || r != m {
+		t.Fatalf("seconds memory %v, Redis %v, want 60 posted once", m, r)
+	}
+	if s := spent(t); s != 0.5 {
+		t.Fatalf("account spent %v, want 0.5 once", s)
+	}
+	other := again
+	other.Identity = "line-1 seconds 70"
+	if _, err := DebitAmount(other, nil); !errors.Is(err, utils.ErrIDReused) {
+		t.Fatalf("another operation under the key answered %v, want %v", err, utils.ErrIDReused)
 	}
 }

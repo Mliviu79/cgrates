@@ -179,31 +179,40 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		return err
 	}
 	ref := contract.AccountRef{Tenant: ch.Tenant, Account: ch.Account}
+	// the account's budgets are read under the lock; the charge has happened (usage is never refused), so the counts
+	// are written outside it, the totals they return kept under it again and the notices sent after
 	c.mu.Lock()
-	c.dirty(ref)
-	defer c.mu.Unlock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	if call, ok := a.calls[ch.CallID]; ok && ch.CallID != "" && call.Account == ref {
 		c.tookCharge(ch.CallID, ch.Key, cost)
 	}
 	uses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.AppliedAt)
-	if err != nil {
-		return err
-	}
-	if ch.Layer != contract.LayerWholesale {
+	if err == nil && ch.Layer != contract.LayerWholesale {
 		for _, r := range ch.Resources {
-			res, err := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.AppliedAt)
-			if err != nil {
-				return err
+			res, rerr := c.budgets(ctx, ref, a, contract.ScopeResource, r.Key(), ch.AppliedAt)
+			if rerr != nil {
+				err = rerr
+				break
 			}
 			uses = append(uses, res...)
 		}
 	}
+	c.dirty(ref)
+	c.mu.Unlock()
+	if err != nil || len(uses) == 0 {
+		return err
+	}
 	now := time.Now()
-	for _, u := range uses {
+	type counted struct {
+		total float64
+		added bool
+	}
+	counts := make([]counted, len(uses))
+	for i, u := range uses {
 		ttl := time.Duration(0)
 		if !u.end.IsZero() {
 			ttl = max(u.end.Sub(now), 0) + 2*24*time.Hour
@@ -212,8 +221,17 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		if err != nil {
 			return fmt.Errorf("count %s against %s: %w", ch.Key, u.key, err)
 		}
-		c.keepSpent(u.key, total, u.end)
-		if !added || u.amount <= 0 {
+		counts[i] = counted{total, added}
+	}
+	c.mu.Lock()
+	for i, u := range uses {
+		c.keepSpent(u.key, counts[i].total, u.end)
+	}
+	c.dirty(ref)
+	c.mu.Unlock()
+	for i, u := range uses {
+		total := counts[i].total
+		if !counts[i].added || u.amount <= 0 {
 			continue
 		}
 		var about *contract.Resource
@@ -248,10 +266,14 @@ func (c *Credit) spentOf(ctx context.Context, key string, end time.Time) (float6
 	return total, nil
 }
 
-// keepSpent keeps a period's spend as a count or a read returned it.
+// keepSpent keeps a period's spend as a count or a read returned it. A period's spend only grows, so of two counts
+// written side by side and kept in either order, the larger total stands.
 func (c *Credit) keepSpent(key string, total float64, end time.Time) {
 	if c.spent == nil {
 		c.spent = make(map[string]spentEntry)
+	}
+	if e, ok := c.spent[key]; ok && e.total > total {
+		return
 	}
 	c.spent[key] = spentEntry{total: total, end: end}
 }

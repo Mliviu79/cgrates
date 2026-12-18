@@ -4,9 +4,9 @@ on:
   push:
     branches: [billing]
     tags: ["billing-v*"]
-    paths: ["billing/**", "cmd/cgr-billing/**", "engine/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
+    paths: ["billing/**", "cmd/cgr-billing/**", "engine/**", "apier/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
   pull_request:
-    paths: ["billing/**", "cmd/cgr-billing/**", "engine/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
+    paths: ["billing/**", "cmd/cgr-billing/**", "engine/**", "apier/**", "go.mod", "go.sum", ".github/workflows/billing.yml"]
   workflow_dispatch:
 
 permissions:
@@ -25,8 +25,39 @@ jobs:
       - run: go vet ./billing/... ./cmd/cgr-billing
       - run: go test ./billing/...
 
+  integration:
+    # the holder against a real engine (this fork's), Redis, NATS JetStream and Postgres, and the engine's own tests
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: pg}
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: NATS with JetStream
+        run: docker run -d --name nats -p 4222:4222 nats:2.11 -js
+      - name: engine
+        run: |
+          go build -o /tmp/cgr-engine ./cmd/cgr-engine
+          mkdir -p /tmp/beng && cp billing/engine/integration.json /tmp/beng/cgrates.json
+          /tmp/cgr-engine -config_path /tmp/beng > /tmp/engine.log 2>&1 &
+          for i in $(seq 60); do nc -z 127.0.0.1 2012 && exit 0; sleep 1; done; cat /tmp/engine.log; exit 1
+      - run: go test -race -tags integration -count=1 ./billing/...
+      - name: engine tests (amount debits, money records, ResourceS, filter indexes and the rest of the package)
+        run: go test -count=1 ./engine/ ./apier/v1/
+      - if: failure()
+        run: cat /tmp/engine.log
+
   image:
-    needs: check
+    needs: [check, integration]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

@@ -302,3 +302,30 @@ func TestUnitsAreWholeCounts(t *testing.T) {
 		t.Fatalf("seconds pending, posted %v after a refused capture, want [60 0]", got)
 	}
 }
+
+// A claim or a release whose store fails is answered with the error and leaves memory as it was, as a capture does.
+func TestAClaimOrReleaseNotStoredIsNotKept(t *testing.T) {
+	rS, store := captureService(t)
+	ctx := context.Background()
+	var reply string
+	if err := rS.V1AllocateResources(ctx, claimEvent("claim", "c1", map[string]any{"lines": 1, "seconds": 60}, false),
+		&reply); err != nil {
+		t.Fatal(err)
+	}
+	store.fail = true
+	if err := rS.V1AllocateResources(ctx, claimEvent("claim-2", "c2", map[string]any{"lines": 1, "seconds": 30},
+		false), &reply); err == nil {
+		t.Fatal("a claim whose store failed was answered as taken")
+	}
+	if err := rS.V1AllocateResources(ctx, claimEvent("claim-again", "c1", map[string]any{"lines": 1, "seconds": 90},
+		false), &reply); err == nil {
+		t.Fatal("a claim's change whose store failed was answered as taken")
+	}
+	if err := rS.V1ReleaseResources(ctx, claimEvent("release", "c1", map[string]any{"lines": 1, "seconds": 60},
+		false), &reply); err == nil {
+		t.Fatal("a release whose store failed was answered as done")
+	}
+	if got := [2][2]float64{heldIn(t, rS, "lines"), heldIn(t, rS, "seconds")}; got != [2][2]float64{{1, 0}, {60, 0}} {
+		t.Fatalf("pending and posted %v after failed stores, want [[1 0] [60 0]]: only c1 as first claimed", got)
+	}
+}

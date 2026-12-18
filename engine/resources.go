@@ -613,6 +613,27 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 	return msg, nil
 }
 
+// keepUsage keeps what each resource holds under the usage id, and returns what puts it back: for an allocation or
+// a release whose store failed, so memory never shows what was not stored.
+func (rs Resources) keepUsage(id string) (restore func()) {
+	held := make([]*ResourceUsage, len(rs))
+	for i, r := range rs {
+		if ru := r.Usages[id]; ru != nil {
+			held[i] = ru.Clone()
+		}
+	}
+	return func() {
+		for i, r := range rs {
+			if _, has := r.Usages[id]; has {
+				r.clearUsage(id) // errors only when the ID is not there
+			}
+			if held[i] != nil {
+				r.putUsage(held[i])
+			}
+		}
+	}
+}
+
 // maxWholeUnits is the largest count float64 holds exactly (2^53).
 const maxWholeUnits = 1 << 53
 
@@ -1291,6 +1312,7 @@ func (rS *ResourceService) V1AllocateResources(ctx *context.Context, args *utils
 	if allocate, err = mtcRLs.allocator(args, rS.cgrcfg.ResourceSCfg().Opts.AllMatched); err != nil {
 		return
 	}
+	restore := mtcRLs.keepUsage(usageID)
 	var alcMsg string
 	if alcMsg, err = allocate(
 		&ResourceUsage{Tenant: tnt, ID: usageID,
@@ -1300,6 +1322,7 @@ func (rS *ResourceService) V1AllocateResources(ctx *context.Context, args *utils
 
 	// index it for storing
 	if err = rS.storeMatchedResources(mtcRLs); err != nil {
+		restore()
 		return
 	}
 	if err = rS.processThresholds(mtcRLs, args.APIOpts); err != nil {
@@ -1359,12 +1382,14 @@ func (rS *ResourceService) V1ReleaseResources(ctx *context.Context, args *utils.
 	}
 	defer mtcRLs.unlock()
 
+	restore := mtcRLs.keepUsage(usageID)
 	if err = mtcRLs.clearUsage(usageID); err != nil {
 		return
 	}
 
 	// Handle storing
 	if err = rS.storeMatchedResources(mtcRLs); err != nil {
+		restore()
 		return
 	}
 	if err = rS.processThresholds(mtcRLs, args.APIOpts); err != nil {

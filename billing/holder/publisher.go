@@ -71,13 +71,30 @@ func (p *NATSPublisher) Notify(ctx context.Context, n contract.Notice) error {
 	return err
 }
 
+// noticeID is the stream message id of a notice told once per thing it is about: a refused credit or withdrawal is
+// told again each time its message is applied again (a retry, a replay), and the stream keeps it once within its
+// duplicate window; billing-api marks it once whatever comes. Other notices have none.
+func noticeID(n contract.Notice) string {
+	if n.Kind != contract.NoticeCreditRefused {
+		return ""
+	}
+	if n.CreditID != "" {
+		return "notice/credit_refused/" + n.Tenant + "/credit/" + n.CreditID
+	}
+	return "notice/credit_refused/" + n.Tenant + "/withdrawal/" + n.WithdrawalID
+}
+
 // NotifyAsync implements Publisher.
 func (p *NATSPublisher) NotifyAsync(ctx context.Context, n contract.Notice) (Stored, error) {
 	b, err := json.Marshal(n)
 	if err != nil {
 		return nil, err
 	}
-	ack, err := p.JS.PublishMsgAsync(traced(ctx, NoticeSubject, b))
+	msg := traced(ctx, NoticeSubject, b)
+	if id := noticeID(n); id != "" {
+		msg.Header.Set(jetstream.MsgIDHeader, id)
+	}
+	ack, err := p.JS.PublishMsgAsync(msg)
 	if err != nil {
 		return nil, fmt.Errorf("publish notice: %w", err)
 	}

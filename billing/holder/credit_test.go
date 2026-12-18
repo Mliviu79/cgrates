@@ -1158,3 +1158,16 @@ func TestChildrenShareTheirParentsCreditForTheirGrants(t *testing.T) {
 		t.Fatalf("a third call's grant %+v, want refused: the parent's credit is held whole", r)
 	}
 }
+
+// A refused credit's notice is one stream message however often its message is applied: its id names the credit or
+// withdrawal; other notices are each their own.
+func TestARefusedCreditsNoticeIsOneMessage(t *testing.T) {
+	credit := contract.Notice{Kind: contract.NoticeCreditRefused, Tenant: "t", CreditID: "c1"}
+	withdrawal := contract.Notice{Kind: contract.NoticeCreditRefused, Tenant: "t", WithdrawalID: "c1"}
+	if noticeID(credit) == "" || noticeID(credit) == noticeID(withdrawal) {
+		t.Fatalf("ids %q and %q, want one each, apart", noticeID(credit), noticeID(withdrawal))
+	}
+	if id := noticeID(contract.Notice{Kind: contract.NoticeUsageUnpriced, Tenant: "t"}); id != "" {
+		t.Fatalf("an unpriced line's notice has id %q, want none", id)
+	}
+}

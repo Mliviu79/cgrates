@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -354,5 +355,49 @@ func TestACallTimePricedAtNothingIsGrantedWhileThereIsCredit(t *testing.T) {
 		Account: "b", CardVersion: "c", Rate: "0", WantSeconds: 60}, f.start)
 	if err != nil || r.Refused != contract.RefusedInsufficientCredit {
 		t.Fatalf("grant at rate 0 without credit: %+v (%v), want refused for credit", r, err)
+	}
+}
+
+// A stalled system of record holds at most maxEstimateAsks background asks: stale prices past them are answered from
+// what is kept and asked again later, so goroutines never pile up behind it.
+func TestStaleEstimatesAskAtMostABoundedNumberAtOnce(t *testing.T) {
+	var r rateCache
+	var asked atomic.Int32
+	stall := make(chan struct{})
+	price := func(context.Context) (*big.Rat, error) {
+		asked.Add(1)
+		<-stall
+		return big.NewRat(1, 100), nil
+	}
+	now := time.Now()
+	for i := range 3 * maxEstimateAsks {
+		r.put(strconv.Itoa(i), big.NewRat(1, 100), nil, now)
+	}
+	later := now.Add(EstimateFresh)
+	for i := range 3 * maxEstimateAsks {
+		if got, err := r.rate(t.Context(), strconv.Itoa(i), later, price); err != nil || got == nil {
+			t.Fatalf("%d: %v %v, want the kept price", i, got, err)
+		}
+	}
+	r.mu.Lock()
+	under := r.asking
+	r.mu.Unlock()
+	if under != maxEstimateAsks {
+		t.Fatalf("%d asks under way, want %d", under, maxEstimateAsks)
+	}
+	close(stall)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		r.mu.Lock()
+		under = r.asking
+		r.mu.Unlock()
+		if under == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d asks still under way", under)
+		}
+	}
+	if got := asked.Load(); got != maxEstimateAsks {
+		t.Fatalf("%d asked, want %d", got, maxEstimateAsks)
 	}
 }

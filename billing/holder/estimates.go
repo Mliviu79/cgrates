@@ -22,10 +22,15 @@ const maxRefused = 10_000
 // estimateAsk bounds a background ask for a price.
 const estimateAsk = 10 * time.Second
 
+// maxEstimateAsks bounds the background asks under way: past it a stale price is kept and asked again by a later
+// grant, so a stalled system of record never piles up goroutines.
+const maxEstimateAsks = 16
+
 // rateCache keeps per-second prices by key (tenant, card, model, burst). The zero value is ready.
 type rateCache struct {
-	mu sync.Mutex
-	m  map[string]*keptRate
+	mu     sync.Mutex
+	m      map[string]*keptRate
+	asking int // background asks under way (maxEstimateAsks)
 }
 
 type keptRate struct {
@@ -50,8 +55,9 @@ func (r *rateCache) rate(ctx context.Context, key string, now time.Time,
 	var refused error
 	if ok {
 		kept, refused = k.rate, k.refused // read under the lock: a background ask replaces them
-		if !k.asking && now.Sub(k.at) >= EstimateFresh {
+		if !k.asking && now.Sub(k.at) >= EstimateFresh && r.asking < maxEstimateAsks {
 			k.asking = true
+			r.asking++
 			go r.ask(context.WithoutCancel(ctx), key, price)
 		}
 	}
@@ -75,6 +81,7 @@ func (r *rateCache) ask(ctx context.Context, key string, price func(context.Cont
 	rate, err := price(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.asking--
 	k := r.m[key]
 	k.asking = false
 	switch {

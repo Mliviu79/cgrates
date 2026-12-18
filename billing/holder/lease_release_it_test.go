@@ -97,3 +97,48 @@ func TestAHolderStoppedWithACauseLetsItsLeaseGo(t *testing.T) {
 		t.Fatalf("lease %v (%v) after the holder stopped, want it let go", e, err)
 	}
 }
+
+// A lease renewed since it was taken is let go at its latest revision: the bucket refuses a delete at the revision
+// of the take once a renewal moved it.
+func TestALeaseRenewedIsLetGo(t *testing.T) {
+	ctx := t.Context()
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	nc, err := nats.Connect(envOr("BILLING_NATS", "127.0.0.1:4222"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "billing_lease_renew_" + run, TTL: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer js.DeleteKeyValue(context.Background(), "billing_lease_renew_"+run)
+	l := &Lease{KV: kv, Holder: "renewed", TTL: 3 * time.Second}
+	rev, err := l.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepCtx, stop := context.WithCancel(ctx)
+	kept := make(chan error, 1)
+	go func() { kept <- l.Keep(keepCtx, rev) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if e, err := kv.Get(ctx, leaseKey); err == nil && e.Revision() != rev {
+			break // renewed
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the lease was never renewed")
+		}
+	}
+	stop()
+	<-kept
+	if err := l.Release(ctx); err != nil {
+		t.Fatalf("release after a renewal: %v", err)
+	}
+	if _, err := kv.Get(ctx, leaseKey); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("lease still held after its release: %v", err)
+	}
+}

@@ -203,7 +203,7 @@ func (h *Holder) Run(ctx context.Context) error {
 	}
 	releaseCtx, done := context.WithTimeout(context.Background(), h.Lease.TTL/3)
 	defer done()
-	if relErr := h.Lease.Release(releaseCtx, rev); relErr != nil { // a standby takes over at once
+	if relErr := h.Lease.Release(releaseCtx); relErr != nil { // a standby takes over at once
 		h.Log.Warn("lease not released", "error", relErr)
 	}
 	return err

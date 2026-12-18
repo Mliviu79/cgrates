@@ -811,10 +811,10 @@ func (c *Credit) Tick(ctx context.Context, now time.Time) error {
 		}
 	}
 	for ref := range due {
-		errs = append(errs, c.refresh(ctx, ref, now))
+		errs = appendErrs(errs, c.refresh(ctx, ref, now))
 	}
 	for _, a := range c.accounts {
-		errs = append(errs, c.stopOverrun(ctx, a, now), c.stopLimited(ctx, a, now))
+		errs = appendErrs(errs, c.stopOverrun(ctx, a, now), c.stopLimited(ctx, a, now))
 	}
 	return errors.Join(errs...)
 }
@@ -1403,16 +1403,16 @@ func (c *Credit) refresh(ctx context.Context, ref contract.AccountRef, now time.
 	state := a.own
 	var errs []error
 	if a.parent != nil {
-		errs = append(errs, c.refresh(ctx, *a.parent, now))
+		errs = appendErrs(errs, c.refresh(ctx, *a.parent, now))
 		parentOwn, err := c.ownOf(ctx, *a.parent, now)
 		if err != nil {
 			return err
 		}
 		state = worse(state, parentOwn)
 	}
-	errs = append(errs, c.push(ctx, ref, a, state, avail, now))
+	errs = appendErrs(errs, c.push(ctx, ref, a, state, avail, now))
 	if a.own != prevOwn && prevOwn != "" {
-		errs = append(errs, c.refreshChildren(ctx, ref, a.own, now))
+		errs = appendErrs(errs, c.refreshChildren(ctx, ref, a.own, now))
 	}
 	return errors.Join(errs...)
 }
@@ -1447,7 +1447,7 @@ func (c *Credit) refreshChildren(ctx context.Context, ref contract.AccountRef, p
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, c.push(ctx, childRef, child, worse(child.own, parentOwn), acct.avail, now))
+		errs = appendErrs(errs, c.push(ctx, childRef, child, worse(child.own, parentOwn), acct.avail, now))
 	}
 	return errors.Join(errs...)
 }
@@ -1488,9 +1488,9 @@ func (c *Credit) push(ctx context.Context, ref contract.AccountRef, a *account, 
 	}
 	var errs []error
 	if !a.published || state != a.state || !maps.Equal(camps, a.res) || !sameLines(lines, a.lines) {
-		errs = append(errs, c.entitle(ctx, ref, a, state, camps, lines, avail, now))
+		errs = appendErrs(errs, c.entitle(ctx, ref, a, state, camps, lines, avail, now))
 	}
-	errs = append(errs, c.tell(ctx, a, state, camps, now))
+	errs = appendErrs(errs, c.tell(ctx, a, state, camps, now))
 	return errors.Join(errs...)
 }
 
@@ -1513,7 +1513,7 @@ func (c *Credit) entitle(ctx context.Context, ref contract.AccountRef, a *accoun
 	// the entitlement carries, and its credit has not changed, so its owner is told nothing (nor asked to top up)
 	credit := a.settings.Status == contract.AccountActive
 	if credit && prev != state {
-		errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
+		errs = appendErrs(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant, Account: ref.Account,
 			Kind: contract.NoticeCreditState, State: state, Available: money(avail), At: now}))
 	}
 	for id, st := range camps {
@@ -1523,7 +1523,7 @@ func (c *Credit) entitle(ctx context.Context, ref contract.AccountRef, a *accoun
 		}
 		if credit && st != was && (st != state || was != prev) { // the resource's budget moved it, not only the account
 			r := contract.ResourceOf(id)
-			errs = append(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant,
+			errs = appendErrs(errs, c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: ref.Tenant,
 				Account: ref.Account, Kind: contract.NoticeCreditState, Resource: &r, State: st, At: now}))
 		}
 	}
@@ -1586,7 +1586,7 @@ func (c *Credit) tell(ctx context.Context, a *account, state string, camps map[s
 			}
 			a.stopping[id] = order
 		case after == StateLow && before == StateHealthy:
-			errs = append(errs, c.Out.Command(ctx, call.Account, id, CmdGrantRequired, "credit_low"))
+			errs = appendErrs(errs, c.Out.Command(ctx, call.Account, id, CmdGrantRequired, "credit_low"))
 		}
 	}
 	// while the state the calls were all told stays, only calls known or changed since can need a command
@@ -1678,4 +1678,15 @@ func periodsEnd(uses []budgetUse) time.Time {
 		}
 	}
 	return end
+}
+
+// appendErrs appends the errors that are not nil: most calls succeed, and a walk over every account keeps no slot for
+// each.
+func appendErrs(errs []error, more ...error) []error {
+	for _, err := range more {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }

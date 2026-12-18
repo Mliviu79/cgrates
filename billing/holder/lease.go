@@ -105,7 +105,17 @@ func (l *Lease) Keep(ctx context.Context, rev uint64) error {
 	}
 }
 
-// Release gives the lease up so a standby takes it at once.
-func (l *Lease) Release(ctx context.Context, rev uint64) error {
-	return l.KV.Delete(ctx, leaseKey, jetstream.LastRevision(rev))
+// Release gives the lease up so a standby takes it at once: at the revision this holder last wrote, its take or its
+// latest renewal; nothing when it holds none.
+func (l *Lease) Release(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.rev == 0 {
+		return nil
+	}
+	if err := l.KV.Delete(ctx, leaseKey, jetstream.LastRevision(l.rev)); err != nil {
+		return err
+	}
+	l.rev = 0
+	return nil
 }

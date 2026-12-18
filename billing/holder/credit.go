@@ -275,6 +275,9 @@ type Credit struct {
 	// Refence raises the fence again, only while this holder still holds the lease, once a write of the calls was
 	// refused as fenced; nil leaves such a write failed.
 	Refence func(context.Context) error
+	// Journal puts a decision on the input stream before it is answered (contract.Decision): what Redis loses of its
+	// last writes comes back when the stream is applied again. Nil journals nothing.
+	Journal Journal
 
 	mu       sync.Mutex
 	accounts map[contract.AccountRef]*account
@@ -317,6 +320,7 @@ func (c *Credit) letCallGo(ref contract.AccountRef) {
 func (c *Credit) writes() *callWriter {
 	if c.writer == nil {
 		c.writer = newCallWriter(c.Store, c.Refence)
+		c.writer.journal = c.Journal
 	}
 	return c.writer
 }

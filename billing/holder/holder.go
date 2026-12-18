@@ -358,6 +358,22 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 				log.InfoContext(ctx, "archived call brought back", "call", call)
 			}
 		}
+		if d, ok := msg.(*contract.Decision); ok {
+			refused = nil
+			restored, conflicts, err := h.Credit.OnDecision(ctx, d)
+			for _, seq := range conflicts {
+				log.ErrorContext(ctx, "journaled grant answered otherwise in the store, the stored answer stands",
+					"call", d.CallID, "seq", seq, "error", ErrGrantReused)
+			}
+			if restored {
+				log.WarnContext(ctx, "decision brought back from the journal", "call", d.CallID)
+			}
+			if errors.Is(err, errRefused) {
+				refused = err
+				return nil
+			}
+			return err
+		}
 		st := h.state()
 		if at := storedAt(ctx); !at.IsZero() {
 			// a line is applied at the time the stream stored its message, not the clock's: applied again (a replay

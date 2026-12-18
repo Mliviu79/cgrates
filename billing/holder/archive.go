@@ -402,6 +402,8 @@ func callOf(msg any) string {
 		return m.CallID
 	case *contract.CallEnded:
 		return m.CallID
+	case *contract.Decision:
+		return m.CallID
 	}
 	return ""
 }

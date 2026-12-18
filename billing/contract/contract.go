@@ -25,6 +25,9 @@ const (
 	SubjectCredit       = "billing.in.credit"
 	SubjectAccount      = "billing.in.account"
 	SubjectWithdrawal   = "billing.in.withdrawal"
+	// SubjectDecision is the holder's own journal of the decisions it answered (Decision): published by the holder
+	// only, never by a producer.
+	SubjectDecision = "billing.in.decision"
 )
 
 var (
@@ -207,6 +210,18 @@ type Withdrawal struct {
 	Amount       Decimal `json:"amount"`
 	// Decimals are as a Credit's
 	Decimals *int `json:"decimals,omitempty"`
+}
+
+// Decision is a call's state as the holder stored it with a decision it answered (a grant, an authorization), on
+// the input stream before the answer went out: after a store that lost its last writes, applying the stream again
+// brings the decision back. Call and Auths are the holder's own encoding.
+type Decision struct {
+	V       int             `json:"v"`
+	Tenant  string          `json:"tenant"`
+	Account string          `json:"account"`
+	CallID  string          `json:"call_id"`
+	Call    json.RawMessage `json:"call"`
+	Auths   json.RawMessage `json:"auths,omitempty"`
 }
 
 // Account is the current state of a billing account.
@@ -725,6 +740,8 @@ func Decode(subject string, data []byte) (any, error) {
 		msg = new(Account)
 	case SubjectWithdrawal:
 		msg = new(Withdrawal)
+	case SubjectDecision:
+		msg = new(Decision)
 	default:
 		return nil, fmt.Errorf("%w: unknown subject %q", ErrInvalid, subject)
 	}
@@ -825,6 +842,19 @@ func (m *Credit) check() error {
 	default:
 		return fmt.Errorf("source %q is not plan, topup, promotional, staff, goodwill, refund, free or adjustment",
 			m.Source)
+	}
+	return nil
+}
+
+func (m *Decision) check() error {
+	if err := checkIDs(m.Tenant, m.Account); err != nil {
+		return err
+	}
+	if err := missing(map[string]string{"tenant": m.Tenant, "account": m.Account, "call_id": m.CallID}); err != nil {
+		return err
+	}
+	if len(m.Call) == 0 {
+		return errors.New("call is empty")
 	}
 	return nil
 }

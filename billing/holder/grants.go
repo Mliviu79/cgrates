@@ -57,7 +57,7 @@ func (c *Credit) grant(ctx context.Context, req *contract.GrantRequest, now time
 	d, err := c.decideGrant(ctx, req, now, o)
 	var stored <-chan error
 	if err == nil && d.write != nil {
-		cw := callWrite{call: *d.write}
+		cw := callWrite{call: *d.write, journaled: true}
 		if o.authorized != nil && d.reply.Refused == "" {
 			cw.auths = []authorizationWrite{{ref: contract.AccountRef{Tenant: req.Tenant, Account: req.Account},
 				session: req.CallID, seq: req.Seq, z: o.authorized(d.reply), keep: c.Remember}}

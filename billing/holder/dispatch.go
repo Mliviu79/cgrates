@@ -384,6 +384,8 @@ func (h *Holder) decodedTrees(ctx context.Context, msg any, err error) ([]string
 		return h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
 	case *contract.Withdrawal:
 		return h.accountTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account})
+	case *contract.Decision:
+		return h.callTrees(ctx, contract.AccountRef{Tenant: m.Tenant, Account: m.Account}, m.CallID)
 	case *contract.Account:
 		ref := contract.AccountRef{Tenant: m.Tenant, Account: m.Account}
 		trees, err := h.accountTrees(ctx, ref)

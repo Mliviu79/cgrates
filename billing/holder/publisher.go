@@ -110,6 +110,32 @@ func (p *NATSPublisher) NotifyAsync(ctx context.Context, n contract.Notice) (Sto
 	}, nil
 }
 
+// Journal implements Journal: the decision goes on the input stream with an id of its content, so a decision sent
+// again (a write retried) is kept once within the stream's duplicate window.
+func (p *NATSPublisher) Journal(ctx context.Context, d contract.Decision) (Stored, error) {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	msg := traced(ctx, contract.SubjectDecision, b)
+	sum := sha256.Sum256(b)
+	msg.Header.Set(jetstream.MsgIDHeader, "decision/"+d.Tenant+"/"+d.CallID+"/"+hex.EncodeToString(sum[:16]))
+	ack, err := p.JS.PublishMsgAsync(msg)
+	if err != nil {
+		return nil, fmt.Errorf("publish decision: %w", err)
+	}
+	return func(ctx context.Context) error {
+		select {
+		case <-ack.Ok():
+			return nil
+		case err := <-ack.Err():
+			return fmt.Errorf("publish decision: %w", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, nil
+}
+
 // Charged implements Publisher: a message's charges and rated records are its outcome (contract.Outcome), stored in
 // the next group commit (RunOutcomes); the Stored it returns waits until that commit is acknowledged, so the holder
 // may apply the next messages meanwhile. It waits while OutcomeQueue outcomes are queued: the holder applies no

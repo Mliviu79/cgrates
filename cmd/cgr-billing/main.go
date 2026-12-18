@@ -16,6 +16,7 @@ import (
 	"time"
 	_ "time/tzdata" // accounts name their time zone; the image carries no zoneinfo
 
+	"github.com/cgrates/cgrates/billing/contract"
 	"github.com/cgrates/cgrates/billing/holder"
 	"github.com/cgrates/cgrates/billing/telemetry"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -307,6 +308,11 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		c.retentionMargin); err != nil {
 		return err
 	}
+	// decisions are journaled on the input stream (contract.SubjectDecision): it must take them
+	if !holder.SubjectsCover(info.Config.Subjects, contract.SubjectDecision) {
+		return fmt.Errorf("stream %s does not take %s (subjects %v): decisions could not be journaled", c.stream,
+			contract.SubjectDecision, info.Config.Subjects)
+	}
 	parents := &holder.RedisParents{Client: rc, Prefix: c.prefix}
 	// in the engine's own Redis, so the engine's money writes check it in the same script that writes them
 	fence := &holder.Fence{Client: rc, Key: c.prefix + "fence"}
@@ -327,7 +333,7 @@ func run(ctx context.Context, c config, log *slog.Logger) error {
 		Credit: &holder.Credit{Config: c.credit, Engine: eng, Parents: parents, Stamps: cards,
 			Remember: holder.ReplayWindow(info.Config.MaxAge, c.replayHorizon, c.retentionMargin),
 			Store:    &holder.RedisCredit{Client: rc, Prefix: c.prefix, Fence: fence},
-			Out:      out, Lines: lines},
+			Out:      out, Lines: lines, Journal: publisher},
 		Conn:         nc,
 		TickEvery:    c.tickEvery,
 		Lease:        &holder.Lease{KV: kv, Holder: c.name, TTL: c.leaseTTL},

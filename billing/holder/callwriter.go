@@ -4,6 +4,8 @@ package holder
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -24,6 +26,8 @@ type callWriter struct {
 	store CreditStore
 	// refence raises the fence again once a write was refused as fenced (Credit.Refence); nil: the write fails
 	refence func(context.Context) error
+	// journal puts each stored write that carries a decision on the stream before its write is done (Credit.Journal)
+	journal Journal
 
 	mu      sync.Mutex
 	pending map[string]callWrite // by call id
@@ -44,6 +48,61 @@ type callWrite struct {
 	done   []chan error // the writes this one stores: a call's later state holds its earlier one
 	// auths are authorizations stored in the same write as the call (Authorize's decision with its grant)
 	auths []authorizationWrite
+	// journaled: the write carries a decision about to be answered (a grant, the lines an authorization holds): it is
+	// done once journaled too
+	journaled bool
+}
+
+// Journal puts a decision on the input stream (contract.SubjectDecision); the Stored it returns waits until the
+// stream holds it.
+type Journal interface {
+	Journal(ctx context.Context, d contract.Decision) (Stored, error)
+}
+
+// journalAuth is an authorization as a decision journals it.
+type journalAuth struct {
+	Ref     contract.AccountRef `json:"ref"`
+	Session string              `json:"session"`
+	Seq     int                 `json:"seq"`
+	Z       Authorization       `json:"z"`
+	KeepMS  int64               `json:"keep_ms,omitempty"`
+}
+
+// decisionOf is the journal record of a write: the call as written and its authorizations.
+func decisionOf(cw callWrite) (contract.Decision, error) {
+	call, err := json.Marshal(cw.call)
+	if err != nil {
+		return contract.Decision{}, err
+	}
+	d := contract.Decision{V: contract.Version, Tenant: cw.call.Account.Tenant, Account: cw.call.Account.Account,
+		CallID: cw.call.CallID, Call: call}
+	if len(cw.auths) > 0 {
+		as := make([]journalAuth, len(cw.auths))
+		for i, a := range cw.auths {
+			as[i] = journalAuth{Ref: a.ref, Session: a.session, Seq: a.seq, Z: a.z, KeepMS: max(a.keep.Milliseconds(), 0)}
+		}
+		if d.Auths, err = json.Marshal(as); err != nil {
+			return contract.Decision{}, err
+		}
+	}
+	return d, nil
+}
+
+// authsOf reads the authorizations a decision journaled.
+func authsOf(d *contract.Decision) ([]authorizationWrite, error) {
+	if len(d.Auths) == 0 {
+		return nil, nil
+	}
+	var as []journalAuth
+	if err := json.Unmarshal(d.Auths, &as); err != nil {
+		return nil, err
+	}
+	out := make([]authorizationWrite, len(as))
+	for i, a := range as {
+		out[i] = authorizationWrite{ref: a.Ref, session: a.Session, seq: a.Seq, z: a.Z,
+			keep: time.Duration(a.KeepMS) * time.Millisecond}
+	}
+	return out, nil
 }
 
 // authorizationWrite is a session's authorization to keep (CreditStore.PutAuthorization).
@@ -75,6 +134,11 @@ func newCallWriter(store CreditStore, refence func(context.Context) error) *call
 }
 
 func (w *callWriter) put(ctx context.Context, c Call) error { return w.write(ctx, callWrite{call: c}) }
+
+// putJournaled writes a call holding a decision about to be answered: done once stored and journaled.
+func (w *callWriter) putJournaled(ctx context.Context, c Call) error {
+	return w.write(ctx, callWrite{call: c, journaled: true})
+}
 
 func (w *callWriter) delete(ctx context.Context, c Call, keep time.Duration) error {
 	return w.write(ctx, callWrite{call: c, delete: true, keep: keep})
@@ -138,6 +202,7 @@ func (w *callWriter) enqueue(cw callWrite) <-chan error {
 	if was, ok := w.pending[cw.call.CallID]; ok {
 		cw.done = was.done
 		cw.auths = append(was.auths, cw.auths...)
+		cw.journaled = cw.journaled || was.journaled && !cw.delete
 	} else {
 		w.order = append(w.order, cw.call.CallID)
 	}
@@ -189,6 +254,7 @@ func (w *callWriter) run() {
 				}
 			}
 		}
+		w.journal1(batch, errs)
 		w.mu.Lock()
 		for i, cw := range batch {
 			delete(w.writing, cw.call.CallID)
@@ -203,6 +269,38 @@ func (w *callWriter) run() {
 			for _, done := range cw.done {
 				done <- errs[i]
 			}
+		}
+	}
+}
+
+// journal1 journals the decisions of a batch's writes stored (errs nil), all sent together and then waited for: a
+// write whose decision the stream does not hold fails, so it is not answered, and is written and journaled again
+// before it is answered again (unstored).
+func (w *callWriter) journal1(batch []callWrite, errs []error) {
+	if w.journal == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callWriteTimeout)
+	defer cancel()
+	sent := make([]Stored, len(batch))
+	for i, cw := range batch {
+		if errs[i] != nil || !cw.journaled || cw.delete {
+			continue
+		}
+		d, err := decisionOf(cw)
+		if err == nil {
+			sent[i], err = w.journal.Journal(ctx, d)
+		}
+		if err != nil {
+			errs[i] = fmt.Errorf("journal the decision of call %s: %w", cw.call.CallID, err)
+		}
+	}
+	for i, s := range sent {
+		if s == nil {
+			continue
+		}
+		if err := s(ctx); err != nil {
+			errs[i] = fmt.Errorf("journal the decision of call %s: %w", batch[i].call.CallID, err)
 		}
 	}
 }

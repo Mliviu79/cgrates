@@ -144,3 +144,79 @@ func TestAGrantLeavesWhatItsCallReservedOnItsLimitPerCall(t *testing.T) {
 		t.Fatalf("granted %d s, want the 40 s the call's reservation leaves", got)
 	}
 }
+
+// A reservation written but whose reply was lost still counts: the next grant reads the reservations again.
+func TestAReservationWhoseReplyWasLostStillHolds(t *testing.T) {
+	f := limitedFixture(t, "100")
+	f.credit.Store.(*fakeCreditStore).lostReservationReplies = 1
+	if _, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: "r1", Tenant: "platform",
+		Account: "a", Metric: contract.DimensionCallSeconds, Quantity: "60"}, f.start); err == nil {
+		t.Fatal("a lost reply answered as allowed")
+	}
+	if got := grantSeconds(t, f.credit, "g1", 60, f.start); got != 40 {
+		t.Fatalf("granted %d s past a reservation whose reply was lost, want 40", got)
+	}
+}
+
+// A release that failed frees nothing; asked again, it does.
+func TestAFailedReleaseFreesNothingUntilItSucceeds(t *testing.T) {
+	f := limitedFixture(t, "100")
+	reserveSeconds(t, f.credit, "r1", 60, f.start)
+	f.credit.Store.(*fakeCreditStore).failReservationDrops = 1
+	release := &contract.ReleaseRequest{V: 1, ID: "r1", Tenant: "platform", Account: "a"}
+	if err := f.credit.Release(t.Context(), release); err == nil {
+		t.Fatal("a failed release answered as done")
+	}
+	if got := grantSeconds(t, f.credit, "g1", 60, f.start); got != 40 {
+		t.Fatalf("granted %d s after a failed release, want 40", got)
+	}
+	if err := f.credit.Release(t.Context(), release); err != nil {
+		t.Fatal(err)
+	}
+	if got := grantSeconds(t, f.credit, "g2", 60, f.start); got != 60 {
+		t.Fatalf("granted %d s after the release, want the 60 s it freed", got)
+	}
+}
+
+// A line that names its reservation lets it go once counted, also when a notice about the line fails.
+func TestACountedLineLetsItsReservationGoBeforeItsNotices(t *testing.T) {
+	f := limitedFixture(t, "100")
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 2, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Limits: []contract.Limit{{Metric: contract.DimensionCallSeconds,
+			Period: contract.PeriodDay, Max: "100", WarnAt: []int{5}}}}); err != nil {
+		t.Fatal(err)
+	}
+	reserveSeconds(t, f.credit, "r1", 90, f.start)
+	f.out.failNotices = 1 // the warning the line crosses
+	_ = f.credit.OnUsage(t.Context(), contract.Usage{V: 1, LineID: "l1", Tenant: "platform", Account: "a",
+		OccurredAt: f.start, Dimension: contract.DimensionCallSeconds, Count: "10", Reservation: "r1"})
+	if held := f.credit.Store.(*fakeCreditStore).reserved[contract.AccountRef{Tenant: "platform", Account: "a"}]["r1"]; held.Quantity != 0 {
+		t.Fatalf("reservation %+v kept after its line was counted", held)
+	}
+	if f.out.failNotices != 0 {
+		t.Fatal("no notice was sent: the test proves nothing")
+	}
+}
+
+// A reservation on a call's limit per call counts what the call's grants already hold.
+func TestAReservationOnACallCountsItsGrants(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 1e6
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Limits: []contract.Limit{
+			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodCall, Max: "100"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := grantSeconds(t, f.credit, "g1", 60, f.start); got != 60 {
+		t.Fatalf("granted %d s", got)
+	}
+	r, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: "r1", Tenant: "platform", Account: "a",
+		CallID: "g1", Metric: contract.DimensionCallSeconds, Quantity: "60"}, f.start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Allowed {
+		t.Fatalf("reserved 60 s on a call whose grant holds 60 of its 100: %+v", r)
+	}
+}

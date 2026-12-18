@@ -37,6 +37,10 @@ type fakeCreditStore struct {
 	// failDeletes is how many call deletes fail next
 	failDeletes int
 	failPuts    int // combined writes (PutCalls) still to fail
+	// lostReservationReplies is how many reservation writes still to make but answer failed (the reply was lost)
+	lostReservationReplies int
+	// failReservationDrops is how many reservation drops still to fail
+	failReservationDrops int
 	// unreadable are calls whose records cannot be read: Calls names them
 	unreadable []string
 	// conflicts are the calls whose combined writes are left out, their decisions differing from the ones kept
@@ -245,6 +249,7 @@ type fakePublisher struct {
 	pushes          int // entitlements written
 	failCharged     int // the first publishes of charges that fail
 	failStored      int // the first publishes of charges sent but never stored
+	failNotices     int // the first notices that fail
 }
 
 func (p *fakePublisher) Filled(_ context.Context, f contract.Fill) error {
@@ -280,6 +285,10 @@ func (p *fakePublisher) Entitle(_ context.Context, e contract.Entitlement) error
 }
 
 func (p *fakePublisher) Notify(_ context.Context, n contract.Notice) error {
+	if p.failNotices > 0 {
+		p.failNotices--
+		return errors.New("notice unreachable")
+	}
 	p.notices = append(p.notices, n)
 	return nil
 }
@@ -712,10 +721,18 @@ func (s *fakeCreditStore) PutReservation(_ context.Context, a contract.AccountRe
 		s.reserved[a] = map[string]Reservation{}
 	}
 	s.reserved[a][id] = r
+	if s.lostReservationReplies > 0 {
+		s.lostReservationReplies--
+		return errors.New("reservation reply lost")
+	}
 	return nil
 }
 
 func (s *fakeCreditStore) DropReservation(_ context.Context, a contract.AccountRef, id string) error {
+	if s.failReservationDrops > 0 {
+		s.failReservationDrops--
+		return errors.New("reservation drop failed")
+	}
 	delete(s.reserved[a], id)
 	return nil
 }

@@ -122,13 +122,16 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage, charges []contra
 	if err := wait(ctx, done); err != nil {
 		return 0, err
 	}
+	// the line is counted: its reservation goes before the notices, so a notice that fails holds nothing back
+	if u.Reservation != "" {
+		if err := c.Store.DropReservation(ctx, ref, u.Reservation); err != nil {
+			return 0, err
+		}
+	}
 	if err := c.notifyAll(ctx, append(notices, chargeNotices(uses, charged, now)...)); err != nil {
 		return 0, err
 	}
-	if u.Reservation == "" {
-		return beyond, nil
-	}
-	return beyond, c.Store.DropReservation(ctx, ref, u.Reservation)
+	return beyond, nil
 }
 
 // markCounted marks the usage's call counted once its call_seconds line is counted, returning the call's write to wait
@@ -492,6 +495,9 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 			if err != nil {
 				return reply, err
 			}
+			if call := a.calls[req.CallID]; call != nil && req.Metric == contract.DimensionCallSeconds {
+				used += call.uncountedSeconds(time.Time{}, now, true) // as grants: what the call's grants hold
+			}
 			left -= used + holding[key]
 			keys = append(keys, key)
 		default:
@@ -531,6 +537,7 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 	r := Reservation{Metric: req.Metric, Keys: keys, Quantity: qty, Until: reply.ValidUntil,
 		Remaining: string(reply.Remaining), Period: period}
 	if err := c.Store.PutReservation(ctx, ref, req.ID, r); err != nil {
+		a.reserved = nil // the write may have happened: read the store again before the next decision
 		return reply, err
 	}
 	a.reserved[req.ID] = r
@@ -543,10 +550,15 @@ func (c *Credit) Release(ctx context.Context, req *contract.ReleaseRequest) erro
 	c.mu.Lock()
 	c.dirty(ref)
 	defer c.mu.Unlock()
+	err := c.Store.DropReservation(ctx, ref, req.ID)
 	if a, ok := c.accounts[ref]; ok && a.reserved != nil {
-		delete(a.reserved, req.ID)
+		if err != nil {
+			a.reserved = nil // it may still be held: read the store again before the next decision
+		} else {
+			delete(a.reserved, req.ID)
+		}
 	}
-	return c.Store.DropReservation(ctx, ref, req.ID)
+	return err
 }
 
 // loadReserved reads the account's reservations from the store once. Under c.mu.

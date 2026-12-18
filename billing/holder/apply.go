@@ -194,7 +194,8 @@ func partiallyApplied(m *contract.Usage, taken []contract.Charge, reason error, 
 type Limits interface {
 	// first says the line was never applied before (Cards.Applied): what it was past them is what counting it
 	// finds, with nothing kept from an earlier count to read back.
-	Count(ctx context.Context, u contract.Usage, first bool) (float64, error)
+	// charges are the line's charges so far: their budgets are counted in the same write.
+	Count(ctx context.Context, u contract.Usage, first bool, charges []contract.Charge) (float64, error)
 }
 
 // SettingsReader reads an account's settings; nil when the holder has none.
@@ -403,7 +404,7 @@ func applyUsage(ctx context.Context, eng Engine, st state, m *contract.Usage) ([
 	if err != nil {
 		return nil, err
 	}
-	burst, err := limitBurstOf(ctx, pr, m)
+	burst, err := limitBurstOf(ctx, pr, m, out)
 	if err != nil {
 		return nil, err
 	}
@@ -554,11 +555,12 @@ func burstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Cha
 // contract.BurstDimension (key <line>/limit), at the account's own card: its burst price of the metric. The limits are
 // the account's plan, so a parent's wholesale card never charges it, and it is the seller's charge whoever's key
 // paid the provider. A card with no burst price for the metric adds nothing and is told (usage_unpriced).
-func limitBurstOf(ctx context.Context, pr pricing, m *contract.Usage) ([]contract.Charge, error) {
+func limitBurstOf(ctx context.Context, pr pricing, m *contract.Usage, charges []contract.Charge,
+) ([]contract.Charge, error) {
 	if pr.st.Limits == nil {
 		return nil, nil
 	}
-	beyond, err := pr.st.Limits.Count(ctx, *m, pr.first)
+	beyond, err := pr.st.Limits.Count(ctx, *m, pr.first, charges)
 	if err != nil {
 		return nil, fmt.Errorf("count line %s against its limits: %w", m.LineID, err)
 	}

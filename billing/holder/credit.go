@@ -301,6 +301,8 @@ type Credit struct {
 	accounts map[contract.AccountRef]*account
 	calls    callIndex
 	spent    map[string]spentEntry
+	// counted names the charges whose budgets their line's write counted already (Count): OnCharge leaves them out
+	counted map[string]struct{}
 	// took is the credits each held call took from its own account so far, by call id, from its billed charges.
 	took map[string]float64
 	// tookKeys are the charges counted in took, by call id: a charge told again (a retried or replayed message) is

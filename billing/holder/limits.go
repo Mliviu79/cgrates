@@ -52,19 +52,21 @@ func limitCaps(l contract.Limit) (float64, float64, error) {
 // names, if any, is let go once the line is counted. The holder counts a line through Count as it applies it, once it
 // is priced and before its part past the limit is (limitBurstOf).
 func (c *Credit) OnUsage(ctx context.Context, u contract.Usage) error {
-	_, err := c.onUsage(ctx, u)
+	_, err := c.onUsage(ctx, u, nil)
 	return err
 }
 
 // onUsage is OnUsage, returning how much of the line this count found past the limits it newly counted it against.
-func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error) {
+// The budgets of charges, the line's charges so far, are counted in the same write.
+func (c *Credit) onUsage(ctx context.Context, u contract.Usage, charges []contract.Charge) (float64, error) {
 	count, err := strconv.ParseFloat(string(u.Count), 64)
 	if err != nil {
 		return 0, err
 	}
 	ref := contract.AccountRef{Tenant: u.Tenant, Account: u.Account}
-	// the account's limits are read under the lock; the usage has happened (it is never refused), so the counts are
-	// written outside it, the totals they return kept under it again and the notices sent after
+	// the account's limits and the charges' budgets are read under the lock; the usage has happened (it is never
+	// refused), so the counts are written outside it, in one write, the totals they return kept under it again and
+	// the notices sent after
 	c.mu.Lock()
 	a, err := c.account(ctx, ref)
 	if err != nil {
@@ -75,14 +77,35 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	if limited { // a line no limit counts leaves what evaluate found of the account as it was
 		c.dirty(ref)
 	}
+	uses, err := c.chargeCounts(ctx, charges)
 	c.mu.Unlock()
-	beyond, kept, notices, err := c.countUsage(ctx, ref, settings, u, count)
 	if err != nil {
 		return 0, err
 	}
+	now := time.Now()
+	limits, err := c.limitCounts(ref, settings, u, count, now)
+	if err != nil {
+		return 0, err
+	}
+	counters := append(limits.counts, countersOf(uses, now)...)
+	got, err := c.Store.Count(ctx, counters, c.Remember)
+	if err != nil {
+		return 0, fmt.Errorf("count %s against its limits and budgets: %w", u.LineID, err)
+	}
+	beyond, kept, notices := limitResults(u, count, limits, got[:len(limits.counts)])
+	charged := got[len(limits.counts):]
 	c.mu.Lock()
 	for _, k := range kept {
 		c.keepSpent(k.key, k.total, k.end)
+	}
+	c.keepCharged(uses, charged)
+	if c.counted == nil {
+		c.counted = make(map[string]struct{})
+	}
+	for _, ch := range charges {
+		if ch.Billed {
+			c.counted[ch.Key] = struct{}{}
+		}
 	}
 	if limited {
 		c.dirty(ref)
@@ -95,10 +118,8 @@ func (c *Credit) onUsage(ctx context.Context, u contract.Usage) (float64, error)
 	if err := wait(ctx, done); err != nil {
 		return 0, err
 	}
-	for _, n := range notices {
-		if err := c.Out.Notify(ctx, n); err != nil {
-			return 0, err
-		}
+	if err := c.notifyAll(ctx, append(notices, chargeNotices(uses, charged, now)...)); err != nil {
+		return 0, err
 	}
 	if u.Reservation == "" {
 		return beyond, nil
@@ -138,8 +159,8 @@ type spentTotal struct {
 // keeps what the line took past it with its count (CountLimit), and the line's answer is kept beside it: a line applied
 // before (not first) reads that answer, whatever the account's limits are now, or keeps it now when a crash came
 // between the counts and the answer. A line applied for the first time keeps it only when it took something past.
-func (c *Credit) Count(ctx context.Context, u contract.Usage, first bool) (float64, error) {
-	beyond, err := c.onUsage(ctx, u)
+func (c *Credit) Count(ctx context.Context, u contract.Usage, first bool, charges []contract.Charge) (float64, error) {
+	beyond, err := c.onUsage(ctx, u, charges)
 	if err != nil || (first && beyond <= 0) {
 		return beyond, err
 	}
@@ -151,39 +172,44 @@ func (c *Credit) Count(ctx context.Context, u contract.Usage, first bool) (float
 	return kept, nil
 }
 
-// countUsage counts the line against each of the account's limits on its dimension in one write, with no lock held.
-// It returns how much of the line was past them, the totals to keep and the notices to send.
-func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settings Settings, u contract.Usage,
-	count float64) (float64, []spentTotal, []contract.Notice, error) {
+// lineLimits are the counts of a line against its account's limits on its dimension: each limit, and the counter
+// counts holds for it (at, -1 for a request's limit, which the line alone is measured against).
+type lineLimits struct {
+	each   []lineLimit
+	counts []Counter
+}
+
+type lineLimit struct {
+	l                contract.Limit
+	limit, exhausted float64
+	notice           contract.Notice
+	end              time.Time
+	at               int
+}
+
+// limitCounts finds the counters the line counts in, one per limit of its dimension; none for a count of nothing.
+func (c *Credit) limitCounts(ref contract.AccountRef, settings Settings, u contract.Usage, count float64,
+	now time.Time) (lineLimits, error) {
+	var out lineLimits
 	if count <= 0 {
-		return 0, nil, nil, nil
+		return out, nil
 	}
-	now := time.Now()
-	type counting struct {
-		l                contract.Limit
-		limit, exhausted float64
-		notice           contract.Notice
-		end              time.Time
-		at               int // its counter in counts; -1 for a request's limit, counted on its own line
-	}
-	var each []counting
-	var counts []Counter
 	for _, l := range settings.Limits {
 		if l.Metric != u.Dimension {
 			continue
 		}
 		limit, exhausted, err := limitCaps(l)
 		if err != nil {
-			return 0, nil, nil, err
+			return out, err
 		}
-		k := counting{l: l, limit: limit, exhausted: exhausted, at: -1, notice: contract.Notice{V: contract.Version,
+		k := lineLimit{l: l, limit: limit, exhausted: exhausted, at: -1, notice: contract.Notice{V: contract.Version,
 			Tenant: ref.Tenant, Account: ref.Account, Dimension: l.Metric, Period: l.Period, Limit: l.Max,
 			Burst: l.Burst, At: now}}
 		var key string
 		keep := callLimitKept
 		switch l.Period {
 		case contract.PeriodRequest:
-			each = append(each, k)
+			out.each = append(out.each, k)
 			continue
 		case contract.PeriodCall:
 			if u.CallID == "" {
@@ -194,23 +220,26 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settin
 			start, periodEnd, err := budgetWindow(l.Period, settings.TimeZone, settings.Anchor, settings.Cycle,
 				u.OccurredAt)
 			if err != nil {
-				return 0, nil, nil, err
+				return out, err
 			}
 			key, keep, k.end = limitKey(ref, l, strconv.FormatInt(start.Unix(), 10)),
 				max(periodEnd.Sub(now), 0)+2*24*time.Hour, periodEnd
 		}
-		k.at = len(counts)
-		counts = append(counts, Counter{Key: key, By: u.LineID, Amount: count, Limit: &k.limit, Keep: keep})
-		each = append(each, k)
+		k.at = len(out.counts)
+		out.counts = append(out.counts, Counter{Key: key, By: u.LineID, Amount: count, Limit: &k.limit, Keep: keep})
+		out.each = append(out.each, k)
 	}
-	got, err := c.Store.Count(ctx, counts, c.Remember)
-	if err != nil {
-		return 0, nil, nil, fmt.Errorf("count %s against its limits: %w", u.LineID, err)
-	}
+	return out, nil
+}
+
+// limitResults is what the line's limit counts found: how much of it was past them, the totals to keep and the
+// notices to send.
+func limitResults(u contract.Usage, count float64, ls lineLimits,
+	got []Counted) (float64, []spentTotal, []contract.Notice) {
 	beyond := 0.0
 	var kept []spentTotal
 	var notices []contract.Notice
-	for _, k := range each {
+	for _, k := range ls.each {
 		notice := k.notice
 		if k.at < 0 { // a request's limit: the line alone
 			beyond = max(beyond, count-k.limit)
@@ -228,7 +257,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settin
 		}
 		total := got[k.at].Total
 		if !k.end.IsZero() {
-			kept = append(kept, spentTotal{counts[k.at].Key, total, k.end})
+			kept = append(kept, spentTotal{ls.counts[k.at].Key, total, k.end})
 		}
 		beyond = max(beyond, got[k.at].Over)
 		if !got[k.at].Added {
@@ -253,7 +282,7 @@ func (c *Credit) countUsage(ctx context.Context, ref contract.AccountRef, settin
 			}
 		}
 	}
-	return max(beyond, 0), kept, notices, nil
+	return max(beyond, 0), kept, notices
 }
 
 // callSecondsLeft is what the account's call_seconds limits of a day, week or cycle have left of their Max plus Burst

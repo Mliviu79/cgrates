@@ -136,7 +136,7 @@ func TestReservationsHoldTheLastUnitsOnce(t *testing.T) {
 // fakeLimits says how much of each line was past its limits.
 type fakeLimits map[string]float64
 
-func (l fakeLimits) Count(_ context.Context, u contract.Usage, _ bool) (float64, error) {
+func (l fakeLimits) Count(_ context.Context, u contract.Usage, _ bool, _ []contract.Charge) (float64, error) {
 	return l[u.LineID], nil
 }
 
@@ -212,7 +212,7 @@ func TestABurstIsTakenPastTheMaxUntilExhausted(t *testing.T) {
 			Dimension: dimension, Count: contract.Decimal(count)}
 		first := !seen[line]
 		seen[line] = true
-		past, err := f.credit.Count(t.Context(), u, first)
+		past, err := f.credit.Count(t.Context(), u, first, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -570,5 +570,46 @@ func TestACallSecondsReservationCountsTheRunningCalls(t *testing.T) {
 	}
 	if r := reserve("r2", "70"); !r.Allowed || r.Remaining != "0" {
 		t.Fatalf("70 s: %+v", r)
+	}
+}
+
+// A usage line's limits and the budgets of its charges are counted in one write; the charges told afterwards
+// (OnCharge) are not counted again.
+func TestALinesLimitsAndItsChargesBudgetsCountInOneWrite(t *testing.T) {
+	f := newCreditFixture(t)
+	f.budgets("platform", "a", 100,
+		contract.Budget{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodCycle})
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Budgets: []contract.Budget{
+			{Scope: contract.ScopeAccount, Amount: "10", Period: contract.PeriodCycle}},
+		Limits: []contract.Limit{{Metric: "input_text", Period: contract.PeriodCycle, Max: "100"}}}); err != nil {
+		t.Fatal(err)
+	}
+	store := f.credit.Store.(*fakeCreditStore)
+	writes := len(store.seenFor)
+	ch := contract.Charge{V: 1, Key: "l1/input_text", Layer: contract.LayerOwn, Tenant: "platform", Account: "a",
+		Billed: true, AppliedAt: time.Now(), Cost: "2"}
+	u := contract.Usage{V: 1, LineID: "l1", Tenant: "platform", Account: "a", OccurredAt: time.Now(),
+		Dimension: "input_text", Count: "40"}
+	if _, err := f.credit.Count(t.Context(), u, true, []contract.Charge{ch}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnCharge(t.Context(), ch); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(store.seenFor) - writes; got != 1 {
+		t.Fatalf("%d writes, want one for the limit and the budget together", got)
+	}
+	var budget, limit float64
+	for k, v := range store.spent {
+		switch {
+		case strings.HasPrefix(k, "limit"):
+			limit += v
+		default:
+			budget += v
+		}
+	}
+	if budget != 2 || limit != 40 {
+		t.Fatalf("budget spent %v, limit used %v (%v), want 2 and 40", budget, limit, store.spent)
 	}
 }

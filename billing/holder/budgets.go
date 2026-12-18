@@ -167,28 +167,63 @@ func keysOf(rs []contract.Resource) []string {
 
 // OnCharge counts charges taken from accounts' credits against their budgets: an own charge against its account's
 // budgets and each of its resources', a wholesale charge (the parent paying for a child) against the parent's account
-// budgets. Every budget of every charge is counted in one write.
+// budgets. Every budget of every charge is counted in one write; a charge its line's write counted already (Count) is
+// not counted again.
 // A charge is counted once per budget period, also when it is applied again. Crossing a warning percentage tells the
 // account's owner.
 func (c *Credit) OnCharge(ctx context.Context, chs ...contract.Charge) error {
-	type use struct {
-		budgetUse
-		ref  contract.AccountRef
-		by   string // the charge's key
-		cost float64
-	}
-	var uses []use
 	// the accounts' budgets are read under the lock; the charges have happened (usage is never refused), so the
 	// counts are written outside it, the totals they return kept under it again and the notices sent after
 	c.mu.Lock()
+	uses, err := c.chargeCounts(ctx, chs)
+	c.mu.Unlock()
+	if err != nil || len(uses) == 0 {
+		return err
+	}
+	now := time.Now()
+	got, err := c.Store.Count(ctx, countersOf(uses, now), c.Remember) // every budget of every charge in one write
+	if err != nil {
+		return fmt.Errorf("count charges against their budgets: %w", err)
+	}
+	c.mu.Lock()
+	c.keepCharged(uses, got)
+	c.mu.Unlock()
+	return c.notifyAll(ctx, chargeNotices(uses, got, now))
+}
+
+// notifyAll tells notices in order, stopping at the first that fails.
+func (c *Credit) notifyAll(ctx context.Context, ns []contract.Notice) error {
+	for _, n := range ns {
+		if err := c.Out.Notify(ctx, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// chargeUse is one charge's count against one budget.
+type chargeUse struct {
+	budgetUse
+	ref  contract.AccountRef
+	by   string // the charge's key
+	cost float64
+}
+
+// chargeCounts finds the budgets each billed charge counts against, and keeps what it took in its call's took. A
+// charge counted with its line already is taken off that list and left out. Callers hold c.mu.
+func (c *Credit) chargeCounts(ctx context.Context, chs []contract.Charge) ([]chargeUse, error) {
+	var uses []chargeUse
 	for _, ch := range chs {
 		if !ch.Billed {
 			continue
 		}
+		if _, ok := c.counted[ch.Key]; ok {
+			delete(c.counted, ch.Key)
+			continue
+		}
 		cost, err := strconv.ParseFloat(string(ch.Cost), 64)
 		if err != nil {
-			c.mu.Unlock()
-			return err
+			return nil, err
 		}
 		if cost <= 0 {
 			continue
@@ -196,8 +231,7 @@ func (c *Credit) OnCharge(ctx context.Context, chs ...contract.Charge) error {
 		ref := contract.AccountRef{Tenant: ch.Tenant, Account: ch.Account}
 		a, err := c.account(ctx, ref)
 		if err != nil {
-			c.mu.Unlock()
-			return err
+			return nil, err
 		}
 		if call, ok := a.calls[ch.CallID]; ok && ch.CallID != "" && call.Account == ref {
 			c.tookCharge(ch.CallID, ch.Key, cost)
@@ -215,18 +249,17 @@ func (c *Credit) OnCharge(ctx context.Context, chs ...contract.Charge) error {
 			}
 		}
 		if err != nil {
-			c.mu.Unlock()
-			return err
+			return nil, err
 		}
 		for _, u := range found {
-			uses = append(uses, use{budgetUse: u, ref: ref, by: ch.Key, cost: cost})
+			uses = append(uses, chargeUse{budgetUse: u, ref: ref, by: ch.Key, cost: cost})
 		}
 	}
-	c.mu.Unlock()
-	if len(uses) == 0 {
-		return nil
-	}
-	now := time.Now()
+	return uses, nil
+}
+
+// countersOf is the counters of charges' budget counts.
+func countersOf(uses []chargeUse, now time.Time) []Counter {
 	add := make([]Counter, len(uses))
 	for i, u := range uses {
 		ttl := time.Duration(0)
@@ -235,16 +268,20 @@ func (c *Credit) OnCharge(ctx context.Context, chs ...contract.Charge) error {
 		}
 		add[i] = Counter{Key: u.key, By: u.by, Amount: u.cost, Keep: ttl}
 	}
-	got, err := c.Store.Count(ctx, add, c.Remember) // every budget of every charge in one write
-	if err != nil {
-		return fmt.Errorf("count charges against their budgets: %w", err)
-	}
-	c.mu.Lock()
+	return add
+}
+
+// keepCharged keeps the totals the budget counts returned. Callers hold c.mu.
+func (c *Credit) keepCharged(uses []chargeUse, got []Counted) {
 	for i, u := range uses {
 		c.keepSpent(u.key, got[i].Total, u.end)
 		c.dirty(u.ref)
 	}
-	c.mu.Unlock()
+}
+
+// chargeNotices are the budget warnings the counts crossed.
+func chargeNotices(uses []chargeUse, got []Counted, now time.Time) []contract.Notice {
+	var out []contract.Notice
 	for i, u := range uses {
 		total := got[i].Total
 		if !got[i].Added || u.amount <= 0 {
@@ -257,15 +294,13 @@ func (c *Credit) OnCharge(ctx context.Context, chs ...contract.Charge) error {
 		for _, pct := range u.WarnAt {
 			mark := u.amount * float64(pct) / 100
 			if total-u.cost < mark && total >= mark {
-				if err := c.Out.Notify(ctx, contract.Notice{V: contract.Version, Tenant: u.ref.Tenant,
-					Account: u.ref.Account, Kind: contract.NoticeBudgetWarning, Scope: u.Scope, Resource: about,
-					Period: u.Period, Percent: pct, Budget: u.Amount, Spent: money(total), At: now}); err != nil {
-					return err
-				}
+				out = append(out, contract.Notice{V: contract.Version, Tenant: u.ref.Tenant, Account: u.ref.Account,
+					Kind: contract.NoticeBudgetWarning, Scope: u.Scope, Resource: about, Period: u.Period,
+					Percent: pct, Budget: u.Amount, Spent: money(total), At: now})
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // spentOf is what was spent against a budget's or a limit's period (key, ending at end), read from Redis once and then

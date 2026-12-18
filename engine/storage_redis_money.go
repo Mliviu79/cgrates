@@ -29,7 +29,17 @@ var redisMoneyWrite = rueidis.NewLuaScript(`
 local fence = ARGV[#ARGV - 1]
 if fence ~= '' and redis.call('GET', KEYS[2]) ~= fence then return 'MONEY_FENCED' end
 if ARGV[1] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then return 'EXISTS' end
-local n = (#KEYS - 2) / 2
+local tier = #KEYS % 2 == 1
+local n = (#KEYS - (tier and 7 or 2)) / 2
+local k, a = 2*n+2,2*n+1
+if tier then
+  if redis.call('EXISTS',KEYS[k+2]) ~= 0 then return 'TIER_CHANGED' end
+  if ARGV[a+6]~='' and (redis.call('HEXISTS',KEYS[k+4],ARGV[a+6])==1 or redis.call('HGET',KEYS[k+5],ARGV[a+8])~=ARGV[a+9]) then return 'TIER_CHANGED' end
+  local before=redis.call('HMGET',KEYS[k+1],'count','amount')
+  if (before[1] or '0.000000') ~= ARGV[a+1] or (before[2] or string.gsub(ARGV[a+2],'%d','0')) ~= ARGV[a+2] then return 'TIER_CHANGED' end
+  local index=redis.call('TYPE',KEYS[k+3]).ok
+  if index~='none' and index~='set' then return 'TIER_INDEX_TYPE' end
+end
 for i = 1, n do
   local v = redis.call('GET', KEYS[2 * i + 2]) or '0'
   if v ~= ARGV[2 * i] then return 'ACCOUNT_CHANGED' end
@@ -41,6 +51,13 @@ end
 if ARGV[1] ~= '' then
   local ttl = tonumber(ARGV[#ARGV])
   if ttl > 0 then redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl) else redis.call('SET', KEYS[1], ARGV[1]) end
+end
+if tier then
+ if ARGV[a+6]~='' then redis.call('HSET',KEYS[k+4],ARGV[a+6],ARGV[a+7]) end
+ redis.call('HSET',KEYS[k+1],'count',ARGV[a+3],'amount',ARGV[a+4])
+ redis.call('PERSIST',KEYS[k+1])
+ redis.call('SET',KEYS[k+2],ARGV[a+5])
+ redis.call('SADD',KEYS[k+3],KEYS[k+1],KEYS[k+2])
 end
 return 'OK'
 `)
@@ -76,12 +93,19 @@ func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyReco
 		keys = append(keys, utils.AccountPrefix+acc.ID, redisAccountVersionPrefix+acc.ID)
 		args = append(args, strconv.FormatInt(acc.Version, 10), string(b))
 	}
+	if rec != nil && rec.tier != nil {
+		t := rec.tier
+		keys = append(keys, "billing_holder:accrued:"+t.Acc, "billing_holder:accrual:"+t.key, "billing_holder:callkeys:"+t.CallID, "billing_holder:applied:"+t.CallID, "billing_holder:sheets:"+t.CallID)
+		args = append(args, t.BeforeCount, t.BeforeAmount, t.Count, t.Amount, t.receipt, t.Line, t.applied, t.SheetKey, t.SheetID)
+	}
 	args = append(args, fence.Value, strconv.FormatInt(rs.moneyRecordTTL.Milliseconds(), 10))
 	res, err := redisMoneyWrite.Exec(context.Background(), rs.client, keys, args).ToString()
 	if err != nil {
 		return err
 	}
 	switch res {
+	case "TIER_CHANGED":
+		return fmt.Errorf("TIER_CHANGED")
 	case "OK":
 	case utils.ErrExists.Error():
 		return utils.ErrExists

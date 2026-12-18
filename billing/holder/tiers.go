@@ -160,15 +160,6 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 		amount, adjustment, err = parseAccrual(*earlier.done)
 		return amount, adjustment, func(context.Context) error { return nil }, err
 	}
-	scaledCount, ok := fixedPositive(string(m.Count), unitScale)
-	if !ok {
-		v, err := scaled(m.Count)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("count: %w", err)
-		}
-		scaledCount = int64(v)
-	}
-	quantity := big.NewRat(scaledCount, unitScale)
 	// chargedBefore worked out the accumulation's key (and its keep) for the same line, payer and apply time, and read
 	// it with the charge's record; its key depends on the row only through Accumulate.
 	acc, keep, before := earlier.accruedKey, earlier.keep, earlier.accrued
@@ -180,20 +171,20 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 			return nil, nil, nil, fmt.Errorf("read accumulation %s: %w", acc, err)
 		}
 	}
-	next := addTotal(before.Count, quantity)
-	amount, adjustment, err = chargeAtTotal(row, before, next)
+	amount, adjustment, after, a, err := priceDelta(m, row, key, earlier.hash, before, earlier.plan)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+		return nil, nil, nil, err
 	}
-	after := Accrued{Count: next, Amount: addTotal(before.Amount, amount)}
-	if adjustment.Sign() != 0 {
-		after.Amount.Sub(after.Amount, adjustment)
-	}
-	a := Accrual{Amount: fixedString(amount, RoundingDecimals), Hash: earlier.hash}
-	if adjustment.Sign() != 0 {
-		a.Adjustment = fixedString(adjustment, RoundingDecimals)
+	if earlier.tier != nil {
+		earlier.tier.propose(acc, stampKey(m), before, after, a)
 	}
 	count = func(ctx context.Context) error {
+		if earlier.tier != nil && earlier.tier.stored {
+			if r, ok := pr.st.Cards.(*RedisCards); ok {
+				r.hints.put(acc, hintOf(after))
+			}
+			return nil
+		}
 		if err := pr.st.Cards.Accrue(ctx, acc, key, stampKey(m), after, a, keep); err != nil {
 			return fmt.Errorf("count %s in %s: %w", key, acc, err)
 		}
@@ -205,6 +196,8 @@ func accrue(ctx context.Context, pr pricing, p payer, m *contract.Usage, row con
 // earlierCharge is what a charge's key was charged before, if anything, and the hash of the line it is now asked for;
 // with what its accumulation accruedKey had accrued, when that was read in the same round trip.
 type earlierCharge struct {
+	plan readyPlan
+	tier *optionalTier
 	// unlock lets other lines of the accumulation go (chargedBefore holds it); always set, also on an error.
 	unlock     func()
 	hash       string
@@ -483,7 +476,7 @@ func (r *RedisCards) AccrualAndAccrued(ctx context.Context, chargeKey, key strin
 	return a, total, nil
 }
 
-func accrualOf(res rueidis.RedisResult) (*Accrual, error) {
+func accrualOf(res interface{ ToString() (string, error) }) (*Accrual, error) {
 	s, err := res.ToString()
 	if rueidis.IsRedisNil(err) {
 		return nil, nil
@@ -520,14 +513,16 @@ func accruedOf(key string, res rueidis.RedisResult) (Accrued, error) {
 // KEYS[1] to count ARGV[2] and amount ARGV[3], kept ARGV[4] seconds (0: for good). What the charge accrued is part of
 // its call's evidence: listed among the call's keys, KEYS[3], it is kept while the call is in Redis and moves to the
 // archive with it, so a replay however late finds it. A per-call accumulation (ARGV[5] = 1) is listed there too.
-var accrueScript = rueidis.NewLuaScript(`
+const writeAccrual = `
 if redis.call('SET', KEYS[2], ARGV[1], 'NX') then
   redis.call('HSET', KEYS[1], 'count', ARGV[2], 'amount', ARGV[3])
   if tonumber(ARGV[4]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[4]) else redis.call('PERSIST', KEYS[1]) end
   redis.call('SADD', KEYS[3], KEYS[2])
   if ARGV[5] == '1' then redis.call('SADD', KEYS[3], KEYS[1]) end
 end
-return 1`)
+return 1`
+
+var accrueScript = rueidis.NewLuaScript(writeAccrual)
 
 // refuseScript keeps ARGV[1] under KEYS[1] unless the charge has a record, and lists it among the call's keys KEYS[2].
 var refuseScript = rueidis.NewLuaScript(`
@@ -555,8 +550,68 @@ func (r *RedisCards) Accrue(ctx context.Context, key, chargeKey, call string, to
 	if _, ok := callOfAccrued(key); ok {
 		perCall = "1"
 	}
-	return accrueScript.Exec(ctx, r.Client,
-		[]string{r.accruedKey(key), r.accrualKey(chargeKey), callKeysKey(r.Prefix, call)},
-		[]string{string(b), fixedString(total.Count, 6), fixedString(total.Amount, RoundingDecimals),
-			strconv.Itoa(int(keep.Seconds())), perCall}).Error()
+	h := hintOf(total)
+	err = accrueScript.Exec(ctx, r.Client, []string{r.accruedKey(key), r.accrualKey(chargeKey), callKeysKey(r.Prefix, call)},
+		[]string{string(b), h.count, h.amount, strconv.Itoa(int(keep.Seconds())), perCall}).Error()
+	if err == nil && perCall == "1" {
+		r.hints.put(key, h)
+	}
+	return err
+}
+
+// priceDelta is shared by ordinary post-debit commits and conditional price-only commits.
+func priceDelta(m *contract.Usage, row contract.SheetRow, key, hash string, before Accrued, plan readyPlan) (amount, adjustment *big.Rat, after Accrued, a Accrual, err error) {
+	scaledCount, ok := fixedPositive(string(m.Count), unitScale)
+	if !ok {
+		v, err := scaled(m.Count)
+		if err != nil {
+			return nil, nil, Accrued{}, Accrual{}, fmt.Errorf("count: %w", err)
+		}
+		scaledCount = int64(v)
+	}
+	quantity := big.NewRat(scaledCount, unitScale)
+	next := addTotal(before.Count, quantity)
+	if len(plan) > 0 && before.Count.Sign() >= 0 && next.Sign() >= 0 {
+		amount, adjustment = plan.delta(row.ChargeModel, before, next, plan.find(before.Count, 0))
+	} else {
+		amount, adjustment, err = chargeAtTotal(row, before, next)
+	}
+	if err != nil {
+		return nil, nil, Accrued{}, Accrual{}, fmt.Errorf("%w: %s: %v", errRefused, key, err)
+	}
+	after = Accrued{Count: next, Amount: addTotal(before.Amount, amount)}
+	if adjustment.Sign() != 0 {
+		after.Amount.Sub(after.Amount, adjustment)
+	}
+	a = Accrual{Amount: fixedString(amount, RoundingDecimals), Hash: hash}
+	if adjustment.Sign() != 0 {
+		a.Adjustment = fixedString(adjustment, RoundingDecimals)
+	}
+	return amount, adjustment, after, a, nil
+}
+
+func joinTotal(key string, res *rueidis.RedisMessage) (Accrued, error) {
+	vals, err := res.ToArray()
+	if err != nil {
+		return Accrued{}, err
+	}
+	if len(vals) != 2 {
+		return Accrued{}, fmt.Errorf("accumulation %s: incomplete reply", key)
+	}
+	out := Accrued{Count: new(big.Rat), Amount: new(big.Rat)}
+	for i, v := range [...]*big.Rat{out.Count, out.Amount} {
+		if vals[i].IsNil() {
+			continue
+		}
+		s, e := vals[i].ToString()
+		if e != nil {
+			return Accrued{}, e
+		}
+		if n, exact := fixedPositive(s, amountScale); exact {
+			v.SetFrac64(n, amountScale)
+		} else if _, ok := v.SetString(s); !ok {
+			return Accrued{}, fmt.Errorf("accumulation %s %s %q", key, [...]string{"count", "amount"}[i], s)
+		}
+	}
+	return out, nil
 }

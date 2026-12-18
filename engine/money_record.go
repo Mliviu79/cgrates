@@ -32,7 +32,8 @@ type MoneyRecord struct {
 	// what, and what a top-up filled. Hash tells a request apart; ResultHash verifies the answer a repeat gets.
 	ResultHash string `json:",omitempty"`
 
-	fence moneyFence // the fence its write must pass; not stored
+	tier  *callTierWrite // transient, stored as separate holder evidence
+	fence moneyFence     // the fence its write must pass; not stored
 }
 
 // moneyFence is a request's fence (utils.OptsMoneyFenceKey, utils.OptsMoneyFence): its money is written only while

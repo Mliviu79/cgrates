@@ -214,7 +214,12 @@ func lookupSheet(ctx context.Context, eng Engine, st state, callID string, at ti
 	if err := keepSheet(ctx, st, id, s); err != nil {
 		return priced{}, err
 	}
-	kept, err := st.Cards.SetCallSheet(ctx, callID, key, id)
+	var kept string
+	if r, ok := st.Cards.(*RedisCards); ok && first != nil && first.cold != nil && first.sheetKey == key && first.unlock == nil {
+		kept, err = r.pinWithInputs(ctx, st, callID, key, id, s, first)
+	} else {
+		kept, err = st.Cards.SetCallSheet(ctx, callID, key, id)
+	}
 	if err != nil {
 		return priced{}, fmt.Errorf("record the sheet of call %s: %w", callID, err)
 	}
@@ -366,6 +371,7 @@ func (r *RedisCards) KeepCallSheets(ctx context.Context, callID string, ids map[
 
 // Forget implements forgetter.
 func (r *RedisCards) Forget() {
+	r.hints.clear()
 	r.stamps.clear()
 	r.callSheets.clear()
 	r.sheets.clear()
@@ -445,4 +451,48 @@ func (r *RedisCards) Sheet(ctx context.Context, id string) (*contract.Sheet, err
 	}
 	r.sheets.put(id, &out)
 	return &out, nil
+}
+
+// The line already has an applied time. Pin the sheet and get the two fields
+// used for pricing and the receipt in the same trip. If another pin wins,
+// discard the speculative inputs before looking up the winning row.
+func (r *RedisCards) pinWithInputs(ctx context.Context, st state, call, key, id string, s *contract.Sheet, f *firstRead) (string, error) {
+	m, p := f.cold, f.payer
+	f.cold = nil
+	ir, ok := getRow(r, priced{id, s}, m.Dimension)
+	row := callTotal(ir.row)
+	if !ok || row.Accumulate != contract.AccumulateCall {
+		return r.SetCallSheet(ctx, call, key, id)
+	}
+	billed := (m.Role == contract.RoleBase || p.method == contract.MethodUsage || m.Dimension == contract.DimensionCallSeconds) && m.KeyOwner == contract.KeyOwnerSeller
+	acc, _, err := accrualKey(ctx, pricing{st: st}, p, m, row, billed, time.Time{})
+	if err != nil {
+		return r.SetCallSheet(ctx, call, key, id)
+	}
+	f.key, f.acc = m.LineID+p.keySuffix, acc
+	f.unlock = st.Accumulations.lock(acc)
+	k := r.callSheetsKey(call)
+	res := r.Client.DoMulti(ctx, r.Client.B().Hsetnx().Key(k).Field(key).Value(id).Build(), r.Client.B().Hget().Key(k).Field(key).Build(), r.Client.B().Get().Key(r.accrualKey(f.key)).Build(), r.Client.B().Hmget().Key(r.accruedKey(acc)).Field("count", "amount").Build())
+	if e := res[0].Error(); e != nil {
+		return "", e
+	}
+	got, e := res[1].ToString()
+	if e != nil {
+		return "", e
+	}
+	r.callSheets.put(call+"|"+key, got)
+	if got != id {
+		f.release()
+		return got, nil
+	}
+	f.done, e = accrualOf(res[2])
+	if e != nil {
+		return "", e
+	}
+	v, e := res[3].ToMessage()
+	if e != nil {
+		return "", e
+	}
+	f.total, e = joinTotal(acc, &v)
+	return got, e
 }

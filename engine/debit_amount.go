@@ -21,6 +21,7 @@ const amountKeyPrefix = "amount:"
 // rates nothing. Key is the charge's own id; At is when the charge was first applied, which decides the balances
 // past their expiry.
 type AmountDebit struct {
+	Tier     *CallTierCommit
 	Tenant   string
 	Account  string
 	Key      string
@@ -34,6 +35,7 @@ type AmountDebit struct {
 // balance's Initial and Value). Fresh is false when the debit was answered from its money record: the account
 // summary is then the one of the first debit, not the account now.
 type AmountDebited struct {
+	TierStored     bool
 	Cost           float64
 	AccountSummary *AccountSummary
 	Fresh          bool
@@ -61,6 +63,11 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	fence, err := moneyFenceOf(d.APIOpts)
 	if err != nil {
 		return nil, err
+	}
+	if d.Tier != nil && d.Tier.Line != "" {
+		if _, ok := dm.dataDB.(*RedisStorage); !ok || !enableCallTiers || fence.Key != "billing_holder:fence" || fence.Value == "" {
+			return nil, utils.ErrNotImplemented
+		}
 	}
 	if _, ok := dm.moneyWriter(); !ok {
 		return nil, utils.ErrNotImplemented
@@ -167,7 +174,18 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 	summary := acc.AsAccountSummary()
 	summary.SetInitialValue(initial)
 	cc.AccountSummary = summary
-	if err := dm.setAccountsForRequest([]*Account{acc}, req, cc); err != nil {
+	var commit *callTierWrite
+	if d.Tier != nil && enableCallTiers && req.fence.Key == "billing_holder:fence" {
+		if _, ok := dm.dataDB.(*RedisStorage); ok {
+			var err error
+			commit, err = checkedTier(d)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	rec := (&MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: cc, CreatedAt: time.Now(), fence: req.fence, tier: commit}).sealed()
+	if err := dm.setAccountsWithRecord([]*Account{acc}, rec); err != nil {
 		return nil, err
 	}
 	// the triggers run once, after the units are counted (a rated debit runs them per balance), and only once the
@@ -189,7 +207,7 @@ func debitAmountLocked(accID string, d AmountDebit, req moneyRequest, fltrS *Fil
 		initBal[b.UUID] = b.Value
 	}
 	acc.Publish(initBal)
-	return &AmountDebited{Cost: cc.Cost, AccountSummary: summary, Fresh: true}, nil
+	return &AmountDebited{Cost: cc.Cost, AccountSummary: summary, Fresh: true, TierStored: commit != nil}, nil
 }
 
 // balanceCount is the number of balances the account holds, of every type.

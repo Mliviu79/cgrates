@@ -356,8 +356,10 @@ type RedisCards struct {
 	// stamps, call sheet ids and sheets read are kept in the process (kept): a call's stamp and sheet ids are
 	// written once, and a sheet id names its content. Only what is in Redis is kept: an archived call's keys come
 	// back from the archive as they were.
-	stamps     kept[string, Stamp]  // immutable after insertion
-	callSheets kept[string, string] // by call + "|" + key
+	index      kept[string, map[string]indexedRow]
+	hints      kept[string, totalHint] // never authoritative, checked at commit
+	stamps     kept[string, Stamp]     // immutable after insertion
+	callSheets kept[string, string]    // by call + "|" + key
 	sheets     kept[string, *contract.Sheet]
 }
 

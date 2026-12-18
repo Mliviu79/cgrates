@@ -458,6 +458,7 @@ func (apierSv1 *APIerSv1) TopUpOnce(ctx *context.Context, attr *AttrTopUpOnce, r
 
 // AttrDebitAmount is an exact amount to take from an account once per Key (engine.AmountDebit).
 type AttrDebitAmount struct {
+	Tier     *engine.CallTierCommit
 	Tenant   string
 	Account  string
 	Key      string
@@ -465,6 +466,14 @@ type AttrDebitAmount struct {
 	Amount   float64
 	At       time.Time
 	APIOpts  map[string]any // utils.OptsMoneyFenceKey and utils.OptsMoneyFence fence the write
+}
+
+// DebitAmountIfNew is a distinct method so a legacy engine never ignores a condition.
+func (a *APIerSv1) DebitAmountIfNew(ctx *context.Context, v *AttrDebitAmount, out *engine.AmountDebited) error {
+	if v.Tier == nil || v.Tier.Line == "" {
+		return utils.ErrInvalidAmount
+	}
+	return a.DebitAmount(ctx, v, out)
 }
 
 // DebitAmount takes an amount the caller priced from the account's monetary balances, without rating it
@@ -477,7 +486,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	if tnt == utils.EmptyString {
 		tnt = apierSv1.Config.GeneralCfg().DefaultTenant
 	}
-	out, err := engine.DebitAmount(engine.AmountDebit{Tenant: tnt, Account: attr.Account, Key: attr.Key,
+	out, err := engine.DebitAmount(engine.AmountDebit{Tier: attr.Tier, Tenant: tnt, Account: attr.Account, Key: attr.Key,
 		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts},
 		apierSv1.FilterS)
 	if err != nil {

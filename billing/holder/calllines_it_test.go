@@ -100,3 +100,46 @@ func TestRedisKeepsACallsEvidenceForGood(t *testing.T) {
 		}
 	}
 }
+
+func TestRedisDurationReturnsOnlyWinningModels(t *testing.T) {
+	ctx := t.Context()
+	rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{envOr("BILLING_REDIS", "127.0.0.1:6379")}, SelectDB: 11, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	r := &RedisCallLines{Client: rc, Prefix: "dur" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"}
+	for _, mode := range []string{"warm", "mixed", "cold", "stale", "empty"} {
+		d := contract.Usage{CallID: mode, LineID: mode + "/first", Dimension: "call_seconds", Count: "80"}
+		want := 2
+		if mode != "empty" {
+			for _, m := range []string{"b", "a", "a"} {
+				if _, e := r.Model(ctx, contract.Usage{CallID: mode, LineID: mode + "/" + m, Role: "llm", Model: m}); e != nil {
+					t.Fatal(e)
+				}
+			}
+		} else {
+			want = 0
+		}
+		switch mode {
+		case "mixed":
+			if err := r.Pend(ctx, d, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		case "cold":
+			r.Forget()
+		case "stale":
+			r.open[mode] = map[string]bool{"model:llm/x": true, "model:llm/a": true}
+		}
+		for i := 0; i < 2; i++ {
+			got, mm, e := r.durationAndModels(ctx, d)
+			if e != nil || got.Count != "80" || len(mm) != want || (want > 0 && (mm[0].Model != "a" || mm[1].Model != "b")) {
+				t.Fatal(mode, got, mm, e)
+			}
+			d.Count = "91"
+		}
+		if x, e := r.Model(ctx, contract.Usage{CallID: mode, Model: "a", Role: "llm"}); e != nil || x == nil || x.Count != "80" {
+			t.Fatal(mode, x, e)
+		}
+	}
+}

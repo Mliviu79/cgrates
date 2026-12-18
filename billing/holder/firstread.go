@@ -11,6 +11,10 @@ import (
 // firstRead belongs to the first retail charge only. It holds the same
 // accumulation lock as chargedBefore until that charge is counted or refused.
 type firstRead struct {
+	cold     *contract.Usage
+	payer    payer
+	paid     *contract.Charge
+	ready    *pricedCommit
 	key, acc string
 	sheetKey string // a cold call-sheet lookup pipelined with Applied
 	absent   bool
@@ -34,7 +38,7 @@ func (pr *pricing) recordApplication(ctx context.Context, m *contract.Usage, pay
 		p := payers[0]
 		key := p.tenant + "/" + p.card + "/" + m.Provider + "/" + m.Model
 		if _, ok := cards.callSheets.get(pr.callID + "|" + key); !ok && m.CallID != "" {
-			pr.read = &firstRead{sheetKey: key}
+			pr.read = &firstRead{sheetKey: key, cold: m, payer: p}
 			var err error
 			pr.applied, pr.first, err = cards.appliedWithCharge(ctx, pr.callID, m.LineID, at, pr.read)
 			return err

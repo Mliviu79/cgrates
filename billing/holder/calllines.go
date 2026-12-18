@@ -268,3 +268,69 @@ func (r *RedisCallLines) Waiting(ctx context.Context, before time.Time) ([]strin
 func (r *RedisCallLines) Noticed(ctx context.Context, callID string) error {
 	return r.Client.Do(ctx, r.Client.B().Zrem().Key(r.waitingKey()).Member(callID).Build()).Error()
 }
+
+// HLEN plus one hit per distinct hinted model proves the set is complete.
+// After eviction, a mixed hash or restart, discover names inside Valkey.
+// Only the winning duration and model lines leave the server.
+var durationModels = rueidis.NewLuaScript(`
+local k = KEYS[1]
+local first = redis.call('HSETNX', k, 'duration', ARGV[1])
+local result = {false}
+if first==0 then result[1]=redis.call('HGET',k,'duration') end
+if redis.call('HLEN',k)==#ARGV then
+  for i=2,#ARGV do
+    local v=redis.call('HGET',k,ARGV[i])
+    if not v then break end
+    result[i]=v
+  end
+  if #result==#ARGV then return result end
+end
+result={result[1]}
+for _,field in ipairs(redis.call('HKEYS',k)) do
+  if string.sub(field,1,6)=='model:' then
+    result[#result+1]=redis.call('HGET',k,field)
+  end
+end
+return result`)
+
+func (r *RedisCallLines) durationAndModels(ctx context.Context, line contract.Usage) (contract.Usage, []contract.Usage, error) {
+	defer r.invalidateDuration(line.CallID)
+	b, err := json.Marshal(line)
+	if err != nil {
+		return line, nil, err
+	}
+	r.joins.Lock()
+	args := make([]string, 1, 1+len(r.open[line.CallID]))
+	args[0] = string(b)
+	for field := range r.open[line.CallID] {
+		args = append(args, field)
+	}
+	r.joins.Unlock()
+	reply, err := durationModels.Exec(ctx, r.Client, []string{r.key(line.CallID)}, args).ToArray()
+	if err != nil {
+		return line, nil, err
+	}
+	if !reply[0].IsNil() {
+		raw, e := reply[0].ToString()
+		if e != nil {
+			return line, nil, e
+		}
+		var stored contract.Usage
+		if e = json.Unmarshal([]byte(raw), &stored); e != nil {
+			return line, nil, e
+		}
+		line = stored
+	}
+	models := make([]contract.Usage, len(reply)-1)
+	for i := range models {
+		raw, e := reply[i+1].ToString()
+		if e != nil {
+			return line, nil, e
+		}
+		if e = json.Unmarshal([]byte(raw), &models[i]); e != nil {
+			return line, nil, e
+		}
+	}
+	slices.SortFunc(models, func(a, b contract.Usage) int { return cmp.Compare(modelField(a), modelField(b)) })
+	return line, models, nil
+}

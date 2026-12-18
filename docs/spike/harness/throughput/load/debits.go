@@ -45,7 +45,7 @@ func debits(addr, tenant string, accounts, workers, n int) {
 				var reply map[string]any
 				must(c.Call("APIerSv1.DebitAmount", map[string]any{"Tenant": tenant,
 					"Account": fmt.Sprintf("deb-%05d", i%accounts), "Key": fmt.Sprintf("bench/%d", i),
-					"Category": "call", "Amount": 0.000123456, "At": time.Now()}, &reply))
+					"Category": "call", "Amount": 0.000123, "At": time.Now()}, &reply))
 				lat[w] = append(lat[w], time.Since(t))
 			}
 		})

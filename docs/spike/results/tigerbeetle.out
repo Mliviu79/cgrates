@@ -1,0 +1,18 @@
+== 2026-12-18, cloud box 4 vCPU, TigerBeetle 0.18.1 one replica, production flags (direct I/O), bench on the same box
+charges (5-transfer chain: weight-ordered spend over 2 credits, top-ups, then below zero), 1000 customers
+  clients 1: 1,766/s p50 0.41 ms p99 3.9 ms
+  clients 16: 7,540/s p50 1.05 ms p99 20.6 ms
+  clients 64: 14,923/s p50 1.79 ms p99 63.8 ms
+  clients 256: 33,016/s p50 3.62 ms p99 67.1 ms
+  every run: 1000/1000 customers exact after 300 repeats
+one hot customer (--development flags): 16 clients 8,951/s, 64 14,914/s, 256 22,679/s
+call cycle (reserve 10 child+parent, extend 5, settle 9 + release, refund 2; 4 ops)
+  own parents: 16 clients 9,741 ops/s (2,435 cycles/s) grant p50 0.88 ms p99 12.0 ms; 256 clients 40,737 ops/s p99 67 ms
+  one shared parent: 16 clients 9,662 ops/s grant p50 0.80 ms p99 13.4 ms; 256 clients 38,730 ops/s p99 70 ms
+scarce parent (20 credits, 10 reservations of 10 at once): 2 passed
+crash: 64 clients 20 s, kill -9 of tigerbeetle twice: 1000/1000 customers exact, longest charge 3.8 s
+TigerBeetle CPU ~0.8-0.9 core whatever the load (one thread)
+
+same box, engine DebitAmount (debits.sh, Redis appendfsync everysec: NOT durable per debit), b4f544fdc
+  1 worker 1,916/s p50 0.47 ms; 4: 4,786; 16: 10,487/s p50 1.37 ms p99 4.55 ms; 32: 14,946/s p99 5.87 ms
+  one hot account, 16 workers: 2,465/s p50 6.22 ms

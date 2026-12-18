@@ -422,3 +422,32 @@ func TestAWithdrawalTheEngineRefusesIsTold(t *testing.T) {
 		t.Fatalf("refused %+v, error %v, notices %+v; want it refused and told", refused, err, notices)
 	}
 }
+
+// A line is applied at the time the stream stored its message, not at the clock's: applied again by a holder that lost
+// its record of the first time (Redis restored from a snapshot, its last writes lost) it is debited as of the same
+// time, so it falls in the same period and cycle and its rated record is the same.
+func TestALineIsAppliedAtTheTimeTheStreamStoredIt(t *testing.T) {
+	data, err := os.ReadFile("../contract/testdata/usage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := time.Date(2026, 12, 18, 2, 50, 7, 300_000_000, time.UTC)
+	for pass := range 2 { // the second holder has none of the first one's records: a replay after Redis lost them
+		eng := &fakeEngine{cost: 0.1}
+		h := newTestHolder(eng, &fakePositions{})
+		h.Credit.Store.(*fakeCreditStore).settings[contract.AccountRef{Tenant: "r-acme", Account: "acc-1"}] =
+			Settings{Status: contract.AccountActive, BillingMethod: contract.MethodUsage}
+		ctx, cancel := context.WithTimeout(withStoredAt(t.Context(), stored), 3*time.Second)
+		refused, done, err := h.process(ctx, 1, contract.SubjectUsage, data)
+		if err == nil && refused == nil {
+			err = done(ctx)
+		}
+		cancel()
+		if err != nil || refused != nil {
+			t.Fatalf("pass %d: refused %+v, %v", pass, refused, err)
+		}
+		if d := eng.debits(); len(d) != 1 || !d[0].At.Equal(stored.Truncate(time.Second)) {
+			t.Fatalf("pass %d: debits %+v, want one as of %v", pass, d, stored.Truncate(time.Second))
+		}
+	}
+}

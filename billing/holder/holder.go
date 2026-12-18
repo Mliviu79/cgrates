@@ -359,6 +359,11 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 			}
 		}
 		st := h.state()
+		if at := storedAt(ctx); !at.IsZero() {
+			// a line is applied at the time the stream stored its message, not the clock's: applied again (a replay
+			// after Redis lost its last writes, a restored snapshot) it keeps the same time, period and cycle
+			st.Now = func() time.Time { return at }
+		}
 		var unpriced []contract.Notice
 		var released []contract.Usage
 		var made []contract.Charge
@@ -967,4 +972,20 @@ func (h *Holder) noticeWaiting(ctx context.Context, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+type storedAtKey struct{}
+
+// withStoredAt carries when the stream stored the message being applied.
+func withStoredAt(ctx context.Context, at time.Time) context.Context {
+	if at.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, storedAtKey{}, at.UTC())
+}
+
+// storedAt is when the stream stored the message being applied; zero when not known.
+func storedAt(ctx context.Context) time.Time {
+	at, _ := ctx.Value(storedAtKey{}).(time.Time)
+	return at
 }

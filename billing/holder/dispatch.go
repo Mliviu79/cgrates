@@ -45,6 +45,7 @@ type job struct {
 	subject   string
 	data      []byte
 	headers   nats.Header
+	storedAt  time.Time // when the stream stored the message: the time it is applied at, whenever it is applied
 }
 
 // dispatch hands one stream reading's messages to the workers and keeps the position.
@@ -296,7 +297,8 @@ func (d *dispatch) run(ctx context.Context, j job) (Stored, error) {
 	ctx, span := telemetry.Received(ctx, "apply "+j.subject, j.headers,
 		attribute.Int64("messaging.nats.stream.sequence", int64(j.seq)))
 	start := time.Now()
-	refused, stored, err := d.h.processDecoded(ctx, j.seq, j.subject, j.data, j.msg, j.decodeErr)
+	refused, stored, err := d.h.processDecoded(withStoredAt(ctx, j.storedAt), j.seq, j.subject, j.data, j.msg,
+		j.decodeErr)
 	if err == nil && refused != nil {
 		err = d.h.retry(ctx, d.h.Log.With("seq", j.seq), "keep refused message", func(ctx context.Context) error {
 			return d.h.Positions.Keep(ctx, *refused)
@@ -566,7 +568,7 @@ func (h *Holder) consume(ctx context.Context) error {
 		}
 		next = meta.Sequence.Stream + 1
 		if err := d.submit(job{seq: meta.Sequence.Stream, subject: msg.Subject(), data: msg.Data(),
-			headers: msg.Headers()}); err != nil {
+			headers: msg.Headers(), storedAt: meta.Timestamp}); err != nil {
 			return err
 		}
 	}

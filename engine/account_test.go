@@ -1380,6 +1380,28 @@ func TestCleanExpired(t *testing.T) {
 	}
 }
 
+// Expired balances side by side all go: removing one never skips the one after it.
+func TestCleanExpiredRemovesNeighbours(t *testing.T) {
+	past := time.Date(2013, 7, 18, 14, 33, 0, 0, time.UTC)
+	ub := &Account{ID: "cgrates.org:neighbours", BalanceMap: map[string]Balances{utils.MetaMonetary: {
+		&Balance{ID: "a", ExpirationDate: past},
+		&Balance{ID: "b", ExpirationDate: past},
+		&Balance{ID: "c", ExpirationDate: past},
+		&Balance{ID: "kept", ExpirationDate: time.Now().Add(time.Hour)},
+	}}, ActionTriggers: ActionTriggers{
+		&ActionTrigger{ExpirationDate: past},
+		&ActionTrigger{ExpirationDate: past},
+		&ActionTrigger{},
+	}}
+	ub.CleanExpiredStuff()
+	if bs := ub.BalanceMap[utils.MetaMonetary]; len(bs) != 1 || bs[0].ID != "kept" {
+		t.Errorf("balances left: %+v", bs)
+	}
+	if len(ub.ActionTriggers) != 1 {
+		t.Errorf("action triggers left: %d", len(ub.ActionTriggers))
+	}
+}
+
 func TestAccountUnitCounting(t *testing.T) {
 	ub := &Account{UnitCounters: UnitCounters{
 		utils.MetaMonetary: []*UnitCounter{{

@@ -972,22 +972,14 @@ func (acc *Account) InitCounters() {
 // CleanExpiredStuff removed expired balances and actiontriggers
 func (acc *Account) CleanExpiredStuff() {
 	if config.CgrConfig().RalsCfg().RemoveExpired {
+		now := time.Now()
 		for key, bm := range acc.BalanceMap {
-			for i := 0; i < len(bm); i++ {
-				if bm[i].IsExpiredAt(time.Now()) {
-					// delete it
-					bm = append(bm[:i], bm[i+1:]...)
-				}
-			}
-			acc.BalanceMap[key] = bm
+			// every expired balance goes, also one right after another expired one
+			acc.BalanceMap[key] = slices.DeleteFunc(bm, func(b *Balance) bool { return b.IsExpiredAt(now) })
 		}
 	}
-
-	for i := 0; i < len(acc.ActionTriggers); i++ {
-		if acc.ActionTriggers[i].IsExpired(time.Now()) {
-			acc.ActionTriggers = append(acc.ActionTriggers[:i], acc.ActionTriggers[i+1:]...)
-		}
-	}
+	now := time.Now()
+	acc.ActionTriggers = slices.DeleteFunc(acc.ActionTriggers, func(at *ActionTrigger) bool { return at.IsExpired(now) })
 }
 
 func (acc *Account) allBalancesExpired() bool {

@@ -97,13 +97,13 @@ func testDebitAmountSpendsInOrderThenGoesNegative(t *testing.T, backend string) 
 	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
 		t.Fatalf("balances %v, want %v", b, want)
 	}
-	// an amount finer than the engine's rounding is told as the cost it took: none
-	fine, err := DebitAmount(debit("c1/l3", 0.0000001), nil)
-	if err != nil {
-		t.Fatal(err)
+	// an amount finer than the engine's rounding is refused: the balances would round it and the record would hold
+	// another amount than the account moved
+	if _, err := DebitAmount(debit("c1/l3", 0.0000001), nil); !errors.Is(err, utils.ErrInvalidAmount) {
+		t.Fatalf("finer amount: %v, want ErrInvalidAmount", err)
 	}
-	if b := amountBalances(t, dmMoney); fine.Cost != 0 || !mapsEqual(b, want) {
-		t.Fatalf("finer amount: cost %v, balances %v; want cost 0 and balances %v", fine.Cost, b, want)
+	if b := amountBalances(t, dmMoney); !mapsEqual(b, want) {
+		t.Fatalf("finer amount: balances %v, want %v", b, want)
 	}
 }
 

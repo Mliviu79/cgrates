@@ -88,11 +88,9 @@ func (pr *pricing) tryJoin(ctx context.Context, m *contract.Usage, p payer, at t
 	}
 	hint, ok := r.hints.get(acc)
 	if !ok {
-		if billed {
-			// no total kept for the accumulation (the holder restarted, or let the hints go): a debit priced from
-			// zero would fail its condition on any call already counted, after a whole engine round trip
-			return false, nil
-		}
+		// no total kept: a new accumulation, the direct path's usual case. One counted before the holder restarted
+		// (or let its hints go) fails its condition once, after an engine round trip, and the normal path then
+		// keeps its total.
 		hint.total = Accrued{Count: new(big.Rat), Amount: new(big.Rat)}
 	}
 	key := m.LineID + p.keySuffix

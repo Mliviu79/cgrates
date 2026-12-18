@@ -263,7 +263,35 @@ func TestKeptCallTimeLimitsMatchOnesWorkedOutFromEveryCall(t *testing.T) {
 				}
 				now = now.Add(time.Duration(r.IntN(3000)) * time.Millisecond)
 			}
+			if fast == 0 || fast == compared && compared < 100 {
+				t.Fatalf("%d compared, %d without going over every call: want the kept limits used", compared, fast)
+			}
 			t.Logf("%d compared, %d without going over every call", compared, fast)
 		})
+	}
+}
+
+// What evaluate kept of an account with a day budget stands only until the day ends: the next day spends from
+// nothing, and a ticks' kept result must not carry the old day's spend past midnight.
+func TestAKeptEvaluationEndsWithItsBudgetsPeriod(t *testing.T) {
+	f := newCreditFixture(t)
+	f.budgets("platform", "a", 100, contract.Budget{Scope: contract.ScopeAccount, Amount: "1",
+		Period: contract.PeriodDay})
+	ref := contract.AccountRef{Tenant: "platform", Account: "a"}
+	midnight := time.Date(f.start.Year(), f.start.Month(), f.start.Day()+1, 0, 0, 0, 0, time.UTC)
+	before := midnight.Add(-300 * time.Millisecond)
+	f.credit.mu.Lock()
+	defer f.credit.mu.Unlock()
+	a := f.credit.accounts[ref]
+	p, err := f.credit.prepare(t.Context(), ref, a, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.prep = p
+	if f.credit.live(a, before) == nil {
+		t.Fatal("nothing kept before midnight")
+	}
+	if f.credit.live(a, midnight.Add(100*time.Millisecond)) != nil {
+		t.Fatal("the day's kept evaluation stands past midnight")
 	}
 }

@@ -196,8 +196,10 @@ func (h *Holder) Run(ctx context.Context) error {
 	cancel(nil)
 	<-kept
 	<-ticked
-	if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return cause // the lease is lost: nothing to release
+	// the lease is lost (Keep ended runCtx with its cause, ctx still running): nothing to release. A holder stopped
+	// from outside, for whatever cause (the system of record keeps other decimals), lets its lease go
+	if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) && ctx.Err() == nil {
+		return cause
 	}
 	releaseCtx, done := context.WithTimeout(context.Background(), h.Lease.TTL/3)
 	defer done()

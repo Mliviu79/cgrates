@@ -1008,6 +1008,7 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 	if p.uses, err = c.budgets(ctx, ref, a, contract.ScopeAccount, "", now); err != nil {
 		return nil, err
 	}
+	p.until = earliest(p.until, periodsEnd(p.uses))
 	seconds, limited, err := c.callSecondsLeft(ctx, ref, a, now, false)
 	if err != nil {
 		return nil, err
@@ -1024,14 +1025,16 @@ func (c *Credit) prepare(ctx context.Context, ref contract.AccountRef, a *accoun
 		for _, l := range p.limits {
 			p.until = earliest(p.until, l.end)
 		}
-		if !a.limitOut && p.growth > 0 {
-			p.until = earliest(p.until, now.Add(time.Duration(seconds/p.growth*float64(time.Second))))
+		// within the horizon only: a far limit's time left as a duration could overflow
+		if gone := seconds / p.growth; !a.limitOut && p.growth > 0 && gone < c.horizon().Seconds() {
+			p.until = earliest(p.until, now.Add(time.Duration(gone*float64(time.Second))))
 		}
 	}
 	for id, cp := range p.camps {
 		if cp.uses, err = c.budgets(ctx, ref, a, contract.ScopeResource, id, now); err != nil {
 			return nil, err
 		}
+		p.until = earliest(p.until, periodsEnd(cp.uses))
 		p.until = earliest(p.until, cp.held.end)
 	}
 	return p, nil
@@ -1557,4 +1560,16 @@ func unmarshalCall(s string) (Call, error) {
 	var c Call
 	err := json.Unmarshal([]byte(s), &c)
 	return c, err
+}
+
+// periodsEnd is when the first of the budgets' periods ends: a new period spends from nothing, so what evaluate kept
+// of the old one stands until then. Zero when none ends.
+func periodsEnd(uses []budgetUse) time.Time {
+	var end time.Time
+	for _, u := range uses {
+		if !u.end.IsZero() {
+			end = earliest(end, u.end)
+		}
+	}
+	return end
 }

@@ -542,9 +542,10 @@ func (h *Holder) consume(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read message metadata: %w", err)
 		}
-		if meta.Sequence.Consumer <= delivered {
-			// the reader made its consumer again (it lost it, or the stream was made again): before going on at
-			// the next sequence, check the stream is still the one the position counts in
+		if delivered == 0 || meta.Sequence.Consumer <= delivered {
+			// the first message read, or the reader made its consumer again (it lost it, or the stream was made
+			// again): before going on, check the stream is still the one the position counts in (it may have been
+			// made again since it was checked at start, and the reader asks the new one from the same sequence)
 			info, err := h.Stream.Info(ctx)
 			if err != nil {
 				return fmt.Errorf("read stream state: %w", err)

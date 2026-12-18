@@ -660,26 +660,43 @@ func (c *Credit) OnSettled(ctx context.Context, callID string, debited Debited) 
 	if err != nil {
 		return err
 	}
+	// its call time is counted before it is let go from the store (a crash between the two counts it again, once, by
+	// its marker), with no lock held; its delete is enqueued under the lock and waited for after
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	ref, a, settled, ok := c.callOf(callID)
+	_, _, settled, ok := c.callOf(callID)
 	if !ok {
+		c.mu.Unlock()
 		return nil
 	}
+	call, took := *settled, c.took[callID]
+	c.mu.Unlock()
+	added, ran := false, 0.0
+	if !call.AnsweredAt.IsZero() && call.EndedAt.After(call.AnsweredAt) {
+		ran = call.EndedAt.Sub(call.AnsweredAt).Seconds()
+		if added, err = c.Store.AddCallTime(ctx, ref, callID, ran, took, c.Remember); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	ref, a, settled, ok := c.callOf(callID)
+	if !ok {
+		c.mu.Unlock()
+		return nil
+	}
+	c.forgetTook(callID)
+	if added {
+		a.done.Calls, a.done.Seconds, a.done.Credits = a.done.Calls+1, a.done.Seconds+ran, a.done.Credits+took
+	}
 	c.dirtyCall(settled)
-	// counted before it is let go from the store: a crash between the two counts it again (once, by its marker)
-	if err := c.countCall(ctx, ref, a, a.calls[callID]); err != nil {
-		return err
-	}
-	if err := c.writes().delete(ctx, *a.calls[callID], c.Remember); err != nil {
-		return err
-	}
+	done := c.writes().enqueue(callWrite{call: *settled, delete: true, keep: c.Remember})
 	delete(a.calls, callID)
 	c.letCallGo(ref)
 	delete(a.told, callID)
 	c.calls.drop(callID)
 	c.takeMoney(a, money)
-	return c.refresh(ctx, ref, time.Now())
+	err = c.refresh(ctx, ref, time.Now())
+	c.mu.Unlock()
+	return errors.Join(err, wait(ctx, done))
 }
 
 // AccountOf is the account of a running call the credit holds.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/billing/contract"
+	"github.com/cgrates/cgrates/utils"
 )
 
 func linesEngine(t *testing.T) (*EngineLines, string) {
@@ -276,5 +277,30 @@ func TestAShortClaimLapsesBehindALongOne(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	if _, err := l.Claim(ctx, chain, "next", time.Hour); err != nil {
 		t.Fatalf("once the short claim lapsed: %v, want a line", err)
+	}
+}
+
+// A line claim naming a resource gone from the engine since its lines were set is refused as unconfigured, and the
+// account's lines are checked again at its next claim; the engine keeps nothing else of it locked.
+func TestAClaimOnLinesGoneFromTheEngineIsUnconfigured(t *testing.T) {
+	l, run := linesEngine(t)
+	ctx := t.Context()
+	a := contract.AccountRef{Tenant: "t1-" + run, Account: "gone"}
+	if err := l.Set(ctx, a, intp(2), 0); err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	if err := l.Engine.Call(ctx, utils.APIerSv1RemoveResourceProfile, &utils.TenantIDWithAPIOpts{
+		TenantID: &utils.TenantID{Tenant: linesTenant, ID: planID(a)}}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Claim(ctx, []contract.AccountRef{a}, "s1", time.Hour); !errors.Is(err, errLinesUnconfigured) {
+		t.Fatalf("claim on removed lines: %v, want %v", err, errLinesUnconfigured)
+	}
+	if err := l.Set(ctx, a, intp(2), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Claim(ctx, []contract.AccountRef{a}, "s2", time.Hour); err != nil {
+		t.Fatalf("claim once the lines are set again: %v", err)
 	}
 }

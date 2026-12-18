@@ -157,6 +157,10 @@ func (l *EngineLines) Claim(ctx context.Context, chain []contract.AccountRef, se
 	if err != nil && strings.Contains(err.Error(), utils.ErrResourceUnavailable.Error()) {
 		return false, errLinesFull
 	}
+	if err != nil && strings.Contains(err.Error(), utils.ErrNotFound.Error()) {
+		l.forget(chain) // a resource it names is gone from the engine: its lines are set again before any claim
+		return false, fmt.Errorf("%w: %v", errLinesUnconfigured, err)
+	}
 	return reply != "", err
 }
 
@@ -169,4 +173,13 @@ func (l *EngineLines) Release(ctx context.Context, chain []contract.AccountRef, 
 		return nil // let go already, or lapsed
 	}
 	return err
+}
+
+// forget drops what the holder knows set of chain's accounts, so the next claim checks the engine again.
+func (l *EngineLines) forget(chain []contract.AccountRef) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, a := range chain {
+		delete(l.set, a)
+	}
 }

@@ -288,6 +288,9 @@ type Credit struct {
 	spent    map[string]spentEntry
 	// took is the credits each held call took from its own account so far, by call id, from its billed charges.
 	took map[string]float64
+	// tookKeys are the charges counted in took, by call id: a charge told again (a retried or replayed message) is
+	// counted once.
+	tookKeys map[string]map[string]bool
 	// writer writes the calls, grouped (callWriter)
 	writer *callWriter
 	// letGo counts the calls let go by account, and loads the Loads: a decision of an account's call read before
@@ -1162,12 +1165,35 @@ type CallStats struct {
 	Credits float64
 }
 
+// tookCharge counts what a billed charge took from its call's own account in took, once per charge.
+func (c *Credit) tookCharge(callID, chargeKey string, cost float64) {
+	if c.took == nil {
+		c.took, c.tookKeys = map[string]float64{}, map[string]map[string]bool{}
+	}
+	keys := c.tookKeys[callID]
+	if keys == nil {
+		keys = map[string]bool{}
+		c.tookKeys[callID] = keys
+	}
+	if keys[chargeKey] {
+		return
+	}
+	keys[chargeKey] = true
+	c.took[callID] += cost
+}
+
+// forgetTook drops what a call took, once it is counted or let go.
+func (c *Credit) forgetTook(callID string) {
+	delete(c.took, callID)
+	delete(c.tookKeys, callID)
+}
+
 // countCall counts a call the credit lets go in its account's call statistics, once: an answered call that ended, with
 // the credits its charges took from the account while the credit held it.
 func (c *Credit) countCall(ctx context.Context, ref contract.AccountRef, a *account, call *Call) error {
 	took := c.took[call.CallID]
 	if call.AnsweredAt.IsZero() || !call.EndedAt.After(call.AnsweredAt) {
-		delete(c.took, call.CallID)
+		c.forgetTook(call.CallID)
 		return nil
 	}
 	ran := call.EndedAt.Sub(call.AnsweredAt).Seconds()
@@ -1177,7 +1203,7 @@ func (c *Credit) countCall(ctx context.Context, ref contract.AccountRef, a *acco
 	if err != nil {
 		return err
 	}
-	delete(c.took, call.CallID)
+	c.forgetTook(call.CallID)
 	if !added {
 		return nil
 	}

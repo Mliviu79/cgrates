@@ -276,3 +276,30 @@ func TestACountedChargeIsRememberedForTheReplayWindow(t *testing.T) {
 		}
 	}
 }
+
+// A billed charge told again (its message retried or replayed) counts once in what its call took: the call's
+// statistics, which size later grants, are what its charges took, not twice that.
+func TestAChargeToldAgainCountsOnceInItsCall(t *testing.T) {
+	f := newCreditFixture(t)
+	f.account("platform", "a", 100, nil)
+	f.answer("c1", "platform", "a", "0.01")
+	for range 2 {
+		if err := f.credit.OnCharge(t.Context(), contract.Charge{V: 1, Key: "c1/tokens", Layer: contract.LayerOwn,
+			Tenant: "platform", Account: "a", CallID: "c1", Billed: true, OccurredAt: f.start,
+			AppliedAt: f.start, Cost: "3"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.credit.OnEnded(t.Context(), &contract.CallEnded{V: 1, CallID: "c1",
+		EndedAt: f.start.Add(100 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credit.OnSettled(t.Context(), "c1", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.at(100 + testCreditConfig.SettleGrace.Seconds() + 1)
+	store := f.credit.Store.(*fakeCreditStore)
+	if got := store.callTime[contract.AccountRef{Tenant: "platform", Account: "a"}]; got.Credits != 3 {
+		t.Fatalf("call statistics %+v, want the charge's 3 credits once", got)
+	}
+}

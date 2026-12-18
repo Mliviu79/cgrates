@@ -187,10 +187,7 @@ func (c *Credit) OnCharge(ctx context.Context, ch contract.Charge) error {
 		return err
 	}
 	if call, ok := a.calls[ch.CallID]; ok && ch.CallID != "" && call.Account == ref {
-		if c.took == nil {
-			c.took = map[string]float64{}
-		}
-		c.took[ch.CallID] += cost
+		c.tookCharge(ch.CallID, ch.Key, cost)
 	}
 	uses, err := c.budgets(ctx, ref, a, contract.ScopeAccount, "", ch.AppliedAt)
 	if err != nil {

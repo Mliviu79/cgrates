@@ -542,3 +542,33 @@ func TestIdleLimitedAccountsAreJudgedWhenAPeriodBegins(t *testing.T) {
 		t.Errorf("a new day did not free a: %s", got)
 	}
 }
+
+// A call_seconds reservation counts the time running calls spent that no duration line has counted yet, as grants do:
+// a day limit of 100 s with a call answered 30 s ago has 70 s to reserve, not 100.
+func TestACallSecondsReservationCountsTheRunningCalls(t *testing.T) {
+	f := newCreditFixture(t)
+	f.eng.balances["platform/a"] = 1000
+	if err := f.credit.OnAccount(t.Context(), &contract.Account{V: 1, Tenant: "platform", Account: "a",
+		Status: contract.AccountActive, Limits: []contract.Limit{
+			{Metric: contract.DimensionCallSeconds, Period: contract.PeriodDay, Max: "100"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	f.answer("ca", "platform", "a", "0.001")
+	reserve := func(id, qty string) contract.ReserveReply {
+		t.Helper()
+		r, err := f.credit.Reserve(t.Context(), &contract.ReserveRequest{V: 1, ID: id, Tenant: "platform",
+			Account: "a", Metric: contract.DimensionCallSeconds, Quantity: contract.Decimal(qty)},
+			f.start.Add(30*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := reserve("r1", "71"); r.Allowed || r.Refused != contract.RefusedLimit || r.Remaining != "70" {
+		t.Fatalf("71 s with 30 s run: %+v, want refused with 70 left", r)
+	}
+	if r := reserve("r2", "70"); !r.Allowed || r.Remaining != "0" {
+		t.Fatalf("70 s: %+v", r)
+	}
+}

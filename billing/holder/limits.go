@@ -441,6 +441,11 @@ func (c *Credit) Reserve(ctx context.Context, req *contract.ReserveRequest, now 
 			if err != nil {
 				return reply, err
 			}
+			if req.Metric == contract.DimensionCallSeconds { // as grants: running calls' time no line counted yet
+				for _, call := range a.calls {
+					used += call.uncountedSeconds(start, now, true)
+				}
+			}
 			left -= used + holding[key]
 			keys = append(keys, key)
 		}

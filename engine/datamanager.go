@@ -2059,13 +2059,24 @@ func (dm *DataManager) SetResourceProfile(rp *ResourceProfile, withIndex bool) (
 	if err = dm.DataDB().SetResourceProfileDrv(rp); err != nil {
 		return err
 	}
-	if withIndex {
+	oldIndexed := oldRes != nil && !oldRes.ByID
+	if withIndex && !rp.ByID {
 		var oldFiltersIDs *[]string
-		if oldRes != nil {
+		if oldIndexed {
 			oldFiltersIDs = &oldRes.FilterIDs
 		}
 		if err := updatedIndexes(dm, utils.CacheResourceFilterIndexes, rp.Tenant,
 			utils.EmptyString, rp.ID, oldFiltersIDs, rp.FilterIDs, false); err != nil {
+			return err
+		}
+		Cache.Clear([]string{utils.CacheEventResources})
+	} else if withIndex && oldIndexed { // matched by ID from now on: out of the indexes it was in
+		if err = removeIndexFiltersItem(dm, utils.CacheResourceFilterIndexes, rp.Tenant, rp.ID,
+			oldRes.FilterIDs); err != nil {
+			return err
+		}
+		if err = removeItemFromFilterIndex(dm, utils.CacheResourceFilterIndexes, rp.Tenant, utils.EmptyString,
+			rp.ID, oldRes.FilterIDs); err != nil {
 			return err
 		}
 		Cache.Clear([]string{utils.CacheEventResources})
@@ -2117,7 +2128,7 @@ func (dm *DataManager) RemoveResourceProfile(tenant, id string, withIndex bool) 
 	if oldRes == nil {
 		return utils.ErrNotFound
 	}
-	if withIndex {
+	if withIndex && !oldRes.ByID { // a profile matched by ID is in no index
 		if err = removeIndexFiltersItem(dm, utils.CacheResourceFilterIndexes, tenant, id, oldRes.FilterIDs); err != nil {
 			return
 		}

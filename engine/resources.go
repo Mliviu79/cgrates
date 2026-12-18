@@ -47,6 +47,11 @@ type ResourceProfile struct {
 	// LedgerAccount is the account a Ledger resource holds claims on, one of the accounts its debit debits (the
 	// debit's own or one of its Legs); empty is the debit's own account.
 	LedgerAccount string
+	// ByID makes the profile matched only by its ID (an allowance step, or an event naming it in
+	// utils.OptsResourcesProfileIDs), never by an event's fields: it is kept in no filter index. Without it a profile
+	// with no filters is in the one index entry of every unfiltered profile of its tenant, which each such profile's
+	// write rewrites whole, and it is taken by every event.
+	ByID bool
 
 	lkID string // holds the reference towards guardian lock key
 }
@@ -69,6 +74,7 @@ func (rp *ResourceProfile) Clone() *ResourceProfile {
 		WindowRetention:   rp.WindowRetention,
 		Ledger:            rp.Ledger,
 		LedgerAccount:     rp.LedgerAccount,
+		ByID:              rp.ByID,
 	}
 	if rp.FilterIDs != nil {
 		clone.FilterIDs = make([]string, len(rp.FilterIDs))

@@ -68,8 +68,6 @@ type Holder struct {
 	// estimates keeps what a card charges a second for each model, for grants of calls not yet answered
 	// (state.Estimates).
 	estimates rateCache
-	// applying keeps messages' applies and an archive sweep apart.
-	applying sync.RWMutex
 	// answering are the credit requests being answered, each on its own goroutine: one waiting for its trees never
 	// holds back the others (doc 36 § 8.3 R1).
 	answering answers
@@ -173,10 +171,14 @@ func (h *Holder) Run(ctx context.Context) error {
 		cancel(nil)
 		h.answering.close() // the requests being answered end with runCtx
 	}()
-	ticked := make(chan struct{})
+	ticked, swept := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ticked)
 		h.tick(runCtx)
+	}()
+	go func() {
+		defer close(swept)
+		h.archive(runCtx)
 	}()
 	for {
 		err = h.consume(runCtx)
@@ -194,6 +196,7 @@ func (h *Holder) Run(ctx context.Context) error {
 	cancel(nil)
 	<-kept
 	<-ticked
+	<-swept
 	// the lease is lost (Keep ended runCtx with its cause, ctx still running): nothing to release. A holder stopped
 	// from outside, for whatever cause (the system of record keeps other decimals), lets its lease go
 	if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) && ctx.Err() == nil {
@@ -346,8 +349,6 @@ func (h *Holder) processDecoded(ctx context.Context, seq uint64, subject string,
 			}
 			return h.credit(ctx, msg, nil, nil)
 		}
-		h.applying.RLock() // messages apply side by side, a sweep alone
-		defer h.applying.RUnlock()
 		if d, ok := msg.(*contract.Decision); ok && h.Credit.HoldsDecision(d) { // as every decision while Redis keeps its writes
 			return nil
 		}
@@ -864,17 +865,17 @@ func (h *Holder) respond(m *nats.Msg, body any) {
 	}
 }
 
-// tick sleeps until the earliest deadline and handles what is due, until ctx ends: the credit's (Credit.Tick), the
-// notice of lines waiting for their call's answer, and the archive sweep. One timer waits for the earliest of them;
+// tick sleeps until the earliest deadline and handles what is due, until ctx ends: the credit's (Credit.Tick) and the
+// notice of lines waiting for their call's answer. One timer waits for the earliest of them;
 // the credit wakes it when one of its deadlines comes earlier (Credit.Wake).
 func (h *Holder) tick(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	var waitDue, sweepDue time.Time // zero: due at start
+	var waitDue time.Time // zero: due at start
 	for {
 		now := time.Now()
-		next := earliest(earliest(h.Credit.Next(), waitDue), sweepDue)
-		if waitDue.IsZero() || sweepDue.IsZero() {
+		next := earliest(h.Credit.Next(), waitDue)
+		if waitDue.IsZero() {
 			next = now
 		}
 		timer.Reset(max(next.Sub(now), 0))
@@ -900,28 +901,38 @@ func (h *Holder) tick(ctx context.Context) {
 			}
 		}
 		cancel()
-		if !now.Before(sweepDue) {
-			sweepDue = h.sweep(ctx, now)
+	}
+}
+
+// archive sweeps quiet calls into the archive when the next is due (Archiver.Sweep), on its own: its reads and the
+// archive's writes hold back no message.
+func (h *Holder) archive(ctx context.Context) {
+	if h.Archive == nil {
+		return
+	}
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-timer.C:
+			timer.Reset(max(time.Until(h.sweep(ctx, now)), 0))
 		}
 	}
 }
 
-// sweepEvery is how often the archive sweeps while each sweep takes a full batch.
-const sweepEvery = 10 * time.Second
+// leaseRetry is how long a sweep waits while the lease is not this holder's.
+const leaseRetry = 10 * time.Second
 
 // sweep archives the calls quiet for the archive window, between messages, and returns when it is due again.
 func (h *Holder) sweep(ctx context.Context, now time.Time) time.Time {
-	if h.Archive == nil {
-		return now.Add(100 * 365 * 24 * time.Hour)
-	}
 	sweepCtx, cancel := context.WithTimeout(ctx, h.CallTimeout)
 	defer cancel()
-	h.applying.Lock()
-	defer h.applying.Unlock()
 	if h.Lease != nil { // a holder whose lease another took moves no call out of Redis
 		if owns, err := h.Lease.Owns(sweepCtx); err != nil || !owns {
 			h.Log.Warn("calls not archived: the lease is not this holder's", "error", err)
-			return now.Add(sweepEvery)
+			return now.Add(leaseRetry)
 		}
 	}
 	moved, next, err := h.Archive.Sweep(sweepCtx, now)
@@ -931,7 +942,7 @@ func (h *Holder) sweep(ctx context.Context, now time.Time) time.Time {
 	if moved > 0 {
 		archived.Add(sweepCtx, int64(moved))
 	}
-	return latest(next, now.Add(sweepEvery))
+	return next
 }
 
 func (h *Holder) retry(ctx context.Context, log *slog.Logger, what string, do func(context.Context) error) error {

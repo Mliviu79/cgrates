@@ -164,12 +164,16 @@ func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (boo
 	if a.recent.fresh(call, now, a.Window) {
 		return false, nil
 	}
-	err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.touchedKey()).Member(call).Build()).Error()
-	if err == nil {
-		return false, nil
-	}
-	if !rueidis.IsRedisNil(err) {
+	// a call in Redis is touched now, in one step with finding it there: a sweep that chose it before leaves it
+	// (archiveCall checks the touch it chose it by), so its keys stay while this message writes them
+	held, err := touchHeld.Exec(ctx, a.Client, []string{a.touchedKey()},
+		[]string{strconv.FormatInt(now.Unix(), 10), call}).AsInt64()
+	if err != nil {
 		return false, err
+	}
+	if held == 1 {
+		a.recent.put(call, now)
+		return false, nil
 	}
 	err = a.Client.Do(ctx, a.Client.B().Zscore().Key(a.archivedKey()).Member(call).Build()).Error()
 	if rueidis.IsRedisNil(err) {
@@ -214,73 +218,115 @@ func (a *Archiver) Restore(ctx context.Context, call string, now time.Time) (boo
 }
 
 // Sweep archives the calls untouched for the window, at most Batch of them, and returns how many it moved and when
-// the next sweep has calls to move (nextSweep). A call with lines waiting for its answer stays. Each call is saved
-// before its keys go, so a crash between the two leaves it in both places, which the next sweep sets right.
+// the next sweep has calls to move (nextSweep). A call with lines waiting for its answer stays, and the sweep looks
+// past it. Each call is saved before its keys go, so a crash between the two leaves it in both places, which the
+// next sweep sets right. It takes no lock: a message applied to a chosen call meanwhile touches it, and the call stays.
 func (a *Archiver) Sweep(ctx context.Context, now time.Time) (int, time.Time, error) {
-	calls, err := a.Client.Do(ctx, a.Client.B().Zrangebyscore().Key(a.touchedKey()).Min("-inf").
-		Max(strconv.FormatInt(now.Add(-a.Window).Unix(), 10)).Limit(0, a.Batch).Build()).AsStrSlice()
-	if err != nil {
-		return 0, now.Add(retryAfter), err
+	cutoff := strconv.FormatInt(now.Add(-a.Window).Unix(), 10)
+	moved, skipped := 0, int64(0)
+	for int64(moved) < a.Batch {
+		chosen, err := a.Client.Do(ctx, a.Client.B().Zrangebyscore().Key(a.touchedKey()).Min("-inf").Max(cutoff).
+			Withscores().Limit(skipped, a.Batch-int64(moved)).Build()).AsZScores()
+		if err != nil {
+			return moved, now.Add(retryAfter), err
+		}
+		if len(chosen) == 0 {
+			break
+		}
+		calls := make([]touched, len(chosen))
+		for i, z := range chosen {
+			calls[i] = touched{call: z.Member, at: int64(z.Score)}
+		}
+		n, err := a.move(ctx, calls, now)
+		moved += n
+		if err != nil {
+			return moved, now.Add(retryAfter), err
+		}
+		skipped += int64(len(calls) - n) // left in Redis: waiting, or touched since
 	}
-	moved, err := a.move(ctx, calls, now)
-	if err != nil {
-		return moved, now.Add(retryAfter), err
+	if int64(moved) >= a.Batch {
+		return moved, now, nil
 	}
-	next, err := a.nextSweep(ctx, now, len(calls))
+	next, err := a.nextSweep(ctx, now)
 	return moved, next, err
 }
 
-// move archives the calls, but those with lines waiting for their answer, and returns how many it moved.
-func (a *Archiver) move(ctx context.Context, calls []string, now time.Time) (int, error) {
-	moved := 0
-	for _, call := range calls {
-		err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.Prefix+"waiting").Member(call).Build()).Error()
-		if err == nil {
-			continue // its lines wait for the answer
-		}
-		if !rueidis.IsRedisNil(err) {
-			return moved, err
-		}
-		ev, keys, err := a.evidence(ctx, call)
-		if err != nil {
-			return moved, fmt.Errorf("read the call %s: %w", call, err)
-		}
-		if err := a.Store.Save(ctx, call, ev, now); err != nil {
-			return moved, fmt.Errorf("archive the call %s: %w", call, err)
-		}
-		cmds := rueidis.Commands{a.Client.B().Multi().Build(), a.Client.B().Del().Key(keys...).Build(),
-			a.Client.B().Zrem().Key(a.touchedKey()).Member(call).Build(),
-			a.Client.B().Zadd().Key(a.archivedKey()).ScoreMember().ScoreMember(float64(now.Unix()), call).Build(),
-			a.Client.B().Exec().Build()}
-		for _, r := range a.Client.DoMulti(ctx, cmds...) {
-			if err := r.Error(); err != nil {
-				return moved, fmt.Errorf("drop the archived call %s: %w", call, err)
-			}
-		}
-		a.recent.drop(call)
-		moved++
-	}
-	return moved, nil
-}
-
-// nextSweep is when the next sweep has a call to move: at once when this one took a full batch, else when the
-// earliest call touched after the window this sweep took (now less Window) reaches the window; a call touched later
-// reaches it later still. Calls left for their waiting lines are touched again when their lines go.
-func (a *Archiver) nextSweep(ctx context.Context, now time.Time, took int) (time.Time, error) {
-	if int64(took) >= a.Batch {
-		return now, nil
-	}
+// nextSweep is when the earliest call touched after the window a sweep at now took (now less Window) reaches the
+// window; a call touched later reaches it later still. Calls left for their waiting lines are touched again when
+// their lines go.
+func (a *Archiver) nextSweep(ctx context.Context, now time.Time) (time.Time, error) {
 	first, err := a.Client.Do(ctx, a.Client.B().Zrangebyscore().Key(a.touchedKey()).
 		Min("("+strconv.FormatInt(now.Add(-a.Window).Unix(), 10)).Max("+inf").Withscores().Limit(0, 1).
 		Build()).AsZScores()
 	if err != nil {
-		return now.Add(a.Window), err
+		return now.Add(retryAfter), err
 	}
 	if len(first) == 0 {
 		return now.Add(a.Window), nil
 	}
 	return time.Unix(int64(first[0].Score), 0).Add(a.Window + time.Second), nil
 }
+
+// touched is a call chosen by when it was last touched.
+type touched struct {
+	call string
+	at   int64
+}
+
+// move archives the calls, but those with lines waiting for their answer and those touched since they were chosen,
+// and returns how many it moved.
+func (a *Archiver) move(ctx context.Context, calls []touched, now time.Time) (int, error) {
+	moved := 0
+	for _, t := range calls {
+		err := a.Client.Do(ctx, a.Client.B().Zscore().Key(a.Prefix+"waiting").Member(t.call).Build()).Error()
+		if err == nil {
+			continue // its lines wait for the answer
+		}
+		if !rueidis.IsRedisNil(err) {
+			return moved, err
+		}
+		ev, keys, err := a.evidence(ctx, t.call)
+		if err != nil {
+			return moved, fmt.Errorf("read the call %s: %w", t.call, err)
+		}
+		if err := a.Store.Save(ctx, t.call, ev, now); err != nil {
+			return moved, fmt.Errorf("archive the call %s: %w", t.call, err)
+		}
+		left, err := archiveCall.Exec(ctx, a.Client, append([]string{a.touchedKey(), a.archivedKey(),
+			a.Prefix + "waiting"}, keys...), []string{t.call, strconv.FormatInt(t.at, 10),
+			strconv.FormatInt(now.Unix(), 10)}).AsInt64()
+		if err != nil {
+			return moved, fmt.Errorf("drop the archived call %s: %w", t.call, err)
+		}
+		if left == 1 {
+			a.recent.drop(t.call)
+			moved++
+		}
+	}
+	return moved, nil
+}
+
+// touchHeld touches a call listed as touched (KEYS[1]) at ARGV[1], and answers whether it was listed.
+var touchHeld = rueidis.NewLuaScript(`
+if redis.call('ZSCORE', KEYS[1], ARGV[2]) then
+  redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+  return 1
+end
+return 0`)
+
+// archiveCall drops an archived call's keys (KEYS[4..]) from Redis and lists it as archived (KEYS[2]) at ARGV[3], in
+// one step, only while it is still touched (KEYS[1]) when it was chosen (ARGV[2]) and has no lines waiting for its
+// answer (KEYS[3]): a message applied since touched it, and its keys stay. Answers 1 when it dropped them. Redis's
+// append-only file keeps a script whole, so the call is either both gone and listed or neither.
+var archiveCall = rueidis.NewLuaScript(`
+local at = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if not at or tonumber(at) ~= tonumber(ARGV[2]) or redis.call('ZSCORE', KEYS[3], ARGV[1]) then
+  return 0
+end
+for i = 4, #KEYS do redis.call('DEL', KEYS[i]) end
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
+return 1`)
 
 // evidence reads the call's keys and returns them with their full names.
 func (a *Archiver) evidence(ctx context.Context, call string) (Evidence, []string, error) {

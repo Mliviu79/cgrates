@@ -272,13 +272,6 @@ func (c *Credit) crossing(a *account, p *prepared, now time.Time) time.Time {
 // before it, and a duration that large could overflow.
 const maxCrossSeconds = 365 * 24 * 3600
 
-func latest(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
-}
-
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // queueState is the credit's deadlines and the timer's view of them.

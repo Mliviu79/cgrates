@@ -329,3 +329,21 @@ func TestAClaimOrReleaseNotStoredIsNotKept(t *testing.T) {
 		t.Fatalf("pending and posted %v after failed stores, want [[1 0] [60 0]]: only c1 as first claimed", got)
 	}
 }
+
+// What a capture posts past its resource's limit is told as over, at most what it posted: the part of the line that
+// crossed the limit, then all of each line past it. Below the limit, nothing.
+func TestACaptureTellsWhatItPostedPastTheLimit(t *testing.T) {
+	rs := allowances() // seconds: 100
+	for i, c := range []struct {
+		units float64
+		over  map[string]float64
+	}{{70, nil}, {50, map[string]float64{"seconds": 20}}, {10, map[string]float64{"seconds": 10}}} {
+		units := map[string]float64{"seconds": c.units}
+		if _, _, err := rs.capture(fmt.Sprintf("l%d", i), units, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := rs.over(units); fmt.Sprint(got) != fmt.Sprint(c.over) {
+			t.Fatalf("line %d of %v s: over %v, want %v", i, c.units, got, c.over)
+		}
+	}
+}

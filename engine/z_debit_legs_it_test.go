@@ -233,3 +233,63 @@ func TestARefusedClaimNamesTheAllowance(t *testing.T) {
 		t.Fatalf("up-to claim with no parent room: %v, want unavailable naming parent_credit", err)
 	}
 }
+
+// A claim the caller was answered for before is replayed admitted after its engine lost the record with its memory:
+// the decision is made, so it holds what it was granted whatever the room now (the parent's credit already held by
+// another call), an UpTo claim exactly what it granted; the same key without Admitted is refused for room. Admitted
+// is no part of the step's content: once the record is there a repeat with or without it is answered from it.
+func TestAnAdmittedClaimHoldsWhatItWasGrantedWhateverTheRoom(t *testing.T) {
+	_, rS := legsDM(t)
+	if _, err := DebitAmount(upToClaim("u1", "c1", 120, 0.25, 0.1, false), nil); err != nil { // the parent full
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(upToClaim("u2", "c2", 120, 0.25, 0.1, false), nil); !errors.Is(err,
+		utils.ErrResourceUnavailable) {
+		t.Fatalf("a claim with the parent's credit held: %v, want refused", err)
+	}
+	replay := upToClaim("u2", "c2", 120, 0.25, 0.1, false)
+	replay.Allowances[0].Admitted, replay.Allowances[0].Granted = true, 30 // what it was granted before the loss
+	got, err := DebitAmount(replay, nil)
+	if err != nil || got.Allowances[0].Granted != 30 {
+		t.Fatalf("admitted replay answered %+v, %v; want 30 granted", got, err)
+	}
+	for id, want := range map[string]float64{"seconds": 70, "credit": credits(17.5), "parent_credit": credits(7)} {
+		if h := inMemory(t, rS, id); h[0] != want {
+			t.Fatalf("%s holds %v, want %v", id, h, want)
+		}
+	}
+	plain := upToClaim("u2", "c2", 120, 0.25, 0.1, false)
+	again, err := DebitAmount(plain, nil)
+	if err != nil || again.Fresh || again.Allowances[0].Granted != 30 {
+		t.Fatalf("the key again without Admitted answered %+v, %v; want the record", again, err)
+	}
+	line := stepDebit("l1", 0, AllowanceClaim, "c3", map[string]float64{"seconds": 50, "credit": 0})
+	if _, err := DebitAmount(line, nil); !errors.Is(err, utils.ErrResourceUnavailable) {
+		t.Fatalf("50 s over 70 of 100 held: %v, want refused", err)
+	}
+	line.Allowances[0].Admitted = true
+	if _, err := DebitAmount(line, nil); err != nil {
+		t.Fatalf("admitted: %v", err)
+	}
+	if h := inMemory(t, rS, "seconds"); h[0] != 120 {
+		t.Fatalf("seconds hold %v, want 120", h)
+	}
+}
+
+// Granted belongs to an admitted UpTo claim, within its UpTo: anything else is refused before anything changes.
+func TestGrantedIsAnAdmittedUpToClaimsOnly(t *testing.T) {
+	legsDM(t)
+	for name, change := range map[string]func(*AllowanceStep){
+		"not admitted":  func(s *AllowanceStep) { s.Granted = 10 },
+		"past UpTo":     func(s *AllowanceStep) { s.Admitted, s.Granted = true, 121 },
+		"a fraction":    func(s *AllowanceStep) { s.Admitted, s.Granted = true, 1.5 },
+		"without UpTo":  func(s *AllowanceStep) { s.Admitted, s.Granted, s.UpTo = true, 10, 0 },
+		"admitted free": func(s *AllowanceStep) { s.Op, s.Admitted = AllowanceRelease, true },
+	} {
+		d := upToClaim("g-"+strings.ReplaceAll(name, " ", "-"), "c9", 120, 0.25, 0.1, false)
+		change(d.Allowances[0])
+		if _, err := DebitAmount(d, nil); !errors.Is(err, utils.ErrInvalidAmount) {
+			t.Errorf("%s: %v, want ErrInvalidAmount", name, err)
+		}
+	}
+}

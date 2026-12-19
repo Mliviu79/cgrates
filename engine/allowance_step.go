@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,12 @@ type AllowanceStep struct {
 	// Expect is the total each named profile's resource must have posted before a capture or a final, or the step
 	// is refused (ErrPostedChanged, telling what it holds): an optimistic caller that priced from a total it read.
 	Expect map[string]float64
+	// Admitted replays a claim the caller was answered for before, whose money record is gone with the memory of an
+	// engine that restarted: it holds what it held then whatever the room now (the decision is made; usage is never
+	// refused either), an UpTo claim taking Granted, the quantity it granted. Neither is part of the step's content:
+	// while the record is there the repeat is answered from it, as any repeat.
+	Admitted bool
+	Granted  float64
 }
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
@@ -82,6 +89,14 @@ func (s *AllowanceStep) check() error {
 	}
 	if s.Optional && s.Op != AllowanceClaim {
 		return fmt.Errorf("%w: only a claim is optional, not a %s", utils.ErrInvalidAmount, s.Op)
+	}
+	if s.Admitted && s.Op != AllowanceClaim {
+		return fmt.Errorf("%w: only a claim is admitted, not a %s", utils.ErrInvalidAmount, s.Op)
+	}
+	if s.Granted != 0 && (!s.Admitted || s.UpTo == 0 || s.Granted < 0 || s.Granted > s.UpTo ||
+		wholeUnits(map[string]float64{"Granted": s.Granted}) != nil) {
+		return fmt.Errorf("%w: Granted %v is the whole quantity, at most UpTo, an admitted UpTo claim granted",
+			utils.ErrInvalidAmount, s.Granted)
 	}
 	if s.UsageID == utils.EmptyString || len(s.ProfileIDs) == 0 {
 		return utils.NewErrMandatoryIeMissing("UsageID", "ProfileIDs")
@@ -362,7 +377,9 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		unitsOf, granted := s.UnitsOf, 0.0
 		if s.UpTo != 0 {
 			var err error
-			if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
+			if s.Admitted {
+				granted = s.Granted
+			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
 				return nil, nil, err
 			}
 			unitsOf = make(map[string]float64, len(s.UnitsOf))
@@ -370,15 +387,24 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 				unitsOf[id] = math.Ceil(granted * f)
 			}
 		}
-		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, unitsOf, false, labels)
+		allowed := labels
+		if s.Admitted { // past its limit, a resource only tells (when labelled)
+			allowed = utils.NewStringSet(s.ProfileIDs)
+		}
+		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, unitsOf, false, allowed)
 		if err == utils.ErrResourceUnavailable {
 			return nil, nil, &unavailable{id: rs.firstFull(s.UsageID, unitsOf, labels)}
 		}
 		if err != nil {
 			return nil, nil, err
 		}
-		if labels == nil {
+		switch {
+		case labels == nil:
 			msg = utils.EmptyString // without labels the message is the first resource's, which tells nothing
+		case s.Admitted: // only the labelled resources tell
+			past := strings.Split(msg, utils.FieldsSep)
+			msg = strings.Join(slices.DeleteFunc(past, func(id string) bool { return !labels.Has(id) }),
+				utils.FieldsSep)
 		}
 		return &AllowanceDone{Message: msg, Granted: granted}, restore, nil
 	case AllowanceCapture, AllowanceFinal:

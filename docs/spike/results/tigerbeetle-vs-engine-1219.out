@@ -1,0 +1,39 @@
+== 2026-12-19 cloud box 4 vCPU, same box, one run each; engine 68dc5a3c5 (load debits, JSON-RPC, 30,000 debits per line, Redis 7.0 AOF everysec on 6391), TigerBeetle 0.18.1 one replica direct I/O (tbbench, 10 s per line)
+engine: plain = each debit written to Redis in its request; deferred = data_db.opts.redisMoneyDeferred, MoneyCheckpoint every 1 s. leg = each debit also charges one shared parent as a leg; sep = the parent charged by its own debit (2 RPCs per line). engine cpu in 1/100 s ticks over the line
+plain ind w=16 | debits 30000 over 1000 accounts, parent false separate false, checkpoint 0s, 16 workers: 20956 debits/s; latency p50 0.68 ms p95 1.49 ms p99 2.31 ms | engine cpu 329ticks
+plain ind w=64 | debits 30000 over 1000 accounts, parent false separate false, checkpoint 0s, 64 workers: 28324 debits/s; latency p50 1.97 ms p95 4.90 ms p99 6.90 ms | engine cpu 269ticks
+plain ind w=256 | debits 30000 over 1000 accounts, parent false separate false, checkpoint 0s, 256 workers: 28648 debits/s; latency p50 7.84 ms p95 18.16 ms p99 22.64 ms | engine cpu 276ticks
+plain hot w=16 | debits 30000 over 1 accounts, parent false separate false, checkpoint 0s, 16 workers: 5269 debits/s; latency p50 3.00 ms p95 3.52 ms p99 4.54 ms | engine cpu 639ticks
+plain hot w=64 | debits 30000 over 1 accounts, parent false separate false, checkpoint 0s, 64 workers: 4928 debits/s; latency p50 12.76 ms p95 15.48 ms p99 17.05 ms | engine cpu 676ticks
+plain hot w=256 | debits 30000 over 1 accounts, parent false separate false, checkpoint 0s, 256 workers: 4802 debits/s; latency p50 53.02 ms p95 58.53 ms p99 62.14 ms | engine cpu 716ticks
+plain leg w=16 | debits 30000 over 1000 accounts, parent true separate false, checkpoint 0s, 16 workers: 4313 debits/s; latency p50 3.60 ms p95 4.82 ms p99 6.54 ms | engine cpu 849ticks
+plain leg w=64 | debits 30000 over 1000 accounts, parent true separate false, checkpoint 0s, 64 workers: 4218 debits/s; latency p50 14.64 ms p95 19.20 ms p99 23.87 ms | engine cpu 873ticks
+plain leg w=256 | debits 30000 over 1000 accounts, parent true separate false, checkpoint 0s, 256 workers: 4239 debits/s; latency p50 59.15 ms p95 70.83 ms p99 93.18 ms | engine cpu 850ticks
+plain sep w=16 | debits 30000 over 1000 accounts, parent true separate true, checkpoint 0s, 16 workers: 4669 debits/s; latency p50 3.34 ms p95 4.31 ms p99 6.55 ms | engine cpu 1001ticks
+plain sep w=64 | debits 30000 over 1000 accounts, parent true separate true, checkpoint 0s, 64 workers: 4565 debits/s; latency p50 13.82 ms p95 16.60 ms p99 19.57 ms | engine cpu 1037ticks
+plain sep w=256 | debits 30000 over 1000 accounts, parent true separate true, checkpoint 0s, 256 workers: 4184 debits/s; latency p50 60.20 ms p95 68.39 ms p99 72.03 ms | engine cpu 1074ticks
+deferred ind w=16 | debits 30000 over 1000 accounts, parent false separate false, checkpoint 1s, 16 workers: 35435 debits/s; latency p50 0.34 ms p95 1.14 ms p99 2.39 ms | engine cpu 233ticks
+deferred ind w=64 | debits 30000 over 1000 accounts, parent false separate false, checkpoint 1s, 64 workers: 39472 debits/s; latency p50 1.39 ms p95 4.25 ms p99 6.25 ms | engine cpu 226ticks
+deferred ind w=256 | debits 30000 over 1000 accounts, parent false separate false, checkpoint 1s, 256 workers: 38577 debits/s; latency p50 4.69 ms p95 16.81 ms p99 23.92 ms | engine cpu 219ticks
+deferred hot w=16 | debits 30000 over 1 accounts, parent false separate false, checkpoint 1s, 16 workers: 22160 debits/s; latency p50 0.65 ms p95 1.28 ms p99 2.08 ms | engine cpu 217ticks
+deferred hot w=64 | debits 30000 over 1 accounts, parent false separate false, checkpoint 1s, 64 workers: 24359 debits/s; latency p50 2.54 ms p95 4.37 ms p99 6.61 ms | engine cpu 197ticks
+deferred hot w=256 | debits 30000 over 1 accounts, parent false separate false, checkpoint 1s, 256 workers: 22970 debits/s; latency p50 10.64 ms p95 16.36 ms p99 25.73 ms | engine cpu 205ticks
+deferred leg w=16 | debits 30000 over 1000 accounts, parent true separate false, checkpoint 1s, 16 workers: 14757 debits/s; latency p50 0.96 ms p95 2.39 ms p99 3.42 ms | engine cpu 351ticks
+deferred leg w=64 | debits 30000 over 1000 accounts, parent true separate false, checkpoint 1s, 64 workers: 15795 debits/s; latency p50 3.67 ms p95 7.92 ms p99 11.88 ms | engine cpu 337ticks
+deferred leg w=256 | debits 30000 over 1000 accounts, parent true separate false, checkpoint 1s, 256 workers: 16194 debits/s; latency p50 14.39 ms p95 24.89 ms p99 45.42 ms | engine cpu 326ticks
+deferred sep w=16 | debits 30000 over 1000 accounts, parent true separate true, checkpoint 1s, 16 workers: 16413 debits/s; latency p50 0.82 ms p95 2.04 ms p99 3.84 ms | engine cpu 400ticks
+deferred sep w=64 | debits 30000 over 1000 accounts, parent true separate true, checkpoint 1s, 64 workers: 16017 debits/s; latency p50 3.43 ms p95 8.13 ms p99 14.99 ms | engine cpu 417ticks
+deferred sep w=256 | debits 30000 over 1000 accounts, parent true separate true, checkpoint 1s, 256 workers: 17608 debits/s; latency p50 13.39 ms p95 23.66 ms p99 39.86 ms | engine cpu 401ticks
+tigerbeetle: ind = 5-transfer charge chains over 1000 customers; hot = one customer; cycle = reserve/extend/settle/refund on child+own parent; cycle-shared = one shared parent. tb cpu in ticks over 10 s
+ind c=16 clients 16 customers 1000: 112728 charges in 10.0s = 11272/s, p50 721.079µs p99 15.910203ms max 23.209066ms, retried 0 customers exact 1000, wrong 0 (after 200 repeats)  tb cpu 861ticks
+ind c=64 clients 64 customers 1000: 175803 charges in 10.0s = 17561/s, p50 1.305481ms p99 58.617306ms max 82.771482ms, retried 0 customers exact 1000, wrong 0 (after 200 repeats)  tb cpu 897ticks
+ind c=256 clients 256 customers 1000: 403733 charges in 10.0s = 40300/s, p50 3.11794ms p99 62.367935ms max 83.297173ms, retried 0 customers exact 1000, wrong 0 (after 200 repeats)  tb cpu 929ticks
+hot c=16 clients 16 customers 1: 109401 charges in 10.0s = 10937/s, p50 698.968µs p99 16.070282ms max 23.006938ms, retried 0 customers exact 1, wrong 0 (after 200 repeats)  tb cpu 843ticks
+hot c=64 clients 64 customers 1: 195306 charges in 10.0s = 19529/s, p50 1.114949ms p99 56.990312ms max 77.306417ms, retried 0 customers exact 1, wrong 0 (after 200 repeats)  tb cpu 905ticks
+hot c=256 clients 256 customers 1: 443850 charges in 10.0s = 44377/s, p50 2.601057ms p99 53.711218ms max 197.057515ms, retried 0 customers exact 1, wrong 0 (after 200 repeats)  tb cpu 890ticks
+cycle c=16 cycle shared=false clients 16: 12478 ops/s, 3120 cycles/s, op p50 669.722µs p99 10.028014ms, grant p50 668.79µs p99 10.076805ms tb cpu 770ticks
+cycle c=64 cycle shared=false clients 64: 23202 ops/s, 5800 cycles/s, op p50 1.046423ms p99 36.817301ms, grant p50 1.036018ms p99 36.963182ms tb cpu 830ticks
+cycle c=256 cycle shared=false clients 256: 45216 ops/s, 11304 cycles/s, op p50 2.225745ms p99 66.847424ms, grant p50 2.204222ms p99 68.774715ms tb cpu 874ticks
+cycle-shared c=16 cycle shared=true clients 16: 11542 ops/s, 2886 cycles/s, op p50 654.483µs p99 12.484309ms, grant p50 649.297µs p99 13.498365ms tb cpu 782ticks
+cycle-shared c=64 cycle shared=true clients 64: 21512 ops/s, 5378 cycles/s, op p50 1.08589ms p99 39.355384ms, grant p50 1.062203ms p99 40.252385ms tb cpu 847ticks
+cycle-shared c=256 cycle shared=true clients 256: 44227 ops/s, 11057 cycles/s, op p50 2.172387ms p99 65.867522ms, grant p50 2.139459ms p99 76.49597ms tb cpu 867ticks

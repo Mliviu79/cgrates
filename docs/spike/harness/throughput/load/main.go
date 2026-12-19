@@ -56,10 +56,19 @@ func main() {
 	engineJSON := fs.String("engine-json", "127.0.0.1:32012", "debits: the engine's JSON-RPC address")
 	workers := fs.Int("workers", 16, "debits: clients side by side")
 	n := fs.Int("n", 50000, "debits: amount debits made")
+	separate := fs.Bool("separate", false, "debits: with -parent the parent is charged by its own debit, not a leg of the child's")
+	checkpoint := fs.Duration("checkpoint", 0, "debits: call APIerSv1.MoneyCheckpoint this often (the engine defers money writes); 0: never")
 	listen := fs.String("listen", "127.0.0.1:32014", "record: where the holder calls the engine")
 	fixtures := fs.String("fixtures", "engine-calls.jsonl", "record and replay: the engine calls, one per line")
 	fs.Parse(os.Args[2:])
 	tenant := *tenantFlag
+	if mode == "debits" { // straight to the engine: no NATS
+		// the strict accounting ceiling: amount debits straight to the engine (APIerSv1.DebitAmount over JSON-RPC),
+		// no holder, from -workers clients over -accounts accounts made here with a balance each; with -parent each
+		// debit also takes the same amount from one parent account (a leg)
+		debits(*engineJSON, tenant, *accounts, *workers, *n, *parent, *separate, *checkpoint)
+		return
+	}
 	if mode == "replay" { // straight to the engine: no NATS
 		replay(*engineJSON, *fixtures, *workers)
 		return
@@ -339,10 +348,6 @@ func main() {
 	case "record":
 		// passes the holder's engine calls (JSON-RPC) through to the engine, writing each to -fixtures
 		record(*listen, *engineJSON, *fixtures)
-	case "debits":
-		// the strict accounting ceiling: amount debits straight to the engine (APIerSv1.DebitAmount over JSON-RPC),
-		// no holder, from -workers clients over -accounts accounts made here with a balance each
-		debits(*engineJSON, tenant, *accounts, *workers, *n)
 	case "rtt":
 		// round-trip time of PING to Redis, 2,000 in a row
 		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, DB: 10})

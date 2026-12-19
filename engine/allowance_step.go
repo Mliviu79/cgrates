@@ -85,9 +85,10 @@ type AllowanceDone struct {
 	// account's spendable less what is held): with Held less Liability, what the claim's authorization can still
 	// draw on. A profile without a limit is not told.
 	Free map[string]float64 `json:",omitempty"`
-	// Short is how far each profile of a capture or a final holds and posts past its limit, by profile ID, only
+	// Short is how far each profile of the step holds and posts past its limit once it applied, by profile ID, only
 	// where it does: usage is never refused, so a capture past its claim can leave other claims' authorizations
-	// uncovered, and the caller wins Short back by cutting grants.
+	// uncovered, and the caller wins Short back by cutting grants; a claim cutting one tells what is still short, on
+	// every profile it touched, so a cut meeting several shortfalls is counted against each.
 	Short map[string]float64 `json:",omitempty"`
 }
 
@@ -452,7 +453,8 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			msg = strings.Join(slices.DeleteFunc(past, func(id string) bool { return !labels.Has(id) }),
 				utils.FieldsSep)
 		}
-		return &AllowanceDone{Message: msg, Granted: granted}, restore, nil
+		_, short := rs.free() // a claim that gives room back (a cut) tells what is still short
+		return &AllowanceDone{Message: msg, Granted: granted, Short: short}, restore, nil
 	case AllowanceCapture, AllowanceFinal:
 		for _, r := range rs {
 			if want, has := s.Expect[r.rPrf.ID]; has && r.Posted != want {

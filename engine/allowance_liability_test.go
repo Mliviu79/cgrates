@@ -139,3 +139,26 @@ func TestACaptureTellsHowFarItsProfileIsShort(t *testing.T) {
 		t.Fatalf("short %v on the next capture, want 15 told while it lasts", got)
 	}
 }
+
+// A claim that gives room back (a cut: decided already, taking exactly Granted) tells what is still short on every
+// profile it touched, so the caller acts on the state as it is, not on the shortfall it began with: 15 short, the
+// other call cut from 50 to 40 leaves 5, to 35 nothing.
+func TestACutTellsWhatIsStillShort(t *testing.T) {
+	rs := credit()
+	other := claimAgain(50, 0)
+	other.UsageID = "call/c2"
+	applied(t, rs, other)
+	applied(t, rs, claimAgain(60, 0))
+	applied(t, rs, postOnClaim(40, false))
+	cut := func(keep float64) *AllowanceStep {
+		s := claimAgain(1<<20, 0)
+		s.UsageID, s.Admitted, s.Granted = "call/c2", true, keep
+		return s
+	}
+	if got := applied(t, rs, cut(40)).Short["credit"]; got != 5 {
+		t.Fatalf("short after a cut to 40: %v, want 5", got)
+	}
+	if got := applied(t, rs, cut(35)).Short; len(got) != 0 {
+		t.Fatalf("short after a cut to 35: %v, want nothing", got)
+	}
+}

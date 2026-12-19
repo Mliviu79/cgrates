@@ -1314,6 +1314,9 @@ func (acc *Account) AsAccountSummary() *AccountSummary {
 
 // Publish sends the account to stats and threshold
 func (acc *Account) Publish(initBal map[string]float64) {
+	if !publishesAccounts() { // no one to tell: the event is not built
+		return
+	}
 	acntSummary := acc.AsAccountSummary()
 	for _, currentBal := range acntSummary.BalanceSummaries {
 		if initBal == nil {
@@ -1349,6 +1352,11 @@ func (acc *Account) Publish(initBal map[string]float64) {
 				fmt.Sprintf("<AccountS> error: %s processing account event %+v with StatS.", err.Error(), cgrEv))
 		}
 	}
+}
+
+// publishesAccounts is whether rals tells ThresholdS or StatS of account changes (Account.Publish).
+func publishesAccounts() bool {
+	return len(config.CgrConfig().RalsCfg().ThresholdSConns) != 0 || len(config.CgrConfig().RalsCfg().StatSConns) != 0
 }
 
 func balancesValues(bals Balances) (init map[string]float64) {

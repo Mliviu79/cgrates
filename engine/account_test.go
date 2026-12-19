@@ -3961,3 +3961,13 @@ func TestAccountRestoreFromBalanceSummary(t *testing.T) {
 		})
 	}
 }
+
+// An account change no one is told of (rals has no ThresholdS or StatS connection) builds no event: a debit does
+// not pay for a summary, an id and a map no one reads.
+func TestAccountPublishToNoOneBuildsNothing(t *testing.T) {
+	acc := &Account{ID: "cgrates.org:1001", BalanceMap: map[string]Balances{
+		utils.MetaMonetary: {&Balance{Uuid: "u1", ID: "main", Value: 10}}}}
+	if allocs := testing.AllocsPerRun(10, func() { acc.Publish(nil) }); allocs != 0 {
+		t.Fatalf("publishing to no one allocated %v times per call, want 0", allocs)
+	}
+}

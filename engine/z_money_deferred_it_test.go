@@ -334,3 +334,68 @@ func TestAnAccountIsEncodedOncePerCheckpoint(t *testing.T) {
 		t.Fatalf("the checkpoint encoded the account %d times, want once", m.accounts)
 	}
 }
+
+// deferredLegsDM is legsDM with money writes kept in memory until a checkpoint.
+func deferredLegsDM(t *testing.T) (*RedisStorage, *ResourceService) {
+	t.Helper()
+	rs, rS := legsDM(t)
+	if err := rs.deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	return rs, rS
+}
+
+// unfenced is d without its fence: deferred money writes have no other writer to fence off.
+func unfenced(d AmountDebit) AmountDebit {
+	d.APIOpts = nil
+	return d
+}
+
+// A child's charge and its parent's leg are one operation: both move, a repeat is answered from the record with both
+// and moves nothing.
+func TestADeferredDebitTakesItsLegs(t *testing.T) {
+	deferredLegsDM(t)
+	got, err := DebitAmount(unfenced(legDebit("l1", 2, 1.5, "", "", nil)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Fresh || got.Cost != 2 || len(got.Legs) != 1 || got.Legs[0].Cost != 1.5 {
+		t.Fatalf("answered %+v", got)
+	}
+	again, err := DebitAmount(unfenced(legDebit("l1", 2, 1.5, "", "", nil)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Fresh || len(again.Legs) != 1 || again.Legs[0].Cost != 1.5 {
+		t.Fatalf("repeat answered %+v", again)
+	}
+	if b := amountBalances(t, dm); b["main"]+b["credit_c"]+b["credit_p"] != 11 || parentMain(t) != 2.5 {
+		t.Fatalf("child %v, parent %v; want 11 and 2.5, each taken once", b, parentMain(t))
+	}
+}
+
+// A step refused after the parent's leg was taken takes nothing: neither account is charged.
+func TestARefusedDeferredStepTakesNoLeg(t *testing.T) {
+	_, rS := deferredLegsDM(t)
+	if _, err := DebitAmount(unfenced(legDebit("g1", 1, 1, AllowanceClaim, "c1",
+		map[string]float64{"credit": credits(5), "parent_credit": credits(5)})), nil); !errors.Is(err,
+		utils.ErrResourceUnavailable) {
+		t.Fatalf("claim of 5 on a parent of 4 less 1: %v, want ErrResourceUnavailable", err)
+	}
+	if p := parentMain(t); p != 4 {
+		t.Fatalf("parent %v after a refused debit, want 4", p)
+	}
+	if b := amountBalances(t, dm); b["main"]+b["credit_c"]+b["credit_p"] != 13 {
+		t.Fatalf("child %v after a refused debit, want 13", b)
+	}
+	if h := inMemory(t, rS, "parent_credit"); h != [2]float64{} {
+		t.Fatalf("parent credit holds %v after a refused debit", h)
+	}
+	if _, err := DebitAmount(unfenced(legDebit("g2", 1, 1, AllowanceClaim, "c1",
+		map[string]float64{"credit": credits(5), "parent_credit": credits(3)})), nil); err != nil {
+		t.Fatal(err)
+	}
+	if p := parentMain(t); p != 3 {
+		t.Fatalf("parent %v, want 3", p)
+	}
+}

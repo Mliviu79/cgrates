@@ -37,3 +37,12 @@ cycle c=256 cycle shared=false clients 256: 45216 ops/s, 11304 cycles/s, op p50 
 cycle-shared c=16 cycle shared=true clients 16: 11542 ops/s, 2886 cycles/s, op p50 654.483µs p99 12.484309ms, grant p50 649.297µs p99 13.498365ms tb cpu 782ticks
 cycle-shared c=64 cycle shared=true clients 64: 21512 ops/s, 5378 cycles/s, op p50 1.08589ms p99 39.355384ms, grant p50 1.062203ms p99 40.252385ms tb cpu 847ticks
 cycle-shared c=256 cycle shared=true clients 256: 44227 ops/s, 11057 cycles/s, op p50 2.172387ms p99 65.867522ms, grant p50 2.139459ms p99 76.49597ms tb cpu 867ticks
+r1 base leg w=64 | 22010 debits/s answered, 20168/s through the final checkpoint; latency p50 2.31 ms p95 7.25 ms p99 11.42 ms; longest checkpoint 1332.9 ms | engine cpu 88 us/debit, peak rss 803.656 MB
+r1 base ind w=64 | 29825 debits/s answered, 26556/s through the final checkpoint; latency p50 1.58 ms p95 6.00 ms p99 10.15 ms; longest checkpoint 2031.1 ms | engine cpu 72 us/debit, peak rss 1466.47 MB
+r1 new leg w=64 | 24765 debits/s answered, 22444/s through the final checkpoint; latency p50 1.98 ms p95 6.77 ms p99 10.04 ms; longest checkpoint 2243.4 ms | engine cpu 85 us/debit, peak rss 913.758 MB
+r1 new ind w=64 | 31589 debits/s answered, 27766/s through the final checkpoint; latency p50 1.53 ms p95 5.79 ms p99 9.25 ms; longest checkpoint 2020.5 ms | engine cpu 70 us/debit, peak rss 1553.48 MB
+r2 base leg w=64 | 22561 debits/s answered, 21060/s through the final checkpoint; latency p50 2.24 ms p95 7.08 ms p99 11.27 ms; longest checkpoint 1359.0 ms | engine cpu 85 us/debit, peak rss 811.051 MB
+r2 base ind w=64 | 37442 debits/s answered, 31686/s through the final checkpoint; latency p50 1.22 ms p95 4.96 ms p99 8.42 ms; longest checkpoint 1918.3 ms | engine cpu 56 us/debit, peak rss 1433.22 MB
+r2 new leg w=64 | 24770 debits/s answered, 22631/s through the final checkpoint; latency p50 1.96 ms p95 6.83 ms p99 10.06 ms; longest checkpoint 1899.8 ms | engine cpu 85 us/debit, peak rss 930.129 MB
+r2 new ind w=64 | 38262 debits/s answered, 30758/s through the final checkpoint; latency p50 1.24 ms p95 4.74 ms p99 7.99 ms; longest checkpoint 1912.8 ms | engine cpu 60 us/debit, peak rss 1481.45 MB
+RUN-DONE

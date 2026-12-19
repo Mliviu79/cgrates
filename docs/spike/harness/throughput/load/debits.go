@@ -35,6 +35,13 @@ func debits(addr, tenant string, accounts, workers, n int, parent, separate bool
 	}
 	stop := make(chan struct{})
 	var ckpts sync.WaitGroup
+	var ckptMax time.Duration // the longest checkpoint call: how long its writes waited past the interval
+	ckptCall := func(position string) {
+		t := time.Now()
+		var reply string
+		must(c.Call("APIerSv1.MoneyCheckpoint", map[string]any{"Position": position}, &reply))
+		ckptMax = max(ckptMax, time.Since(t))
+	}
 	if checkpoint > 0 {
 		var reply string
 		must(c.Call("APIerSv1.MoneyCheckpoint", map[string]any{"Position": "setup"}, &reply))
@@ -45,12 +52,11 @@ func debits(addr, tenant string, accounts, workers, n int, parent, separate bool
 					return
 				case <-time.After(checkpoint):
 				}
-				var reply string
-				must(c.Call("APIerSv1.MoneyCheckpoint", map[string]any{"Position": fmt.Sprint(i)}, &reply))
+				ckptCall(fmt.Sprint(i))
 			}
 		})
 	}
-	defer func() { close(stop); ckpts.Wait(); c.Close() }()
+	defer c.Close()
 	var next atomic.Int64
 	lat := make([][]time.Duration, workers)
 	var wg sync.WaitGroup
@@ -84,12 +90,20 @@ func debits(addr, tenant string, accounts, workers, n int, parent, separate bool
 	}
 	wg.Wait()
 	took := time.Since(start)
+	// through the flush: every debit answered and stored, the last checkpoint included
+	close(stop)
+	ckpts.Wait()
+	if checkpoint > 0 {
+		ckptCall("final")
+	}
+	flushed := time.Since(start)
 	var all []time.Duration
 	for _, l := range lat {
 		all = append(all, l...)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
 	q := func(p float64) float64 { return float64(all[int(p*float64(len(all)-1))].Microseconds()) / 1000 }
-	fmt.Printf("debits %d over %d accounts, parent %v separate %v, checkpoint %v, %d workers: %.0f debits/s; latency p50 %.2f ms p95 %.2f ms p99 %.2f ms\n",
-		n, accounts, parent, separate, checkpoint, workers, float64(n)/took.Seconds(), q(0.5), q(0.95), q(0.99))
+	fmt.Printf("debits %d over %d accounts, parent %v separate %v, checkpoint %v, %d workers: %.0f debits/s answered, %.0f/s through the final checkpoint; latency p50 %.2f ms p95 %.2f ms p99 %.2f ms; longest checkpoint %.1f ms\n",
+		n, accounts, parent, separate, checkpoint, workers, float64(n)/took.Seconds(), float64(n)/flushed.Seconds(),
+		q(0.5), q(0.95), q(0.99), float64(ckptMax.Microseconds())/1000)
 }

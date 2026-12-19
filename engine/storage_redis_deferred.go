@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -38,8 +39,9 @@ const (
 // Redis when a repeat needs it), from the index each checkpoint keeps (redisMoneyRecentKey).
 type deferredMoney struct {
 	window time.Duration
-	// exec runs a checkpoint's transaction; the Redis client's own outside tests.
-	exec func(cmds rueidis.Commands) error
+	// exec runs a checkpoint's transaction, with the type each key in typed must have (checkpointTx); the Redis
+	// client's own outside tests.
+	exec func(cmds rueidis.Commands, typed map[string]string) error
 
 	ckMu sync.Mutex // one checkpoint at a time
 
@@ -138,7 +140,9 @@ func (b *moneyBatch) then(later *moneyBatch) {
 // memory for window; it loads the keys of the records stored within the last window.
 func (rs *RedisStorage) deferMoney(window time.Duration) error {
 	d := &deferredMoney{window: window, pending: newMoneyBatch(), versions: map[string]int64{},
-		recent: map[string]recentRecord{}, exec: func(cmds rueidis.Commands) error { return execAll(rs.client, cmds) }}
+		recent: map[string]recentRecord{}, exec: func(cmds rueidis.Commands, typed map[string]string) error {
+			return checkpointTx(rs.client, cmds, typed)
+		}}
 	now := time.Now()
 	stored, err := rs.client.Do(context.Background(), rs.client.B().Zrangebyscore().Key(redisMoneyRecentKey).
 		Min(strconv.FormatInt(now.Add(-window).UnixMilli(), 10)).Max("+inf").Withscores().Build()).AsZScores()
@@ -154,24 +158,64 @@ func (rs *RedisStorage) deferMoney(window time.Duration) error {
 	return nil
 }
 
-// execAll runs cmds, a MULTI ... EXEC, and returns the first error of any of them.
-func execAll(client rueidis.Client, cmds rueidis.Commands) error {
-	resps := client.DoMulti(context.Background(), cmds...)
-	for _, resp := range resps {
-		if err := resp.Error(); err != nil {
+// errCheckpointKeysChanged is a checkpoint refused because a key it writes changed while its transaction was sent.
+var errCheckpointKeysChanged = errors.New("money checkpoint keys changed by another writer")
+
+// checkpointTx runs cmds, a MULTI ... EXEC, whole or not at all. Redis runs every command of a transaction even when
+// one fails, so a command that could fail on the data is checked first: the keys of typed are watched and each must be
+// of its type or absent, and the transaction runs only if none changed since (WATCH). The other commands (SET, DEL,
+// PEXPIREAT, ZREMRANGEBYSCORE) fail on no data. It returns the first error of any of them.
+func checkpointTx(client rueidis.Client, cmds rueidis.Commands, typed map[string]string) error {
+	return client.Dedicated(func(c rueidis.DedicatedClient) error {
+		ctx := context.Background()
+		if len(typed) != 0 {
+			keys := make([]string, 0, len(typed))
+			for k := range typed {
+				keys = append(keys, k)
+			}
+			check := make(rueidis.Commands, 0, len(keys)+1)
+			check = append(check, c.B().Watch().Key(keys...).Build())
+			for _, k := range keys {
+				check = append(check, c.B().Type().Key(k).Build())
+			}
+			for i, resp := range c.DoMulti(ctx, check...) {
+				if i == 0 {
+					if err := resp.Error(); err != nil {
+						return err
+					}
+					continue
+				}
+				got, err := resp.ToString()
+				if err != nil {
+					return err
+				}
+				if k := keys[i-1]; got != "none" && got != typed[k] {
+					c.Do(ctx, c.B().Unwatch().Build())
+					return fmt.Errorf("%w: money checkpoint key %s is a %s, not a %s", utils.ErrInvalidPath, k, got,
+						typed[k])
+				}
+			}
+		}
+		resps := c.DoMulti(ctx, cmds...)
+		for _, resp := range resps[:len(resps)-1] {
+			if err := resp.Error(); err != nil {
+				return err
+			}
+		}
+		done, err := resps[len(resps)-1].ToArray()
+		if rueidis.IsRedisNil(err) { // a watched key changed: nothing ran
+			return errCheckpointKeysChanged
+		}
+		if err != nil {
 			return err
 		}
-	}
-	done, err := resps[len(resps)-1].ToArray()
-	if err != nil {
-		return err
-	}
-	for _, resp := range done {
-		if err := resp.Error(); err != nil {
-			return err
+		for _, resp := range done {
+			if err := resp.Error(); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // account returns the account as last written while it is not stored yet; found false when Redis has its current
@@ -418,9 +462,9 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 	batch := d.pending
 	d.pending, d.flushing = newMoneyBatch(), batch
 	d.mu.Unlock()
-	cmds, recs, err := rs.checkpointCommands(batch, position)
+	cmds, typed, recs, err := rs.checkpointCommands(batch, position)
 	if err == nil {
-		err = d.exec(cmds)
+		err = d.exec(cmds, typed)
 	}
 	now := time.Now()
 	d.mu.Lock()
@@ -445,11 +489,13 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 	return nil
 }
 
-// checkpointCommands is the transaction that stores batch and position, and each record as stored. The accounts and
-// records are encoded here, once each, outside every lock: no one changes them once written.
+// checkpointCommands is the transaction that stores batch and position, the type each key it changes in place must
+// have (checkpointTx), and each record as stored. The accounts and records are encoded here, once each, outside every
+// lock: no one changes them once written.
 func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (rueidis.Commands,
-	map[string][]byte, error) {
+	map[string]string, map[string][]byte, error) {
 	b := rs.client.B()
+	typed := make(map[string]string)
 	cmds := rueidis.Commands{b.Multi().Build()}
 	for id, a := range batch.accounts {
 		if a.acc == nil {
@@ -458,7 +504,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (
 		}
 		data, err := rs.ms.Marshal(a.acc)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		cmds = append(cmds, b.Set().Key(utils.AccountPrefix+id).Value(rueidis.BinaryString(data)).Build(),
 			b.Set().Key(redisAccountVersionPrefix+id).Value(strconv.FormatInt(a.version, 10)).Build())
@@ -468,7 +514,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (
 		sealed := *r.rec // the copy is sealed: a repeat may be reading the record
 		data, err := rs.ms.Marshal(sealed.sealed())
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		recs[key] = data
 		set := b.Set().Key(redisMoneyRecordPrefix + key).Value(rueidis.BinaryString(data))
@@ -481,7 +527,10 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (
 	for key, r := range batch.resources {
 		if r.whole {
 			cmds = append(cmds, b.Del().Key(key).Build())
-		} else if len(r.gone) != 0 {
+		} else if len(r.gone) != 0 || len(r.set) != 0 {
+			typed[key] = "hash" // changed in place
+		}
+		if !r.whole && len(r.gone) != 0 {
 			cmds = append(cmds, b.Hdel().Key(key).Field(mapsKeys(r.gone)...).Build())
 		}
 		if len(r.set) != 0 {
@@ -496,6 +545,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (
 		}
 	}
 	if len(batch.records) != 0 {
+		typed[redisMoneyRecentKey] = "zset"
 		now := time.Now()
 		add := b.Zadd().Key(redisMoneyRecentKey).ScoreMember()
 		for key := range batch.records {
@@ -505,7 +555,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (
 			Max("("+strconv.FormatInt(now.Add(-rs.deferred.window).UnixMilli(), 10)).Build())
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
-	return cmds, recs, nil
+	return cmds, typed, recs, nil
 }
 
 func mapsKeys(m map[string]bool) []string {

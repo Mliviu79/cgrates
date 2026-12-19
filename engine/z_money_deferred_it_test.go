@@ -220,7 +220,7 @@ func TestAFailedCheckpointIsStoredByTheNext(t *testing.T) {
 	}
 	exec := rs.deferred.exec
 	broken := errors.New("connection lost")
-	rs.deferred.exec = func(rueidis.Commands) error { return broken }
+	rs.deferred.exec = func(rueidis.Commands, map[string]string) error { return broken }
 	if err := dmMoney.MoneyCheckpoint("1"); !errors.Is(err, broken) {
 		t.Fatalf("checkpoint: %v, want %v", err, broken)
 	}
@@ -575,5 +575,81 @@ func TestABatchHoldsTheLocksOfEveryDebitInIt(t *testing.T) {
 	}
 	if p := mainOf(t, dmMoney, "cgrates.org:2001"); p != 994 {
 		t.Fatalf("parent %v, want 994", p)
+	}
+}
+
+// A checkpoint is stored whole or not at all: a write Redis refuses while running the transaction (a key of another
+// type) stores nothing, the position included, so a restart replays from the last whole checkpoint.
+func TestACheckpointRedisRefusesPartlyStoresNothing(t *testing.T) {
+	rs, dmMoney := deferredDM(t, time.Minute)
+	before, version := stored(t, rs)
+	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil {
+		t.Fatal(err)
+	}
+	other := redisOnly(t)
+	if err := other.Cmd(nil, "SET", redisMoneyRecentKey, "not a sorted set"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dmMoney.MoneyCheckpoint("1"); err == nil {
+		t.Fatal("checkpoint stored over a key of another type")
+	}
+	if pos, err := other.MoneyCheckpointPosition(); err != nil || pos != "0" {
+		t.Fatalf("position %q (%v), want 0", pos, err)
+	}
+	if after, v := stored(t, rs); after != before || v != version {
+		t.Fatalf("account stored by a refused checkpoint: version %s, was %s", v, version)
+	}
+	if recorded(t, rs, "c1/l1") {
+		t.Fatal("record stored by a refused checkpoint")
+	}
+	if err := other.Cmd(nil, "DEL", redisMoneyRecentKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := dmMoney.MoneyCheckpoint("1"); err != nil { // nothing lost: the next checkpoint stores it
+		t.Fatal(err)
+	}
+	if !recorded(t, rs, "c1/l1") {
+		t.Fatal("record not stored once the key is right")
+	}
+}
+
+// An allowance changed in place by a checkpoint must still be a hash: one of another type refuses the whole
+// checkpoint, its debit's account and position included.
+func TestACheckpointOverAnAllowanceOfAnotherTypeStoresNothing(t *testing.T) {
+	rs, _ := allowanceDM(t)
+	if err := rs.deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	claim := debit("g1", 0)
+	claim.Allowances = []*AllowanceStep{{Op: AllowanceClaim, UsageID: "c1", ProfileIDs: []string{"seconds", "credit"},
+		UnitsOf: map[string]float64{"seconds": 60, "credit": credits(5)}}}
+	if _, err := DebitAmount(claim, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dm.MoneyCheckpoint("1"); err != nil {
+		t.Fatal(err)
+	}
+	before, version := stored(t, rs)
+	final := debit("u1", 3)
+	final.Allowances = []*AllowanceStep{{Op: AllowanceFinal, UsageID: "c1", ProfileIDs: []string{"seconds", "credit"},
+		UnitsOf: map[string]float64{"seconds": 70, "credit": credits(3)}}}
+	if _, err := DebitAmount(final, nil); err != nil {
+		t.Fatal(err)
+	}
+	plain := redisOnly(t)
+	if err := plain.Cmd(nil, "SET", utils.ResourcesPrefix+"cgrates.org:seconds", "not a hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dm.MoneyCheckpoint("2"); err == nil {
+		t.Fatal("checkpoint stored over an allowance of another type")
+	}
+	if pos, err := plain.MoneyCheckpointPosition(); err != nil || pos != "1" {
+		t.Fatalf("position %q (%v), want 1", pos, err)
+	}
+	if after, v := stored(t, rs); after != before || v != version {
+		t.Fatalf("account stored by a refused checkpoint: version %s, was %s", v, version)
+	}
+	if recorded(t, rs, "u1") {
+		t.Fatal("record stored by a refused checkpoint")
 	}
 }

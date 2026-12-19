@@ -144,6 +144,22 @@ type ResourceUsage struct {
 	ID         string // Unique identifier of this ResourceUsage, Eg: FreeSWITCH UUID
 	ExpiryTime time.Time
 	Units      float64 // Number of units used
+	// Covered is what the claim's holder reported used so far, in units (cumulative: a lower one changes nothing),
+	// and Captured what captures posted against the claim: Covered past Captured is the claim's liability, used and
+	// not posted yet, which a claim again keeps (RFC 8506 update: the used part is settled, never freed); the rest
+	// of Units is authorization, what is permitted and not used. Settling is a claim its final let go of all but
+	// its liability: it goes once that is posted.
+	Covered  float64 `json:",omitempty"`
+	Captured float64 `json:",omitempty"`
+	Settling bool    `json:",omitempty"`
+}
+
+// liability is what the claim holds for use reported and not posted yet: never more than it holds.
+func (ru *ResourceUsage) liability() float64 {
+	if ru == nil {
+		return 0
+	}
+	return math.Min(math.Max(ru.Covered-ru.Captured, 0), ru.Units)
 }
 
 // TenantID returns the concatenated key between tenant and ID
@@ -621,7 +637,7 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 		}
 		used := r.TotalUsage()
 		if own, has := r.Usages[ru.ID]; has {
-			used -= own.Units
+			used -= own.Units - own.liability() // the liability stays held: only the authorization is replaced
 		}
 		limit := r.rPrf.Limit
 		if r.rPrf.Ledger {
@@ -646,11 +662,13 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 		return msg, nil
 	}
 	for i, r := range rs {
-		if _, has := r.Usages[ru.ID]; has {
-			r.clearUsage(ru.ID) // errors only when the ID is not there
-		}
 		own := ru.Clone()
 		own.Units = unitsOf[r.rPrf.ID]
+		if was, has := r.Usages[ru.ID]; has {
+			own.Units += was.liability()
+			own.Covered, own.Captured = was.Covered, was.Captured
+			r.clearUsage(ru.ID) // errors only when the ID is not there
+		}
 		if err := r.recordUsage(own); err != nil {
 			for _, done := range rs[:i] {
 				done.clearUsage(ru.ID) // best effort, as Resources.recordUsage
@@ -691,7 +709,7 @@ func (rs Resources) largestFit(id string, perUnit map[string]float64, upTo float
 		}
 		used := r.TotalUsage()
 		if own, has := r.Usages[id]; has {
-			used -= own.Units
+			used -= own.Units - own.liability() // the liability stays held: only the authorization is replaced
 		}
 		room := math.Max(limit-used, 0)
 		fit := math.Floor(room / f)
@@ -721,7 +739,7 @@ func (rs Resources) firstFull(id string, unitsOf map[string]float64, labels util
 		}
 		used := r.TotalUsage()
 		if own, has := r.Usages[id]; has {
-			used -= own.Units
+			used -= own.Units - own.liability()
 		}
 		if limit != -1 && limit < used+unitsOf[r.rPrf.ID] {
 			return r.rPrf.ID
@@ -775,6 +793,15 @@ func wholeUnits(unitsOf map[string]float64) error {
 // resource back as it was, for a capture whose store failed.
 func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool) (excess map[string]float64,
 	undo func(), err error) {
+	return rs.captureCovered(ruID, unitsOf, nil, final)
+}
+
+// captureCovered is capture, the claim's Covered first raised to covered (by profile ID; a lower one changes
+// nothing): the capture posts against the claim's liability first, then its authorization. A final keeps the
+// liability left (Settling, its expiry the resource's TTL) and lets the authorization go; a settling claim goes
+// once nothing of it is held.
+func (rs Resources) captureCovered(ruID string, unitsOf, covered map[string]float64, final bool) (
+	excess map[string]float64, undo func(), err error) {
 	for _, r := range rs {
 		if r.rPrf == nil {
 			return nil, nil, fmt.Errorf("empty configuration for resourceID: %s", r.TenantID())
@@ -787,18 +814,15 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 	type was struct {
 		r      *Resource
 		posted float64
-		ru     *ResourceUsage // nil: the resource did not hold the usage
-		units  float64
+		ru     *ResourceUsage // as it was; nil: the resource did not hold the usage
 	}
 	before := make([]was, 0, len(rs))
+	now := time.Now()
 	for _, r := range rs {
 		r.removeExpiredUnits()
 		used := unitsOf[r.rPrf.ID]
 		ru := r.Usages[ruID]
-		before = append(before, was{r: r, posted: r.Posted, ru: ru})
-		if ru != nil {
-			before[len(before)-1].units = ru.Units
-		}
+		before = append(before, was{r: r, posted: r.Posted, ru: ru.Clone()})
 		if !r.rPrf.Ledger && used != 0 { // a ledger's use is the debit, already in the balance its limit is
 			r.Posted += used
 			r.headChanged = true
@@ -818,16 +842,22 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 		if ru == nil {
 			continue
 		}
+		left := *ru
+		left.Units -= taken
+		left.Captured += used
+		left.Covered = math.Max(left.Covered, covered[r.rPrf.ID])
 		if final {
-			r.clearUsage(ruID) // errors only when the ID is not there
+			left.Units, left.Settling = left.liability(), true
+			if r.ttl != nil && *r.ttl > 0 {
+				left.ExpiryTime = now.Add(*r.ttl)
+			}
+		}
+		if left == *ru {
 			continue
 		}
-		if taken != 0 {
-			ru.Units -= taken
-			if r.tUsage != nil {
-				*r.tUsage -= taken
-			}
-			r.touch(ruID)
+		r.clearUsage(ruID) // errors only when the ID is not there
+		if left.Units > 0 || !left.Settling {
+			r.putUsage(&left)
 		}
 	}
 	return excess, func() {
@@ -837,11 +867,25 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 				w.r.clearUsage(ruID) // errors only when the ID is not there
 			}
 			if w.ru != nil {
-				w.ru.Units = w.units
 				w.r.putUsage(w.ru)
 			}
 		}
 	}, nil
+}
+
+// held is what each resource holds under the usage ruID now, and how much of it is liability, by profile ID.
+func (rs Resources) held(ruID string) (held, liability map[string]float64) {
+	for _, r := range rs {
+		ru := r.Usages[ruID]
+		if ru == nil {
+			continue
+		}
+		if held == nil {
+			held, liability = make(map[string]float64), make(map[string]float64)
+		}
+		held[r.rPrf.ID], liability[r.rPrf.ID] = ru.Units, ru.liability()
+	}
+	return held, liability
 }
 
 // posted is what each resource a capture posted on (unitsOf) holds posted now; a ledger's use is the debit, so it

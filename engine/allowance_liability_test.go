@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package engine
+
+import (
+	"testing"
+	"time"
+)
+
+// credit is one resource of limit 75 holding nothing: a call's credit in whole units.
+func credit() Resources {
+	return Resources{&Resource{Tenant: "t", ID: "credit", Usages: map[string]*ResourceUsage{},
+		rPrf: &ResourceProfile{Tenant: "t", ID: "credit", Limit: 75, Weight: 10}}}
+}
+
+func applied(t *testing.T, rs Resources, s *AllowanceStep) *AllowanceDone {
+	t.Helper()
+	if err := s.check(); err != nil {
+		t.Fatal(err)
+	}
+	done, _, err := applyStep(rs, s, "t", "t:acc", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return done
+}
+
+func claimAgain(upTo float64, covered float64) *AllowanceStep {
+	s := &AllowanceStep{Op: AllowanceClaim, UsageID: "call/c1", ProfileIDs: []string{"credit"},
+		UnitsOf: map[string]float64{"credit": 1}, UpTo: upTo}
+	if covered != 0 {
+		s.Covered = map[string]float64{"credit": covered}
+	}
+	return s
+}
+
+func postOnClaim(units float64, final bool) *AllowanceStep {
+	op := AllowanceCapture
+	if final {
+		op = AllowanceFinal
+	}
+	return &AllowanceStep{Op: op, UsageID: "call/c1", ProfileIDs: []string{"credit"},
+		UnitsOf: map[string]float64{"credit": units}}
+}
+
+// A renewal keeps what the call reported used and nothing posted yet (its liability) and claims the next grant on
+// top: 75 credits, a grant of 60, a renewal after 30 used and not yet posted grants 45, not 60 (RFC 8506 update,
+// Stripe multicapture: authorization and captures apart).
+func TestARenewalKeepsTheCallsUnpostedUse(t *testing.T) {
+	rs := credit()
+	if got := applied(t, rs, claimAgain(60, 0)).Granted; got != 60 {
+		t.Fatalf("first grant %v, want 60", got)
+	}
+	if got := applied(t, rs, claimAgain(60, 30)).Granted; got != 45 {
+		t.Fatalf("renewal after 30 used and unposted granted %v, want 45", got)
+	}
+	if got := rs[0].TotalUsage(); got != 75 {
+		t.Fatalf("held %v, want 75 (30 liability + 45 authorized)", got)
+	}
+}
+
+// A capture settles the liability first; what it posts past the liability comes out of the authorization, and the
+// capture tells what the claim still holds and how much of it is liability, so the caller sees an authorization no
+// longer covered: actual use 40 against 30 estimated leaves 35 for 45 authorized.
+func TestACaptureTellsWhatTheClaimStillCovers(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(60, 0))
+	applied(t, rs, claimAgain(60, 30))
+	done := applied(t, rs, postOnClaim(40, false))
+	if done.Held["credit"] != 35 || done.Liability["credit"] != 0 {
+		t.Fatalf("held %v liability %v, want 35 and 0", done.Held, done.Liability)
+	}
+	if len(done.Excess) != 0 {
+		t.Fatalf("excess %v, want none: the claim held it", done.Excess)
+	}
+}
+
+// Reports are cumulative: one older or repeated never lowers what the claim keeps.
+func TestAnOlderReportChangesNothing(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(30, 0))
+	applied(t, rs, claimAgain(30, 20))
+	if got := applied(t, rs, claimAgain(30, 10)).Granted; got != 30 {
+		t.Fatalf("renewal with an older report granted %v, want 30 (20 kept of 75)", got)
+	}
+	if got := rs[0].TotalUsage(); got != 50 {
+		t.Fatalf("held %v, want 50: 20 kept + 30", got)
+	}
+}
+
+// A final lets the authorization go at once and keeps the liability until it is posted: late lines settle it and
+// the claim goes when nothing is owed.
+func TestAFinalKeepsTheLiabilityUntilItIsPosted(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(60, 0))
+	ttl := time.Minute
+	final := postOnClaim(0, true)
+	final.Covered, final.TTL = map[string]float64{"credit": 50}, &ttl
+	done := applied(t, rs, final)
+	if done.Held["credit"] != 50 || done.Liability["credit"] != 50 {
+		t.Fatalf("after the final held %v liability %v, want 50 and 50", done.Held, done.Liability)
+	}
+	if got := rs[0].TotalUsage(); got != 50 {
+		t.Fatalf("held %v, want 50", got)
+	}
+	if got := applied(t, rs, postOnClaim(30, false)).Held["credit"]; got != 20 {
+		t.Fatalf("held %v after 30 posted, want 20", got)
+	}
+	applied(t, rs, postOnClaim(20, false))
+	if _, has := rs[0].Usages["call/c1"]; has {
+		t.Fatalf("claim kept after its liability was posted: %+v", rs[0].Usages["call/c1"])
+	}
+}

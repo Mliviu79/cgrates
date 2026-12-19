@@ -56,6 +56,11 @@ type AllowanceStep struct {
 	// while the record is there the repeat is answered from it, as any repeat.
 	Admitted bool
 	Granted  float64
+	// Covered is what the claim's holder reported used so far, whole units by profile ID (cumulative: lower than the
+	// claim's changes nothing), on a claim, a capture or a final of a claim held already. What it covers that no
+	// capture posted yet is the claim's liability: a claim again keeps it and replaces only the authorization, a
+	// capture posts against it first, a final keeps it until it is posted (Settling).
+	Covered map[string]float64
 }
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
@@ -71,6 +76,10 @@ type AllowanceDone struct {
 	Posted map[string]float64 `json:",omitempty"`
 	// Granted is the quantity an UpTo claim took.
 	Granted float64 `json:",omitempty"`
+	// Held is what the claim holds on each profile once a capture or a final posted, and Liability how much of it is
+	// liability (AllowanceStep.Covered): Held less Liability is what still covers the authorization.
+	Held      map[string]float64 `json:",omitempty"`
+	Liability map[string]float64 `json:",omitempty"`
 }
 
 // check refuses a step that cannot be applied, before anything is locked.
@@ -97,6 +106,19 @@ func (s *AllowanceStep) check() error {
 		wholeUnits(map[string]float64{"Granted": s.Granted}) != nil) {
 		return fmt.Errorf("%w: Granted %v is the whole quantity, at most UpTo, an admitted UpTo claim granted",
 			utils.ErrInvalidAmount, s.Granted)
+	}
+	if len(s.Covered) != 0 {
+		if s.Op == AllowanceRelease {
+			return fmt.Errorf("%w: a release covers nothing", utils.ErrInvalidAmount)
+		}
+		if err := wholeUnits(s.Covered); err != nil {
+			return err
+		}
+		for id, units := range s.Covered {
+			if units < 0 {
+				return fmt.Errorf("%w: covered units %v for resource %s", utils.ErrInvalidAmount, units, id)
+			}
+		}
 	}
 	if s.UsageID == utils.EmptyString || len(s.ProfileIDs) == 0 {
 		return utils.NewErrMandatoryIeMissing("UsageID", "ProfileIDs")
@@ -135,6 +157,9 @@ func (s *AllowanceStep) content() []string {
 	out = append(out, slices.Sorted(slices.Values(s.Labels))...)
 	for _, id := range slices.Sorted(maps.Keys(s.Expect)) {
 		out = append(out, "expect", id, strconv.FormatFloat(s.Expect[id], 'g', -1, 64))
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.Covered)) {
+		out = append(out, "covered", id, strconv.FormatFloat(s.Covered[id], 'g', -1, 64))
 	}
 	return out
 }
@@ -358,7 +383,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			}
 			r.ledgerLimit = &limit
 		}
-		if s.Op == AllowanceClaim && s.TTL != nil && *s.TTL != 0 {
+		if (s.Op == AllowanceClaim || s.Op == AllowanceFinal) && s.TTL != nil && *s.TTL != 0 {
 			r.ttl = s.TTL
 		}
 	}
@@ -370,6 +395,21 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 	switch s.Op {
 	case AllowanceClaim:
 		restore := rs.keepUsage(s.UsageID)
+		var uncover []func() // a refused claim leaves the usages as they were, Covered too
+		for _, r := range rs { // what was reported used stays held: the claim replaces only the authorization
+			if ru := r.Usages[s.UsageID]; ru != nil && s.Covered[r.rPrf.ID] > ru.Covered {
+				raised := *ru
+				raised.Covered = s.Covered[r.rPrf.ID]
+				r.Usages[s.UsageID] = &raised
+				uncover = append(uncover, func() { r.Usages[s.UsageID] = ru })
+			}
+		}
+		refused := func(err error) (*AllowanceDone, func(), error) {
+			for _, u := range uncover {
+				u()
+			}
+			return nil, nil, err
+		}
 		var labels utils.StringSet
 		if s.Labels != nil {
 			labels = utils.NewStringSet(s.Labels)
@@ -380,7 +420,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			if s.Admitted {
 				granted = s.Granted
 			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
-				return nil, nil, err
+				return refused(err)
 			}
 			unitsOf = make(map[string]float64, len(s.UnitsOf))
 			for id, f := range s.UnitsOf {
@@ -393,10 +433,10 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		}
 		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, unitsOf, false, allowed)
 		if err == utils.ErrResourceUnavailable {
-			return nil, nil, &unavailable{id: rs.firstFull(s.UsageID, unitsOf, labels)}
+			return refused(&unavailable{id: rs.firstFull(s.UsageID, unitsOf, labels)})
 		}
 		if err != nil {
-			return nil, nil, err
+			return refused(err)
 		}
 		switch {
 		case labels == nil:
@@ -413,11 +453,13 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 				return nil, nil, &errPostedChanged{id: r.rPrf.ID, posted: r.Posted}
 			}
 		}
-		excess, undo, err := rs.capture(s.UsageID, s.UnitsOf, s.Op == AllowanceFinal)
+		excess, undo, err := rs.captureCovered(s.UsageID, s.UnitsOf, s.Covered, s.Op == AllowanceFinal)
 		if err != nil {
 			return nil, nil, err
 		}
-		return &AllowanceDone{Excess: excess, Posted: rs.posted(s.UnitsOf)}, undo, nil
+		held, liability := rs.held(s.UsageID)
+		return &AllowanceDone{Excess: excess, Posted: rs.posted(s.UnitsOf), Held: held, Liability: liability},
+			undo, nil
 	default: // AllowanceRelease
 		restore := rs.keepUsage(s.UsageID)
 		for _, r := range rs {

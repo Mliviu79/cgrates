@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/cgrates/cgrates/guardian"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -688,5 +689,80 @@ func TestACheckpointAskedOfAnEarlierEngineStoresNothing(t *testing.T) {
 	}
 	if pos, err := dmAfter.MoneyCheckpointPosition(); err != nil || pos != "2" {
 		t.Fatalf("position %q (%v), want 2", pos, err)
+	}
+}
+
+// A repeat arriving after its record left memory (stored and past the window) is answered from the record Redis
+// keeps, child and parent each charged once; so is one after a restart (A55). Within half the window of its request
+// memory alone answers: Redis is not read for a request that cannot have left memory.
+func TestARepeatPastTheWindowIsAnsweredFromRedis(t *testing.T) {
+	const window = 150 * time.Millisecond
+	rs, _ := legsDM(t)
+	if err := rs.deferMoney(window); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	charge := func() AmountDebit {
+		d := unfenced(legDebit("l1", 2, 1.5, "", "", nil))
+		d.At = at
+		return d
+	}
+	child := func() float64 {
+		var sum float64
+		for _, v := range amountBalances(t, dm) {
+			sum += v
+		}
+		return math.Round(sum*1e6) / 1e6
+	}
+	before := child()
+	if got, err := DebitAmount(charge(), nil); err != nil || !got.Fresh {
+		t.Fatalf("first: %+v, %v", got, err)
+	}
+	once := child()
+	if before-once != 2 || parentMain(t) != 2.5 {
+		t.Fatalf("first took %v from the child, parent left %v; want 2 and 2.5", before-once, parentMain(t))
+	}
+	if err := dm.MoneyCheckpoint("1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * window)
+	again, err := DebitAmount(charge(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Fresh || len(again.Legs) != 1 || again.Legs[0].Cost != 1.5 {
+		t.Fatalf("repeat past the window answered %+v, want the record's answer", again)
+	}
+	if c := child(); c != once || parentMain(t) != 2.5 {
+		t.Fatalf("child %v, parent %v past the window; want %v and 2.5, each taken once", c, parentMain(t), once)
+	}
+	if err := dm.MoneyCheckpoint("2"); err != nil {
+		t.Fatal(err)
+	}
+	restarted(t, window)
+	after, err := DebitAmount(charge(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Fresh || len(after.Legs) != 1 {
+		t.Fatalf("repeat after a restart answered %+v, want the record's answer", after)
+	}
+	if c := child(); c != once || parentMain(t) != 2.5 {
+		t.Fatalf("child %v, parent %v after a restart; want %v and 2.5", c, parentMain(t), once)
+	}
+}
+
+// A request within half the window of its time is known new by memory alone: no record read from Redis.
+func TestARecentRequestIsNeverLookedUpInRedis(t *testing.T) {
+	d := &deferredMoney{window: time.Hour}
+	now := time.Now()
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{{now, false}, {now.Add(-29 * time.Minute), false}, {now.Add(-30 * time.Minute), true},
+		{now.Add(-2 * time.Hour), true}, {time.Time{}, true}, {now.Add(time.Minute), false}} {
+		if got := d.mayPredate(c.at, now); got != c.want {
+			t.Errorf("a request at %v: may predate %v, want %v", now.Sub(c.at), got, c.want)
+		}
 	}
 }

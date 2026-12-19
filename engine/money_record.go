@@ -48,6 +48,7 @@ type MoneyRecord struct {
 	condition *MoneyCondition // checked and written with it (DebitAmount's Condition); not stored
 	resources Resources       // the allowances an AllowanceStep changed, written with it; not stored
 	fence     moneyFence      // the fence its write must pass; not stored
+	at        time.Time       // its request's own time (moneyRequest.at); not stored
 	// unchanged are the accounts the request read but did not change (a debit of nothing): their versions are
 	// checked with the write, so a request judged on a stale account is still refused, but they are not rewritten;
 	// not stored
@@ -155,6 +156,9 @@ func (rec *MoneyRecord) verified() error {
 type moneyRequest struct {
 	Key, Hash string
 	fence     moneyFence
+	// at is the request's own time, when it has one (AmountDebit.At): its record is stored no earlier, which tells a
+	// store that keeps recent records in memory how far back it must look (deferredMoney). Zero: no time known.
+	at time.Time
 }
 
 // moneyRequestOf names one charging request of cd for its money record. Its id is the account, the method, the
@@ -239,7 +243,7 @@ func (rec *MoneyRecord) sameRequest(req moneyRequest) error {
 // recordOf returns the record of an earlier request with req's id when it holds req's content, nil when there is
 // none, and an error wrapping utils.ErrIDReused when the id was used for other content.
 func (dm *DataManager) recordOf(req moneyRequest) (*MoneyRecord, error) {
-	rec, err := dm.GetMoneyRecord(req.Key)
+	rec, err := dm.moneyRecord(req)
 	if err == utils.ErrNotFound {
 		return nil, nil
 	}
@@ -277,11 +281,25 @@ func (dm *DataManager) moneyWriter() (MoneyWriter, bool) {
 // GetMoneyRecord returns the record of an earlier request with this key. Without a MoneyWriter DataDB
 // nothing is recorded, so it always returns utils.ErrNotFound.
 func (dm *DataManager) GetMoneyRecord(key string) (*MoneyRecord, error) {
+	return dm.moneyRecord(moneyRequest{Key: key})
+}
+
+// timedMoneyReader is a MoneyWriter that finds a record by its key and the time of its request: one that keeps the
+// recent records in memory reads its store only for a request old enough to have left memory (deferredMoney).
+type timedMoneyReader interface {
+	GetMoneyRecordAtDrv(key string, at time.Time) (*MoneyRecord, error)
+}
+
+// moneyRecord returns the record of an earlier request with req's key, or utils.ErrNotFound.
+func (dm *DataManager) moneyRecord(req moneyRequest) (*MoneyRecord, error) {
 	mw, ok := dm.moneyWriter()
-	if !ok || key == utils.EmptyString {
+	if !ok || req.Key == utils.EmptyString {
 		return nil, utils.ErrNotFound
 	}
-	return mw.GetMoneyRecordDrv(key)
+	if timed, ok := mw.(timedMoneyReader); ok {
+		return timed.GetMoneyRecordAtDrv(req.Key, req.at)
+	}
+	return mw.GetMoneyRecordDrv(req.Key)
 }
 
 // setAccountsForRequest stores the accounts one charging request changed. With a MoneyWriter DataDB they are

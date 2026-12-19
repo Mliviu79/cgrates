@@ -138,7 +138,7 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	}
 	req := moneyRequest{Key: amountKeyPrefix + utils.ConcatenatedKey(accIDs[0], d.Key),
 		Hash:  contentHash(amountContent(accIDs[0], d)...),
-		fence: fence}
+		fence: fence, at: d.At}
 	// every account's lock, in one order for every debit: two debits of the same accounts never wait on each other
 	lockIDs := make([]string, len(accIDs))
 	for i, id := range accIDs {
@@ -236,7 +236,7 @@ func debitAmountLocked(accIDs []string, d AmountDebit, req moneyRequest, fltrS *
 		return out, err
 	}
 	// anything else may be a repeat: one recorded is answered from its record, whatever the accounts are now
-	rec, rerr := dm.GetMoneyRecord(req.Key)
+	rec, rerr := dm.moneyRecord(req)
 	if rerr == utils.ErrNotFound {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 		spendable[accID] = spendableSteps(took[i].acc, d.Category, d.At)
 	}
 	rec := &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: took[0].cc, CreatedAt: time.Now(), fence: req.fence,
-		condition: d.Condition, Priced: priced, unchanged: unchanged}
+		at: req.at, condition: d.Condition, Priced: priced, unchanged: unchanged}
 	for _, t := range took[1:] {
 		rec.Legs = append(rec.Legs, t.cc)
 	}

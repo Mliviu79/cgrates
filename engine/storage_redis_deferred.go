@@ -268,6 +268,17 @@ func (d *deferredMoney) record(key string) (rec *MoneyRecord, data []byte, found
 	return d.recordLocked(key)
 }
 
+// mayPredate is whether a request at at may have its record stored and already out of memory by now: memory keeps a
+// record stored at s until s + window, and a request's record is never stored before the request (s >= at), so a
+// record memory does not know is surely absent only while now < at + window. The request's time is its sender's
+// clock, not this one: half the window is left for the clocks to differ, so a record is asked of Redis once its
+// request is older than half the window (a backlog that old pays one read per request; fresh traffic none). A request
+// of no known time may be any age. Records stored before this start are known from the index the checkpoints keep
+// (deferMoney).
+func (d *deferredMoney) mayPredate(at, now time.Time) bool {
+	return at.IsZero() || !now.Before(at.Add(d.window/2))
+}
+
 func (d *deferredMoney) recordLocked(key string) (*MoneyRecord, []byte, bool) {
 	if r, ok := d.pending.records[key]; ok {
 		return r.rec, nil, true
@@ -357,6 +368,16 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 			}
 			if _, _, found := d.record(rec.Key); found {
 				return utils.ErrExists
+			}
+			if d.mayPredate(rec.at, time.Now()) { // stored before memory's window: only Redis knows
+				n, err := rs.client.Do(context.Background(), rs.client.B().Exists().
+					Key(redisMoneyRecordPrefix+rec.Key).Build()).AsInt64()
+				if err != nil {
+					return err
+				}
+				if n != 0 {
+					return utils.ErrExists
+				}
 			}
 		}
 	}

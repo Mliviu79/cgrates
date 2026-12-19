@@ -40,6 +40,9 @@ func NewDataDBConn(dbType, host, port, name, user,
 		if err == nil {
 			d.(*RedisStorage).moneyRecordTTL = opts.RedisMoneyRecordTTL
 			err = d.(*RedisStorage).setMoneyConditionPrefixes(opts.RedisMoneyCondPrefixes)
+			if opts.RedisMoneyDeferred > 0 {
+				d.(*RedisStorage).deferMoney(opts.RedisMoneyDeferred)
+			}
 		}
 	case utils.MetaMongo:
 		d, err = NewMongoStorage(opts.MongoConnScheme, host, port, name, user, pass, marshaler, utils.DataDB, nil, opts.MongoQueryTimeout)

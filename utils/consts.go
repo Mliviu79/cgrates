@@ -2424,6 +2424,7 @@ const (
 	RedisMaxConnsCfg             = "redisMaxConns"
 	RedisMoneyRecordTTLCfg       = "redisMoneyRecordTTL"
 	RedisMoneyCondPrefixesCfg    = "redisMoneyConditionPrefixes"
+	RedisMoneyDeferredCfg        = "redisMoneyDeferred"
 	RedisConnectAttemptsCfg      = "redisConnectAttempts"
 	RedisSentinelNameCfg         = "redisSentinel"
 	RedisClusterCfg              = "redisCluster"

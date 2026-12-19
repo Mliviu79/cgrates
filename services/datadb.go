@@ -171,6 +171,7 @@ func (db *DataDBService) needsConnectionReload() bool {
 			db.oldDBCfg.Opts.RedisConnectTimeout != db.cfg.DataDbCfg().Opts.RedisConnectTimeout ||
 			db.oldDBCfg.Opts.RedisPoolPipelineWindow != db.cfg.DataDbCfg().Opts.RedisPoolPipelineWindow ||
 			db.oldDBCfg.Opts.RedisPoolPipelineLimit != db.cfg.DataDbCfg().Opts.RedisPoolPipelineLimit ||
+			db.oldDBCfg.Opts.RedisMoneyDeferred != db.cfg.DataDbCfg().Opts.RedisMoneyDeferred ||
 			!slices.Equal(db.oldDBCfg.Opts.RedisMoneyCondPrefixes, db.cfg.DataDbCfg().Opts.RedisMoneyCondPrefixes))
 }
 

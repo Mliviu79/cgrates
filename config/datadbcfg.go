@@ -40,8 +40,12 @@ type DataDBOpts struct {
 	// RedisMoneyCondPrefixes are the key prefixes outside the engine's own keys that a money write may also check
 	// and write in the same atomic step (engine.MoneyCondition); empty: none.
 	RedisMoneyCondPrefixes []string
-	MongoQueryTimeout      time.Duration
-	MongoConnScheme        string
+	// RedisMoneyDeferred, when not 0, keeps the money writes in memory until a money checkpoint stores them in one
+	// transaction with the position it covers (engine deferredMoney), and is how long a checkpointed money record is
+	// still answered from memory; 0 writes each in its request.
+	RedisMoneyDeferred time.Duration
+	MongoQueryTimeout  time.Duration
+	MongoConnScheme    string
 }
 
 // DataDbCfg Database config
@@ -132,6 +136,11 @@ func (dbOpts *DataDBOpts) loadFromJSONCfg(jsnCfg *DBOptsJson) (err error) {
 		dbOpts.RedisMoneyCondPrefixes = nil // none, as when not set
 		if len(*jsnCfg.RedisMoneyCondPrefixes) != 0 {
 			dbOpts.RedisMoneyCondPrefixes = slices.Clone(*jsnCfg.RedisMoneyCondPrefixes)
+		}
+	}
+	if jsnCfg.RedisMoneyDeferred != nil {
+		if dbOpts.RedisMoneyDeferred, err = utils.ParseDurationWithNanosecs(*jsnCfg.RedisMoneyDeferred); err != nil {
+			return
 		}
 	}
 	if jsnCfg.RedisMoneyRecordTTL != nil {
@@ -276,6 +285,7 @@ func (dbOpts *DataDBOpts) Clone() *DataDBOpts {
 		RedisCACertificate:        dbOpts.RedisCACertificate,
 		RedisMoneyRecordTTL:       dbOpts.RedisMoneyRecordTTL,
 		RedisMoneyCondPrefixes:    slices.Clone(dbOpts.RedisMoneyCondPrefixes),
+		RedisMoneyDeferred:        dbOpts.RedisMoneyDeferred,
 		MongoQueryTimeout:         dbOpts.MongoQueryTimeout,
 		MongoConnScheme:           dbOpts.MongoConnScheme,
 	}
@@ -337,6 +347,7 @@ func (dbcfg *DataDbCfg) AsMapInterface() (mp map[string]any) {
 		utils.RedisCACertificate:           dbcfg.Opts.RedisCACertificate,
 		utils.RedisMoneyRecordTTLCfg:       dbcfg.Opts.RedisMoneyRecordTTL.String(),
 		utils.RedisMoneyCondPrefixesCfg:    append([]string{}, dbcfg.Opts.RedisMoneyCondPrefixes...),
+		utils.RedisMoneyDeferredCfg:        dbcfg.Opts.RedisMoneyDeferred.String(),
 		utils.MongoQueryTimeoutCfg:         dbcfg.Opts.MongoQueryTimeout.String(),
 		utils.MongoConnSchemeCfg:           dbcfg.Opts.MongoConnScheme,
 	}

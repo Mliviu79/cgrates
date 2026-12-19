@@ -22,11 +22,27 @@ const (
 )
 
 func (rs *RedisStorage) GetResourceDrv(tenant, id string) (*Resource, error) {
-	ctx := context.Background()
-	fields, err := rs.client.Do(ctx, rs.client.B().Hgetall().Key(utils.ResourcesPrefix+
-		utils.ConcatenatedKey(tenant, id)).Build()).AsStrMap()
-	if err != nil {
-		return nil, err
+	key := utils.ResourcesPrefix + utils.ConcatenatedKey(tenant, id)
+	var changes []*pendingResource
+	if rs.deferred != nil {
+		changes = rs.deferred.resource(key)
+	}
+	fields := map[string]string{}
+	if len(changes) == 0 || !changes[0].whole {
+		var err error
+		if fields, err = rs.client.Do(context.Background(), rs.client.B().Hgetall().Key(key).Build()).
+			AsStrMap(); err != nil {
+			return nil, err
+		}
+	}
+	for _, c := range changes { // what is not stored yet, on top of what is
+		if c.whole {
+			clear(fields)
+		}
+		maps.Copy(fields, c.set)
+		for f := range c.gone {
+			delete(fields, f)
+		}
 	}
 	head, has := fields[redisResourceField]
 	if !has {
@@ -119,6 +135,16 @@ func (rs *RedisStorage) SetResourceDrv(r *Resource) error { return rs.SetResourc
 // SetResourcesDrv writes resources as SetResourceDrv does, all in one MULTI: the resources one allocation matched
 // are stored together, in one round trip.
 func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
+	if rs.deferred != nil {
+		for _, r := range resources {
+			p, err := rs.pendingResourceOf(r)
+			if err != nil {
+				return err
+			}
+			rs.deferred.putResource(utils.ResourcesPrefix+r.TenantID(), p)
+		}
+		return nil
+	}
 	cmds := rueidis.Commands{rs.client.B().Multi().Build()}
 	for _, r := range resources {
 		key := utils.ResourcesPrefix + r.TenantID()

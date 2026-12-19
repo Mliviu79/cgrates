@@ -150,6 +150,7 @@ const CGRATES_CFG_JSON = `
 		"redisCACertificate":"",		// path to CA certificate (populate for self-signed certificate otherwise let it empty)
 		"redisMoneyRecordTTL": "0",		// how long a money record (the proof a charging request was applied) is kept: "0" keeps it for good
 		"redisMoneyConditionPrefixes": [],	// key prefixes outside the engine's own keys that a money write may also check and write in the same atomic step (a caller's own state, such as a billing holder's accumulations); empty: none
+		"redisMoneyDeferred": "0",		// "0": each money write goes to the DataDB in its request; a duration: money writes stay in memory until a money checkpoint (APIerSv1.MoneyCheckpoint) stores them in one transaction with the position of the caller's input they cover, and a checkpointed money record is answered from memory for that long
 		"mongoQueryTimeout":"10s",		// timeout for query when mongo is used
 		"mongoConnScheme": "mongodb"		// scheme for MongoDB connection <mongodb|mongodb+srv>
 	}

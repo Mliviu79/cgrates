@@ -116,6 +116,9 @@ return 'OK'
 
 // SetAccountsWithRecordDrv implements MoneyWriter with one Lua script.
 func (rs *RedisStorage) SetAccountsWithRecordDrv(accs []*Account, rec *MoneyRecord) error {
+	if rs.deferred != nil {
+		return rs.moneyWriteDeferred(accs, rec)
+	}
 	keys := []string{redisMoneyRecordPrefix, redisMoneyRecordPrefix}
 	args := []string{utils.EmptyString}
 	var fence moneyFence
@@ -221,11 +224,21 @@ func appendMoneyCondition(keys, args []string, c *MoneyCondition) ([]string, []s
 	return keys, args, len(index)
 }
 
-// GetMoneyRecordDrv implements MoneyWriter.
+// GetMoneyRecordDrv implements MoneyWriter. With deferred money writes a record is looked for in memory, and in Redis
+// only for the window after the start: a repeat reaches the engine within the window after its request (deferredMoney).
 func (rs *RedisStorage) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
 	var values []byte
-	if err := rs.Cmd(&values, redis_GET, redisMoneyRecordPrefix+key); err != nil {
-		return nil, err
+	if d := rs.deferred; d != nil {
+		data, found := d.record(key)
+		if !found && !d.inStartWindow() {
+			return nil, utils.ErrNotFound
+		}
+		values = data
+	}
+	if values == nil {
+		if err := rs.Cmd(&values, redis_GET, redisMoneyRecordPrefix+key); err != nil {
+			return nil, err
+		}
 	}
 	if len(values) == 0 {
 		return nil, utils.ErrNotFound

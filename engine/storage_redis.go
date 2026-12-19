@@ -32,6 +32,9 @@ type RedisStorage struct {
 	moneyRecordTTL time.Duration
 	// moneyCondPrefixes are the key prefixes a money write may also check and write (see MoneyCondition).
 	moneyCondPrefixes []string
+	// deferred keeps the money writes in memory until a checkpoint (data_db.opts.redisMoneyDeferred); nil: each is
+	// written in its request
+	deferred *deferredMoney
 }
 
 // Redis commands
@@ -452,6 +455,9 @@ func (rs *RedisStorage) Close() {
 }
 
 func (rs *RedisStorage) Flush(ignore string) error {
+	if rs.deferred != nil {
+		rs.deferred.reset()
+	}
 	return rs.Cmd(nil, redis_FLUSHDB)
 }
 
@@ -825,10 +831,16 @@ func (rs *RedisStorage) RemoveSharedGroupDrv(id string) (err error) {
 }
 
 func (rs *RedisStorage) GetAccountDrv(key string) (ub *Account, err error) {
-	values, version, err := rs.getAccountAndVersion(key) // in one read, so the version belongs to the account
-	if err != nil {
+	var values []byte
+	var version int64
+	if a, found := rs.deferredAccount(key); found {
+		values, version = a.data, a.version
+	} else if values, version, err = rs.getAccountAndVersion(key); err != nil { // in one read: the version is the account's
 		return
-	} else if len(values) == 0 {
+	} else if rs.deferred != nil {
+		rs.deferred.learn(key, version)
+	}
+	if len(values) == 0 {
 		err = utils.ErrNotFound
 		return
 	}
@@ -846,6 +858,10 @@ func (rs *RedisStorage) SetAccountDrv(acc *Account) (err error) {
 	if result, err = rs.ms.Marshal(acc); err != nil {
 		return
 	}
+	if rs.deferred != nil {
+		rs.deferred.putAccount(acc.ID, result, acc.Version)
+		return nil
+	}
 	if err = rs.Cmd(nil, redis_SET, utils.AccountPrefix+acc.ID, string(result)); err != nil {
 		return
 	}
@@ -853,6 +869,10 @@ func (rs *RedisStorage) SetAccountDrv(acc *Account) (err error) {
 }
 
 func (rs *RedisStorage) RemoveAccountDrv(key string) (err error) {
+	if rs.deferred != nil {
+		rs.deferred.removeAccount(key)
+		return nil
+	}
 	return rs.Cmd(nil, redis_DEL, utils.AccountPrefix+key, redisAccountVersionPrefix+key)
 }
 
@@ -1096,6 +1116,11 @@ func (rs *RedisStorage) RemoveResourceProfileDrv(tenant, id string) (err error) 
 }
 
 func (rs *RedisStorage) RemoveResourceDrv(tenant, id string) (err error) {
+	if rs.deferred != nil {
+		rs.deferred.putResource(utils.ResourcesPrefix+utils.ConcatenatedKey(tenant, id),
+			&pendingResource{whole: true, set: map[string]string{}, gone: map[string]bool{}})
+		return nil
+	}
 	return rs.Cmd(nil, redis_DEL, utils.ResourcesPrefix+utils.ConcatenatedKey(tenant, id))
 }
 

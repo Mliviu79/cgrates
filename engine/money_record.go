@@ -268,3 +268,28 @@ func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) 
 	}
 	return nil
 }
+
+// moneyCheckpointer is a DataDB that keeps money writes in memory until a checkpoint (deferredMoney).
+type moneyCheckpointer interface {
+	MoneyCheckpoint(position string) error
+	MoneyCheckpointPosition() (string, error)
+}
+
+// MoneyCheckpoint stores the money writes kept in memory with position, the place in the caller's input they cover
+// (data_db.opts.redisMoneyDeferred).
+func (dm *DataManager) MoneyCheckpoint(position string) error {
+	c, ok := dm.dataDB.(moneyCheckpointer)
+	if !ok {
+		return fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
+	}
+	return c.MoneyCheckpoint(position)
+}
+
+// MoneyCheckpointPosition is the position the last money checkpoint stored; empty when none did.
+func (dm *DataManager) MoneyCheckpointPosition() (string, error) {
+	c, ok := dm.dataDB.(moneyCheckpointer)
+	if !ok {
+		return utils.EmptyString, fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
+	}
+	return c.MoneyCheckpointPosition()
+}

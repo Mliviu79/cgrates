@@ -510,6 +510,36 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	return nil
 }
 
+// MoneyCheckpoint stores the money writes the engine keeps in memory (data_db.opts.redisMoneyDeferred) in one
+// transaction with Position, the place in the caller's input they cover: after a crash the caller replays its input
+// from the position MoneyCheckpointPosition answers.
+func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyCheckpoint, reply *string) error {
+	if args.Position == utils.EmptyString {
+		return utils.NewErrMandatoryIeMissing("Position")
+	}
+	if err := apierSv1.DataManager.MoneyCheckpoint(args.Position); err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = utils.OK
+	return nil
+}
+
+// AttrMoneyCheckpoint is a MoneyCheckpoint request.
+type AttrMoneyCheckpoint struct {
+	Position string
+}
+
+// MoneyCheckpointPosition answers the position the last money checkpoint stored, empty when none did.
+func (apierSv1 *APIerSv1) MoneyCheckpointPosition(ctx *context.Context, _ *utils.TenantWithAPIOpts,
+	reply *string) error {
+	pos, err := apierSv1.DataManager.MoneyCheckpointPosition()
+	if err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = pos
+	return nil
+}
+
 // SetCalculation registers a calculation that debits price accumulated quantities with (engine.Calculation): a
 // version once registered is never changed.
 func (apierSv1 *APIerSv1) SetCalculation(ctx *context.Context, c *engine.Calculation, reply *string) error {

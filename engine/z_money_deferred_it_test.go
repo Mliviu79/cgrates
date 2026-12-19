@@ -752,6 +752,49 @@ func TestARepeatPastTheWindowIsAnsweredFromRedis(t *testing.T) {
 	}
 }
 
+// A request stamped ahead of the engine's clock is known new by memory until its time plus half the window, so
+// memory keeps its record that long, also after a restart, though the record was stored earlier.
+func TestARequestStampedAheadIsChargedOnce(t *testing.T) {
+	const window = 200 * time.Millisecond
+	rs, _ := legsDM(t)
+	if err := rs.deferMoney(window); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(time.Second) // the sender's clock runs ahead by more than half the window
+	charge := func() AmountDebit {
+		d := unfenced(legDebit("l1", 2, 1.5, "", "", nil))
+		d.At = at
+		return d
+	}
+	if got, err := DebitAmount(charge(), nil); err != nil || !got.Fresh {
+		t.Fatalf("first: %+v, %v", got, err)
+	}
+	if err := dm.MoneyCheckpoint("1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * window) // past the window since stored, before the request's time
+	again, err := DebitAmount(charge(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Fresh || parentMain(t) != 2.5 {
+		t.Fatalf("repeat past the window answered %+v, parent left %v; want the record's answer and 2.5", again,
+			parentMain(t))
+	}
+	if err := dm.MoneyCheckpoint("2"); err != nil {
+		t.Fatal(err)
+	}
+	restarted(t, window)
+	after, err := DebitAmount(charge(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Fresh || parentMain(t) != 2.5 {
+		t.Fatalf("repeat after a restart answered %+v, parent left %v; want the record's answer and 2.5", after,
+			parentMain(t))
+	}
+}
+
 // A request within half the window of its time is known new by memory alone: no record read from Redis.
 func TestARecentRequestIsNeverLookedUpInRedis(t *testing.T) {
 	d := &deferredMoney{window: time.Hour}

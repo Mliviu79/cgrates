@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -52,7 +53,7 @@ type deferredMoney struct {
 	flushing *moneyBatch // nil outside a checkpoint
 	versions map[string]int64
 	recent   map[string]recentRecord
-	expiring []recentKey // recent, oldest first: dropped from the front once their deadline passed
+	expiring recentDeadlines // recent by deadline: dropped once their deadline passed
 }
 
 // moneyBatch is what a checkpoint stores: each account as last written (nil data: removed), each money record, and
@@ -84,6 +85,32 @@ type recentRecord struct {
 type recentKey struct {
 	key   string
 	until time.Time
+}
+
+// recentDeadlines is a min-heap of recent records by deadline (container/heap). Deadlines are not in storing order:
+// a request stamped ahead of this clock keeps its record past its own window (recentUntil).
+type recentDeadlines []recentKey
+
+func (h recentDeadlines) Len() int           { return len(h) }
+func (h recentDeadlines) Less(i, j int) bool { return h[i].until.Before(h[j].until) }
+func (h recentDeadlines) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *recentDeadlines) Push(x any)        { *h = append(*h, x.(recentKey)) }
+func (h *recentDeadlines) Pop() any {
+	old := *h
+	last := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return last
+}
+
+// recentFrom is the time a record stored at stored for a request at at counts from: memory keeps it until that plus
+// the window. A request is known new by memory alone while now < at + window/2 (mayPredate), so a record stays in
+// memory at least that long: stored + window covers it when the request's time is not ahead of this clock by more
+// than half the window (stored >= at - window/2); a request stamped further ahead counts from at - window/2.
+func recentFrom(stored, at time.Time, window time.Duration) time.Time {
+	if from := at.Add(-window / 2); from.After(stored) {
+		return from
+	}
+	return stored
 }
 
 // pendingResource is what is still to be written of one resource's hash: with whole, the hash is replaced by set
@@ -151,10 +178,10 @@ func (rs *RedisStorage) deferMoney(window time.Duration) error {
 	if err != nil {
 		return err
 	}
-	for _, z := range stored { // by score: oldest first
+	for _, z := range stored { // by score: the time each counts from (recentFrom), oldest first
 		until := time.UnixMilli(int64(z.Score)).Add(window)
 		d.recent[z.Member] = recentRecord{until: until}
-		d.expiring = append(d.expiring, recentKey{key: z.Member, until: until})
+		d.expiring = append(d.expiring, recentKey{key: z.Member, until: until}) // sorted: already a heap
 	}
 	rs.deferred = d
 	return nil
@@ -485,7 +512,8 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 	batch := d.pending
 	d.pending, d.flushing = newMoneyBatch(), batch
 	d.mu.Unlock()
-	cmds, typed, recs, err := rs.checkpointCommands(batch, position)
+	stored := time.Now()
+	cmds, typed, recs, err := rs.checkpointCommands(batch, position, stored)
 	if err == nil {
 		err = d.exec(cmds, typed)
 	}
@@ -499,15 +527,15 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 		return err
 	}
 	for len(d.expiring) != 0 && !now.Before(d.expiring[0].until) {
-		if r, ok := d.recent[d.expiring[0].key]; ok && !now.Before(r.until) {
-			delete(d.recent, d.expiring[0].key)
+		gone := heap.Pop(&d.expiring).(recentKey)
+		if r, ok := d.recent[gone.key]; ok && !now.Before(r.until) {
+			delete(d.recent, gone.key)
 		}
-		d.expiring = d.expiring[1:]
 	}
-	until := now.Add(d.window)
-	for key := range batch.records { // in the index under now: by the deadline below
+	for key, r := range batch.records { // in the index under the same time: by the deadline below
+		until := recentFrom(stored, r.rec.at, d.window).Add(d.window)
 		d.recent[key] = recentRecord{data: recs[key], until: until}
-		d.expiring = append(d.expiring, recentKey{key: key, until: until})
+		heap.Push(&d.expiring, recentKey{key: key, until: until})
 	}
 	return nil
 }
@@ -515,7 +543,7 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 // checkpointCommands is the transaction that stores batch and position, the type each key it changes in place must
 // have (checkpointTx), and each record as stored. The accounts and records are encoded here, once each, outside every
 // lock: no one changes them once written.
-func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (rueidis.Commands,
+func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, stored time.Time) (rueidis.Commands,
 	map[string]string, map[string][]byte, error) {
 	b := rs.client.B()
 	typed := make(map[string]string)
@@ -569,13 +597,13 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (
 	}
 	if len(batch.records) != 0 {
 		typed[redisMoneyRecentKey] = "zset"
-		now := time.Now()
+		window := rs.deferred.window
 		add := b.Zadd().Key(redisMoneyRecentKey).ScoreMember()
-		for key := range batch.records {
-			add = add.ScoreMember(float64(now.UnixMilli()), key)
+		for key, r := range batch.records {
+			add = add.ScoreMember(float64(recentFrom(stored, r.rec.at, window).UnixMilli()), key)
 		}
 		cmds = append(cmds, add.Build(), b.Zremrangebyscore().Key(redisMoneyRecentKey).Min("-inf").
-			Max("("+strconv.FormatInt(now.Add(-rs.deferred.window).UnixMilli(), 10)).Build())
+			Max("("+strconv.FormatInt(stored.Add(-window).UnixMilli(), 10)).Build())
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
 	return cmds, typed, recs, nil

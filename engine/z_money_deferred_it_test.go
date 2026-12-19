@@ -21,7 +21,9 @@ func deferredDM(t *testing.T, window time.Duration) (*RedisStorage, *DataManager
 	t.Helper()
 	mw, dmMoney := newMoneyDM(t, utils.MetaRedis)
 	rs := mw.(*RedisStorage)
-	rs.deferMoney(window)
+	if err := rs.deferMoney(window); err != nil {
+		t.Fatal(err)
+	}
 	amountAccount(t, dmMoney)
 	if err := dmMoney.MoneyCheckpoint("0"); err != nil {
 		t.Fatal(err)
@@ -37,7 +39,9 @@ func restarted(t *testing.T, window time.Duration) (*RedisStorage, *DataManager)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs.deferMoney(window)
+	if err := rs.deferMoney(window); err != nil {
+		t.Fatal(err)
+	}
 	dropDebitAccounts()
 	dmMoney := NewDataManager(rs, dm.cacheCfg, nil)
 	prev := dm
@@ -162,7 +166,6 @@ func TestACheckpointedRepeatIsAnsweredFromMemory(t *testing.T) {
 	if err := dmMoney.MoneyCheckpoint("1"); err != nil {
 		t.Fatal(err)
 	}
-	rs.deferred.started = time.Now().Add(-time.Hour) // past the start's window: only memory answers
 	if err := rs.Cmd(nil, redis_DEL, redisMoneyRecordPrefix+debitKey("c1/l1")); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +259,9 @@ func redisOnly(t *testing.T) *RedisStorage {
 // while they are not stored yet (the resource left the cache) sees them.
 func TestADeferredAllowanceStepIsStoredWithItsDebit(t *testing.T) {
 	rs, rS := allowanceDM(t)
-	rs.deferMoney(time.Minute)
+	if err := rs.deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	if err := dm.MoneyCheckpoint("0"); err != nil {
 		t.Fatal(err)
 	}

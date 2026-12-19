@@ -224,13 +224,13 @@ func appendMoneyCondition(keys, args []string, c *MoneyCondition) ([]string, []s
 	return keys, args, len(index)
 }
 
-// GetMoneyRecordDrv implements MoneyWriter. With deferred money writes a record is looked for in memory, and in Redis
-// only for the window after the start: a repeat reaches the engine within the window after its request (deferredMoney).
+// GetMoneyRecordDrv implements MoneyWriter. With deferred money writes only a record memory knows is looked for: a
+// repeat reaches the engine within the window after its request (deferredMoney).
 func (rs *RedisStorage) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
 	var values []byte
 	if d := rs.deferred; d != nil {
 		data, found := d.record(key)
-		if !found && !d.inStartWindow() {
+		if !found {
 			return nil, utils.ErrNotFound
 		}
 		values = data

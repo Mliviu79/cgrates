@@ -15,8 +15,13 @@ import (
 	"github.com/redis/rueidis"
 )
 
-// redisMoneyCheckpointKey holds the position the last money checkpoint covers (MoneyCheckpoint).
-const redisMoneyCheckpointKey = "mnyckpt"
+const (
+	// redisMoneyCheckpointKey holds the position the last money checkpoint covers (MoneyCheckpoint).
+	redisMoneyCheckpointKey = "mnyckpt"
+	// redisMoneyRecentKey indexes the money records checkpoints stored, by when (Unix ms): a start loads those of
+	// the last window, so a repeat of one is known without asking Redis for every request.
+	redisMoneyRecentKey = "mnyrecent"
+)
 
 // deferredMoney keeps a Redis DataDB's money writes in memory until a checkpoint stores them, all in one transaction
 // together with the position of the caller's input it covers (data_db.opts.redisMoneyDeferred). It is the pattern of
@@ -29,11 +34,10 @@ const redisMoneyCheckpointKey = "mnyckpt"
 //
 // Memory holds only what is not stored yet (pending), what a checkpoint is storing (flushing), the current version
 // of each account this process read or wrote, and the money records stored within the last window, so a repeat
-// within it is answered without asking Redis. For the window after the start, a request whose record is not in
-// memory is also looked for in Redis: it may have been stored before the start.
+// within it is known without asking Redis: those stored before the start by key only (their content is read from
+// Redis when a repeat needs it), from the index each checkpoint keeps (redisMoneyRecentKey).
 type deferredMoney struct {
-	window  time.Duration
-	started time.Time
+	window time.Duration
 	// exec runs a checkpoint's transaction; the Redis client's own outside tests.
 	exec func(cmds rueidis.Commands) error
 
@@ -66,7 +70,7 @@ type pendingRecord struct {
 }
 
 type recentRecord struct {
-	data  []byte
+	data  []byte // nil: stored before the start, read from Redis
 	until time.Time
 }
 
@@ -128,11 +132,23 @@ func (b *moneyBatch) then(later *moneyBatch) {
 }
 
 // deferMoney keeps rs's money writes in memory until MoneyCheckpoint, a checkpointed record answering repeats from
-// memory for window.
-func (rs *RedisStorage) deferMoney(window time.Duration) {
-	rs.deferred = &deferredMoney{window: window, started: time.Now(), pending: newMoneyBatch(),
-		versions: map[string]int64{}, recent: map[string]recentRecord{},
-		exec: func(cmds rueidis.Commands) error { return execAll(rs.client, cmds) }}
+// memory for window; it loads the keys of the records stored within the last window.
+func (rs *RedisStorage) deferMoney(window time.Duration) error {
+	d := &deferredMoney{window: window, pending: newMoneyBatch(), versions: map[string]int64{},
+		recent: map[string]recentRecord{}, exec: func(cmds rueidis.Commands) error { return execAll(rs.client, cmds) }}
+	now := time.Now()
+	stored, err := rs.client.Do(context.Background(), rs.client.B().Zrangebyscore().Key(redisMoneyRecentKey).
+		Min(strconv.FormatInt(now.Add(-window).UnixMilli(), 10)).Max("+inf").Withscores().Build()).AsZScores()
+	if err != nil {
+		return err
+	}
+	for _, z := range stored { // by score: oldest first
+		until := time.UnixMilli(int64(z.Score)).Add(window)
+		d.recent[z.Member] = recentRecord{until: until}
+		d.expiring = append(d.expiring, recentKey{key: z.Member, until: until})
+	}
+	rs.deferred = d
+	return nil
 }
 
 // execAll runs cmds, a MULTI ... EXEC, and returns the first error of any of them.
@@ -154,9 +170,6 @@ func execAll(client rueidis.Client, cmds rueidis.Commands) error {
 	}
 	return nil
 }
-
-// inStartWindow is whether a record stored before the start may still be repeated.
-func (d *deferredMoney) inStartWindow() bool { return time.Since(d.started) < d.window }
 
 // account returns the account as last written while it is not stored yet; found false when Redis has its current
 // copy.
@@ -198,7 +211,8 @@ func (d *deferredMoney) knows(id string) bool {
 	return ok
 }
 
-// record returns a money record's stored form from memory; found false when memory does not have it.
+// record returns a money record's stored form from memory; found false when no record has key, data nil when
+// it was stored before the start (its content is in Redis).
 func (d *deferredMoney) record(key string) (data []byte, found bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -299,16 +313,6 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 			}
 			if _, found := d.record(rec.Key); found {
 				return utils.ErrExists
-			}
-			if d.inStartWindow() { // stored before the start, perhaps
-				n, err := rs.client.Do(context.Background(),
-					rs.client.B().Exists().Key(redisMoneyRecordPrefix+rec.Key).Build()).AsInt64()
-				if err != nil {
-					return err
-				}
-				if n == 1 {
-					return utils.ErrExists
-				}
 			}
 		}
 	}
@@ -433,7 +437,7 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 		d.expiring = d.expiring[1:]
 	}
 	until := now.Add(d.window)
-	for key, r := range batch.records {
+	for key, r := range batch.records { // in the index under now: by the deadline below
 		d.recent[key] = recentRecord{data: r.data, until: until}
 		d.expiring = append(d.expiring, recentKey{key: key, until: until})
 	}
@@ -476,6 +480,15 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) r
 		if !r.expireAt.IsZero() && len(r.set) != 0 {
 			cmds = append(cmds, b.Pexpireat().Key(key).MillisecondsTimestamp(r.expireAt.UnixMilli()).Build())
 		}
+	}
+	if len(batch.records) != 0 {
+		now := time.Now()
+		add := b.Zadd().Key(redisMoneyRecentKey).ScoreMember()
+		for key := range batch.records {
+			add = add.ScoreMember(float64(now.UnixMilli()), key)
+		}
+		cmds = append(cmds, add.Build(), b.Zremrangebyscore().Key(redisMoneyRecentKey).Min("-inf").
+			Max("("+strconv.FormatInt(now.Add(-rs.deferred.window).UnixMilli(), 10)).Build())
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
 	return cmds

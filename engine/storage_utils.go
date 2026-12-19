@@ -40,8 +40,8 @@ func NewDataDBConn(dbType, host, port, name, user,
 		if err == nil {
 			d.(*RedisStorage).moneyRecordTTL = opts.RedisMoneyRecordTTL
 			err = d.(*RedisStorage).setMoneyConditionPrefixes(opts.RedisMoneyCondPrefixes)
-			if opts.RedisMoneyDeferred > 0 {
-				d.(*RedisStorage).deferMoney(opts.RedisMoneyDeferred)
+			if err == nil && opts.RedisMoneyDeferred > 0 {
+				err = d.(*RedisStorage).deferMoney(opts.RedisMoneyDeferred)
 			}
 		}
 	case utils.MetaMongo:

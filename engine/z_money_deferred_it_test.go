@@ -653,3 +653,40 @@ func TestACheckpointOverAnAllowanceOfAnotherTypeStoresNothing(t *testing.T) {
 		t.Fatal("record stored by a refused checkpoint")
 	}
 }
+
+// A checkpoint asked of the memory its caller wrote to is refused once the engine restarted: the caller's writes to the
+// earlier memory are gone, and storing its later position would skip them for good. The restarted engine stores
+// nothing for it (the position stays where the earlier engine left it) until the caller asks with the new name.
+func TestACheckpointAskedOfAnEarlierEngineStoresNothing(t *testing.T) {
+	_, dmMoney := deferredDM(t, time.Minute)
+	before, err := dmMoney.MoneyIncarnation()
+	if err != nil || before == "" {
+		t.Fatalf("incarnation %q (%v)", before, err)
+	}
+	if err := dmMoney.MoneyCheckpointIn(before, "1"); err != nil { // the same engine: stored
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil { // lost with the engine below
+		t.Fatal(err)
+	}
+	rs, dmAfter := restarted(t, time.Minute)
+	after, err := dmAfter.MoneyIncarnation()
+	if err != nil || after == "" || after == before {
+		t.Fatalf("restarted engine's incarnation %q (%v), earlier %q", after, err, before)
+	}
+	if err := dmAfter.MoneyCheckpointIn(before, "2"); !errors.Is(err, utils.ErrMoneyMemoryLost) {
+		t.Fatalf("checkpoint of the earlier engine's memory: %v, want %v", err, utils.ErrMoneyMemoryLost)
+	}
+	if pos, err := dmAfter.MoneyCheckpointPosition(); err != nil || pos != "1" {
+		t.Fatalf("position %q (%v), want 1", pos, err)
+	}
+	if recorded(t, rs, "c1/l1") {
+		t.Fatal("a debit of the earlier engine's memory stored")
+	}
+	if err := dmAfter.MoneyCheckpointIn(after, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if pos, err := dmAfter.MoneyCheckpointPosition(); err != nil || pos != "2" {
+		t.Fatalf("position %q (%v), want 2", pos, err)
+	}
+}

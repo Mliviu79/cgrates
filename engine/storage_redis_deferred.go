@@ -39,6 +39,8 @@ const (
 // Redis when a repeat needs it), from the index each checkpoint keeps (redisMoneyRecentKey).
 type deferredMoney struct {
 	window time.Duration
+	// incarnation names this memory: a new one each start, so a caller can tell the memory it wrote to is gone.
+	incarnation string
 	// exec runs a checkpoint's transaction, with the type each key in typed must have (checkpointTx); the Redis
 	// client's own outside tests.
 	exec func(cmds rueidis.Commands, typed map[string]string) error
@@ -139,7 +141,7 @@ func (b *moneyBatch) then(later *moneyBatch) {
 // deferMoney keeps rs's money writes in memory until MoneyCheckpoint, a checkpointed record answering repeats from
 // memory for window; it loads the keys of the records stored within the last window.
 func (rs *RedisStorage) deferMoney(window time.Duration) error {
-	d := &deferredMoney{window: window, pending: newMoneyBatch(), versions: map[string]int64{},
+	d := &deferredMoney{window: window, incarnation: utils.GenUUID(), pending: newMoneyBatch(), versions: map[string]int64{},
 		recent: map[string]recentRecord{}, exec: func(cmds rueidis.Commands, typed map[string]string) error {
 			return checkpointTx(rs.client, cmds, typed)
 		}}
@@ -564,6 +566,14 @@ func mapsKeys(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// MoneyIncarnation names the memory money writes are kept in until a checkpoint: a new name each start.
+func (rs *RedisStorage) MoneyIncarnation() string {
+	if rs.deferred == nil {
+		return utils.EmptyString
+	}
+	return rs.deferred.incarnation
 }
 
 // MoneyCheckpointPosition is the position the last money checkpoint stored; empty when none did.

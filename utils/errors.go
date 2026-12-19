@@ -85,6 +85,9 @@ var (
 	ErrMoneyFenced = errors.New("MONEY_FENCED")
 	// ErrMoneyCondition: a money write whose condition (engine.MoneyCondition) did not hold changed nothing.
 	ErrMoneyCondition = errors.New("MONEY_CONDITION_FAILED")
+	// ErrMoneyMemoryLost is a money checkpoint asked of a process other than the one whose memory its caller wrote
+	// to: the engine restarted since, and what it held in memory for the caller is gone.
+	ErrMoneyMemoryLost = errors.New("MONEY_MEMORY_LOST")
 	// ErrMoneyConditionInvalid: a money condition the engine cannot check or write (a key outside the allowed
 	// prefixes, an unknown kind) is refused before anything is read.
 	ErrMoneyConditionInvalid = errors.New("MONEY_CONDITION_INVALID")
@@ -139,6 +142,7 @@ var (
 		ErrAccountChanged.Error():                   ErrAccountChanged,
 		ErrIDReused.Error():                         ErrIDReused,
 		ErrMoneyCondition.Error():                   ErrMoneyCondition,
+		ErrMoneyMemoryLost.Error():                  ErrMoneyMemoryLost,
 		ErrMoneyConditionInvalid.Error():            ErrMoneyConditionInvalid,
 	}
 )

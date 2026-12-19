@@ -512,12 +512,14 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 
 // MoneyCheckpoint stores the money writes the engine keeps in memory (data_db.opts.redisMoneyDeferred) in one
 // transaction with Position, the place in the caller's input they cover: after a crash the caller replays its input
-// from the position MoneyCheckpointPosition answers.
+// from the position MoneyCheckpointPosition answers. With Incarnation (as MoneyCheckpointPosition answered it) it is
+// refused with MONEY_MEMORY_LOST when the engine restarted since: what the caller wrote to the earlier engine's
+// memory is gone, and the caller replays from the stored position instead of storing a later one over the gap.
 func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyCheckpoint, reply *string) error {
 	if args.Position == utils.EmptyString {
 		return utils.NewErrMandatoryIeMissing("Position")
 	}
-	if err := apierSv1.DataManager.MoneyCheckpoint(args.Position); err != nil {
+	if err := apierSv1.DataManager.MoneyCheckpointIn(args.Incarnation, args.Position); err != nil {
 		return utils.APIErrorHandler(err)
 	}
 	*reply = utils.OK
@@ -526,17 +528,29 @@ func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyC
 
 // AttrMoneyCheckpoint is a MoneyCheckpoint request.
 type AttrMoneyCheckpoint struct {
-	Position string
+	Position    string
+	Incarnation string // empty: not checked
 }
 
-// MoneyCheckpointPosition answers the position the last money checkpoint stored, empty when none did.
+// MoneyCheckpointState is the position the last money checkpoint stored (empty when none did) and the name of the
+// memory this engine keeps money writes in until the next one (a new name each start).
+type MoneyCheckpointState struct {
+	Position    string
+	Incarnation string
+}
+
+// MoneyCheckpointPosition answers the position the last money checkpoint stored and this engine's incarnation.
 func (apierSv1 *APIerSv1) MoneyCheckpointPosition(ctx *context.Context, _ *utils.TenantWithAPIOpts,
-	reply *string) error {
+	reply *MoneyCheckpointState) error {
+	inc, err := apierSv1.DataManager.MoneyIncarnation()
+	if err != nil {
+		return utils.APIErrorHandler(err)
+	}
 	pos, err := apierSv1.DataManager.MoneyCheckpointPosition()
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
-	*reply = pos
+	*reply = MoneyCheckpointState{Position: pos, Incarnation: inc}
 	return nil
 }
 

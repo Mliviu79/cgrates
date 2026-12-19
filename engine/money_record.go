@@ -81,14 +81,22 @@ const moneyRecordVersion = 2
 // value before and after, and what a top-up filled. Clock times are left out: a store may keep them at a coarser
 // precision than they were written with.
 func (rec *MoneyRecord) resultHash() string {
-	f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
-	fields := []string{strconv.Itoa(moneyRecordVersion), f(rec.Filled)}
+	h := fieldHash{buf: make([]byte, 0, 512)} // a two-account debit's fit; grown for more
+	h.int(moneyRecordVersion)
+	h.float(rec.Filled)
 	costFields := func(cc *CallCost) {
-		fields = append(fields, "cost", f(cc.Cost))
+		h.str("cost")
+		h.float(cc.Cost)
 		if as := cc.AccountSummary; as != nil {
-			fields = append(fields, "account", as.Tenant, as.AccountID)
+			h.str("account")
+			h.str(as.Tenant)
+			h.str(as.AccountID)
 			for _, b := range as.BalanceSummaries {
-				fields = append(fields, b.UUID, b.ID, b.Type, f(b.Initial), f(b.Value))
+				h.str(b.UUID)
+				h.str(b.ID)
+				h.str(b.Type)
+				h.float(b.Initial)
+				h.float(b.Value)
 			}
 		}
 	}
@@ -96,26 +104,35 @@ func (rec *MoneyRecord) resultHash() string {
 		costFields(rec.CallCost)
 	}
 	for _, a := range rec.Allowances {
-		fields = append(fields, "allowance", a.Message, strconv.FormatBool(a.Refused))
+		h.str("allowance")
+		h.str(a.Message)
+		h.str(strconv.FormatBool(a.Refused))
 		if a.Granted != 0 {
-			fields = append(fields, "granted", f(a.Granted))
+			h.str("granted")
+			h.float(a.Granted)
 		}
 		for _, id := range slices.Sorted(maps.Keys(a.Excess)) {
-			fields = append(fields, id, f(a.Excess[id]))
+			h.str(id)
+			h.float(a.Excess[id])
 		}
 		for _, id := range slices.Sorted(maps.Keys(a.Posted)) { // none on records written before Posted
-			fields = append(fields, "posted", id, f(a.Posted[id]))
+			h.str("posted")
+			h.str(id)
+			h.float(a.Posted[id])
 		}
 	}
 	for _, cc := range rec.Legs {
-		fields = append(fields, "leg")
+		h.str("leg")
 		costFields(cc)
 	}
 	for _, p := range rec.Priced {
-		fields = append(fields, "priced", strconv.FormatUint(p.Before, 10), strconv.FormatUint(p.After, 10),
-			f(p.Charged), f(p.Owed))
+		h.str("priced")
+		h.uint(p.Before)
+		h.uint(p.After)
+		h.float(p.Charged)
+		h.float(p.Owed)
 	}
-	return contentHash(fields...)
+	return h.sum()
 }
 
 // sealed returns rec with its version and result hash set, ready to store.
@@ -173,14 +190,40 @@ func contentHash(fields ...string) string {
 	for _, f := range fields {
 		n += len(f) + 22 // its length in digits, ':' and ';'
 	}
-	buf := make([]byte, 0, n)
-	for _, f := range fields { // "<len>:<field>;" per field
-		buf = strconv.AppendInt(buf, int64(len(f)), 10)
-		buf = append(buf, ':')
-		buf = append(buf, f...)
-		buf = append(buf, ';')
+	h := fieldHash{buf: make([]byte, 0, n)}
+	for _, f := range fields {
+		h.str(f)
 	}
-	sum := sha256.Sum256(buf)
+	return h.sum()
+}
+
+// fieldHash is contentHash built field by field: each field written as "<length>:<field>;" into one buffer, numbers
+// in their shortest form (strconv.FormatFloat 'g' -1, FormatInt, FormatUint), and the hex sha256 of it all.
+type fieldHash struct {
+	buf []byte
+	num [32]byte
+}
+
+func (h *fieldHash) str(f string) {
+	h.buf = strconv.AppendInt(h.buf, int64(len(f)), 10)
+	h.buf = append(h.buf, ':')
+	h.buf = append(h.buf, f...)
+	h.buf = append(h.buf, ';')
+}
+
+func (h *fieldHash) bytes(f []byte) {
+	h.buf = strconv.AppendInt(h.buf, int64(len(f)), 10)
+	h.buf = append(h.buf, ':')
+	h.buf = append(h.buf, f...)
+	h.buf = append(h.buf, ';')
+}
+
+func (h *fieldHash) float(v float64) { h.bytes(strconv.AppendFloat(h.num[:0], v, 'g', -1, 64)) }
+func (h *fieldHash) int(v int)       { h.bytes(strconv.AppendInt(h.num[:0], int64(v), 10)) }
+func (h *fieldHash) uint(v uint64)   { h.bytes(strconv.AppendUint(h.num[:0], v, 10)) }
+
+func (h *fieldHash) sum() string {
+	sum := sha256.Sum256(h.buf)
 	return hex.EncodeToString(sum[:])
 }
 

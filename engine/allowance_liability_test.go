@@ -121,3 +121,21 @@ func TestACaptureTellsTheRoomLeft(t *testing.T) {
 		t.Fatalf("free %v, want 45", got)
 	}
 }
+
+// A capture past what its claim held while other claims hold the rest tells how far the profile is short of what
+// it promised (holds and posts past its limit), the room the caller has to win back by cutting other grants: 75,
+// another call holding 50, this call holding 25 and posting 40 leaves the profile 15 short.
+func TestACaptureTellsHowFarItsProfileIsShort(t *testing.T) {
+	rs := credit()
+	other := claimAgain(50, 0)
+	other.UsageID = "call/c2"
+	applied(t, rs, other)
+	applied(t, rs, claimAgain(60, 0))
+	done := applied(t, rs, postOnClaim(40, false))
+	if got := done.Short["credit"]; got != 15 {
+		t.Fatalf("short %v, want 15", done.Short)
+	}
+	if got := applied(t, rs, postOnClaim(0, false)).Short["credit"]; got != 15 {
+		t.Fatalf("short %v on the next capture, want 15 told while it lasts", got)
+	}
+}

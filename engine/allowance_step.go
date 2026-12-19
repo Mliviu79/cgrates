@@ -85,6 +85,10 @@ type AllowanceDone struct {
 	// account's spendable less what is held): with Held less Liability, what the claim's authorization can still
 	// draw on. A profile without a limit is not told.
 	Free map[string]float64 `json:",omitempty"`
+	// Short is how far each profile of a capture or a final holds and posts past its limit, by profile ID, only
+	// where it does: usage is never refused, so a capture past its claim can leave other claims' authorizations
+	// uncovered, and the caller wins Short back by cutting grants.
+	Short map[string]float64 `json:",omitempty"`
 }
 
 // check refuses a step that cannot be applied, before anything is locked.
@@ -460,8 +464,9 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			return nil, nil, err
 		}
 		held, liability := rs.held(s.UsageID)
+		free, short := rs.free()
 		return &AllowanceDone{Excess: excess, Posted: rs.posted(s.UnitsOf), Held: held, Liability: liability,
-			Free: rs.free()}, undo, nil
+			Free: free, Short: short}, undo, nil
 	default: // AllowanceRelease
 		restore := rs.keepUsage(s.UsageID)
 		for _, r := range rs {

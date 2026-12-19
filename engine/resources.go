@@ -873,6 +873,26 @@ func (rs Resources) captureCovered(ruID string, unitsOf, covered map[string]floa
 	}, nil
 }
 
+// free is the room each resource with a limit has left for anyone, by profile ID: its limit (a ledger's, its
+// account's spendable) less what it holds and posted, never below 0.
+func (rs Resources) free() map[string]float64 {
+	var out map[string]float64
+	for _, r := range rs {
+		limit := r.rPrf.Limit
+		if r.rPrf.Ledger && r.ledgerLimit != nil {
+			limit = *r.ledgerLimit
+		}
+		if limit == -1 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]float64)
+		}
+		out[r.rPrf.ID] = math.Max(limit-r.TotalUsage(), 0)
+	}
+	return out
+}
+
 // held is what each resource holds under the usage ruID now, and how much of it is liability, by profile ID.
 func (rs Resources) held(ruID string) (held, liability map[string]float64) {
 	for _, r := range rs {

@@ -67,8 +67,8 @@ func TestACaptureTellsWhatTheClaimStillCovers(t *testing.T) {
 	applied(t, rs, claimAgain(60, 0))
 	applied(t, rs, claimAgain(60, 30))
 	done := applied(t, rs, postOnClaim(40, false))
-	if done.Held["credit"] != 35 || done.Liability["credit"] != 0 {
-		t.Fatalf("held %v liability %v, want 35 and 0", done.Held, done.Liability)
+	if done.Held["credit"] != 35 || done.Liability["credit"] != 0 || done.Free["credit"] != 0 {
+		t.Fatalf("held %v liability %v free %v, want 35, 0 and 0", done.Held, done.Liability, done.Free)
 	}
 	if len(done.Excess) != 0 {
 		t.Fatalf("excess %v, want none: the claim held it", done.Excess)
@@ -109,5 +109,15 @@ func TestAFinalKeepsTheLiabilityUntilItIsPosted(t *testing.T) {
 	applied(t, rs, postOnClaim(20, false))
 	if _, has := rs[0].Usages["call/c1"]; has {
 		t.Fatalf("claim kept after its liability was posted: %+v", rs[0].Usages["call/c1"])
+	}
+}
+
+// A capture tells the room its resources have left for anyone, what an authorization no longer covered by its own
+// claim could still draw on: 75, 30 claimed, 10 posted leaves 45.
+func TestACaptureTellsTheRoomLeft(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(30, 0))
+	if got := applied(t, rs, postOnClaim(10, false)).Free["credit"]; got != 45 {
+		t.Fatalf("free %v, want 45", got)
 	}
 }

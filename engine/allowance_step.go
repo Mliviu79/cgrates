@@ -81,6 +81,10 @@ type AllowanceDone struct {
 	// liability (AllowanceStep.Covered): Held less Liability is what still covers the authorization.
 	Held      map[string]float64 `json:",omitempty"`
 	Liability map[string]float64 `json:",omitempty"`
+	// Free is the room each profile of a capture or a final has left for anyone, by profile ID (a ledger's: its
+	// account's spendable less what is held): with Held less Liability, what the claim's authorization can still
+	// draw on. A profile without a limit is not told.
+	Free map[string]float64 `json:",omitempty"`
 }
 
 // check refuses a step that cannot be applied, before anything is locked.
@@ -456,8 +460,8 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			return nil, nil, err
 		}
 		held, liability := rs.held(s.UsageID)
-		return &AllowanceDone{Excess: excess, Posted: rs.posted(s.UnitsOf), Held: held, Liability: liability},
-			undo, nil
+		return &AllowanceDone{Excess: excess, Posted: rs.posted(s.UnitsOf), Held: held, Liability: liability,
+			Free: rs.free()}, undo, nil
 	default: // AllowanceRelease
 		restore := rs.keepUsage(s.UsageID)
 		for _, r := range rs {

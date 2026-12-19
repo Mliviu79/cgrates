@@ -53,14 +53,15 @@ type AllowanceStep struct {
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
 // commas) or its refusal (an Optional claim without room), what captures posted past what the claim held, and what
-// they posted past the profile's limit, each by profile ID.
+// each profile holds posted once they posted, each by profile ID.
 type AllowanceDone struct {
 	Message string             `json:",omitempty"`
 	Refused bool               `json:",omitempty"`
 	Excess  map[string]float64 `json:",omitempty"`
-	// Over is the part of a capture's units that landed past its profile's limit (posted beyond it), by profile ID:
-	// usage is never refused, and what went past a limit may be charged apart.
-	Over map[string]float64 `json:",omitempty"`
+	// Posted is what each profile a capture posted on holds posted in its window once it posted, by profile ID:
+	// usage is never refused, so the caller tells from it (less what it posted) which of its marks the capture
+	// crossed and how much went past the profile's limit. A ledger's (its use is the debit) is not told.
+	Posted map[string]float64 `json:",omitempty"`
 	// Granted is the quantity an UpTo claim took.
 	Granted float64 `json:",omitempty"`
 }
@@ -390,7 +391,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		if err != nil {
 			return nil, nil, err
 		}
-		return &AllowanceDone{Excess: excess, Over: rs.over(s.UnitsOf)}, undo, nil
+		return &AllowanceDone{Excess: excess, Posted: rs.posted(s.UnitsOf)}, undo, nil
 	default: // AllowanceRelease
 		restore := rs.keepUsage(s.UsageID)
 		for _, r := range rs {

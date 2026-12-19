@@ -844,20 +844,18 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 	}, nil
 }
 
-// over is the part of each capture's units (unitsOf, just posted) that lies past its resource's limit: what was
-// posted beyond the limit, at most the units posted now. An unlimited resource and a ledger's (its use is the debit)
-// have none.
-func (rs Resources) over(unitsOf map[string]float64) map[string]float64 {
+// posted is what each resource a capture posted on (unitsOf) holds posted now; a ledger's use is the debit, so it
+// has none.
+func (rs Resources) posted(unitsOf map[string]float64) map[string]float64 {
 	var out map[string]float64
 	for _, r := range rs {
-		used := unitsOf[r.rPrf.ID]
-		if used <= 0 || r.rPrf.Ledger || r.rPrf.Limit == -1 || r.Posted <= r.rPrf.Limit {
+		if unitsOf[r.rPrf.ID] <= 0 || r.rPrf.Ledger {
 			continue
 		}
 		if out == nil {
 			out = make(map[string]float64)
 		}
-		out[r.rPrf.ID] = min(used, r.Posted-r.rPrf.Limit)
+		out[r.rPrf.ID] = r.Posted
 	}
 	return out
 }

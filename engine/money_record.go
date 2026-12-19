@@ -98,8 +98,8 @@ func (rec *MoneyRecord) resultHash() string {
 		for _, id := range slices.Sorted(maps.Keys(a.Excess)) {
 			fields = append(fields, id, f(a.Excess[id]))
 		}
-		for _, id := range slices.Sorted(maps.Keys(a.Over)) { // none on records written before Over
-			fields = append(fields, "over", id, f(a.Over[id]))
+		for _, id := range slices.Sorted(maps.Keys(a.Posted)) { // none on records written before Posted
+			fields = append(fields, "posted", id, f(a.Posted[id]))
 		}
 	}
 	for _, cc := range rec.Legs {

@@ -330,20 +330,23 @@ func TestAClaimOrReleaseNotStoredIsNotKept(t *testing.T) {
 	}
 }
 
-// What a capture posts past its resource's limit is told as over, at most what it posted: the part of the line that
-// crossed the limit, then all of each line past it. Below the limit, nothing.
-func TestACaptureTellsWhatItPostedPastTheLimit(t *testing.T) {
+// A capture tells what each resource it posted on holds posted once it posted, past the limit too; a resource it
+// posted nothing on is not told.
+func TestACaptureTellsWhatItsResourcesHoldPosted(t *testing.T) {
 	rs := allowances() // seconds: 100
 	for i, c := range []struct {
-		units float64
-		over  map[string]float64
-	}{{70, nil}, {50, map[string]float64{"seconds": 20}}, {10, map[string]float64{"seconds": 10}}} {
-		units := map[string]float64{"seconds": c.units}
-		if _, _, err := rs.capture(fmt.Sprintf("l%d", i), units, false); err != nil {
+		units  map[string]float64
+		posted map[string]float64
+	}{
+		{map[string]float64{"seconds": 70}, map[string]float64{"seconds": 70}},
+		{map[string]float64{"seconds": 50, "lines": 0}, map[string]float64{"seconds": 120}},
+		{map[string]float64{"seconds": 10, "lines": 2}, map[string]float64{"lines": 2, "seconds": 130}},
+	} {
+		if _, _, err := rs.capture(fmt.Sprintf("l%d", i), c.units, false); err != nil {
 			t.Fatal(err)
 		}
-		if got := rs.over(units); fmt.Sprint(got) != fmt.Sprint(c.over) {
-			t.Fatalf("line %d of %v s: over %v, want %v", i, c.units, got, c.over)
+		if got := rs.posted(c.units); fmt.Sprint(got) != fmt.Sprint(c.posted) {
+			t.Fatalf("capture %d of %v: posted %v, want %v", i, c.units, got, c.posted)
 		}
 	}
 }

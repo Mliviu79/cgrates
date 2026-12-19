@@ -3,6 +3,11 @@
 
 package engine
 
+// The money record types are encoded by generated code, not by reflection: each debit stores one record, and
+// reflection took most of a checkpoint's time. TestGeneratedMoneyCodecWritesEveryField fails when the code is stale.
+// codecgen: go install github.com/ugorji/go/codec/codecgen at the ugorji version in go.mod.
+//go:generate codecgen -o money_codecgen.go -r "^(MoneyRecord|CallCost|AccountSummary|BalanceSummary|AllowanceDone|PricedDone|TimeSpan)$" money_record.go callcost.go account.go balances.go allowance_step.go calculation.go timespans.go
+
 import (
 	"crypto/sha256"
 	"encoding/hex"

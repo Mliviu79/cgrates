@@ -59,7 +59,8 @@ type AllowanceStep struct {
 	// Covered is what the claim's holder reported used so far, whole units by profile ID (cumulative: lower than the
 	// claim's changes nothing), on a claim, a capture or a final of a claim held already. What it covers that no
 	// capture posted yet is the claim's liability: a claim again keeps it and replaces only the authorization, a
-	// capture posts against it first, a final keeps it until it is posted (Settling).
+	// capture posts against it first, a final keeps it until it is posted (Settling). Not part of the step's
+	// content: a running total the caller may tell higher when it asks again; a repeat is answered from the record.
 	Covered map[string]float64
 }
 
@@ -157,9 +158,6 @@ func (s *AllowanceStep) content() []string {
 	out = append(out, slices.Sorted(slices.Values(s.Labels))...)
 	for _, id := range slices.Sorted(maps.Keys(s.Expect)) {
 		out = append(out, "expect", id, strconv.FormatFloat(s.Expect[id], 'g', -1, 64))
-	}
-	for _, id := range slices.Sorted(maps.Keys(s.Covered)) {
-		out = append(out, "covered", id, strconv.FormatFloat(s.Covered[id], 'g', -1, 64))
 	}
 	return out
 }

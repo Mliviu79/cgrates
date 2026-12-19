@@ -169,11 +169,19 @@ func moneyRequestOf(method string, cd *CallDescriptor, extra ...string) moneyReq
 
 // contentHash is the SHA-256 of fields, each length-prefixed so no two lists of fields hash alike.
 func contentHash(fields ...string) string {
-	h := sha256.New()
+	n := 0
 	for _, f := range fields {
-		fmt.Fprintf(h, "%d:%s;", len(f), f)
+		n += len(f) + 22 // its length in digits, ':' and ';'
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	buf := make([]byte, 0, n)
+	for _, f := range fields { // "<len>:<field>;" per field
+		buf = strconv.AppendInt(buf, int64(len(f)), 10)
+		buf = append(buf, ':')
+		buf = append(buf, f...)
+		buf = append(buf, ';')
+	}
+	sum := sha256.Sum256(buf)
+	return hex.EncodeToString(sum[:])
 }
 
 // sameRequest tells whether the record answers req: nil when it holds req's content, utils.ErrIDReused when the id

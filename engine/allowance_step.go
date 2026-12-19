@@ -395,7 +395,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 	switch s.Op {
 	case AllowanceClaim:
 		restore := rs.keepUsage(s.UsageID)
-		var uncover []func() // a refused claim leaves the usages as they were, Covered too
+		var uncover []func()   // a refused claim leaves the usages as they were, Covered too
 		for _, r := range rs { // what was reported used stays held: the claim replaces only the authorization
 			if ru := r.Usages[s.UsageID]; ru != nil && s.Covered[r.rPrf.ID] > ru.Covered {
 				raised := *ru

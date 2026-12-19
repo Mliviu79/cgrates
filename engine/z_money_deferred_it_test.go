@@ -8,6 +8,9 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/cgrates/cgrates/guardian"
+	"sync"
 	"testing"
 	"time"
 
@@ -397,5 +400,180 @@ func TestARefusedDeferredStepTakesNoLeg(t *testing.T) {
 	}
 	if p := parentMain(t); p != 3 {
 		t.Fatalf("parent %v, want 3", p)
+	}
+}
+
+// treeDM is a Redis with money writes kept in memory until a checkpoint, a parent 2001 holding 1000 and children
+// c0..c(n-1) holding 100 each.
+func treeDM(t *testing.T, children int) *DataManager {
+	t.Helper()
+	mw, dmMoney := newMoneyDM(t, utils.MetaRedis)
+	if err := mw.(*RedisStorage).deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	dropDebitAccounts()
+	accs := map[string]float64{"cgrates.org:2001": 1000}
+	for i := range children {
+		accs[fmt.Sprintf("cgrates.org:c%d", i)] = 100
+	}
+	for id, v := range accs {
+		if err := dmMoney.SetAccount(&Account{ID: id, BalanceMap: map[string]Balances{
+			utils.MetaMonetary: {&Balance{Uuid: id + "-main", ID: "main", Value: v}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dmMoney
+}
+
+func mainOf(t *testing.T, dmMoney *DataManager, id string) float64 {
+	t.Helper()
+	acc, err := dmMoney.GetAccount(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acc.BalanceMap[utils.MetaMonetary][0].GetValue()
+}
+
+// A tree's debits queue on its top account while it is busy and land exactly, beside the children's own debits.
+func TestATreesDebitsQueueOnItsTopAccount(t *testing.T) {
+	dmMoney := treeDM(t, 4)
+	held := guardian.Guardian.GuardIDs("", 0, utils.AccountPrefix+"cgrates.org:2001") // busy top account
+	release := sync.OnceFunc(func() { guardian.Guardian.UnguardIDs(held) })
+	t.Cleanup(release) // a failed test does not leave the lock held for the next
+	const n = 9
+	errs := make(chan error, 2*n)
+	for i := range n {
+		go func() {
+			_, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: fmt.Sprintf("c%d", i%4),
+				Key: fmt.Sprint("leg", i), Category: "call", Amount: 1, At: debitAt,
+				Legs: []*AmountLeg{{Account: "2001", Amount: 2}}}, nil)
+			errs <- err
+		}()
+	}
+	waitUntil(t, "the tree's debits queued", func() bool { return queuedOn("cgrates.org:2001") == n-1 })
+	for i := range n { // a child's own debit is not queued: it takes its lock as it always did
+		go func() {
+			_, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: fmt.Sprintf("c%d", i%4),
+				Key: fmt.Sprint("own", i), Category: "call", Amount: 0.5, At: debitAt}, nil)
+			errs <- err
+		}()
+	}
+	for i := range n {
+		if err := <-errs; err != nil {
+			t.Fatalf("own debit %d: %v", i, err)
+		}
+	}
+	release()
+	for i := range n {
+		if err := <-errs; err != nil {
+			t.Fatalf("leg debit %d: %v", i, err)
+		}
+	}
+	if p := mainOf(t, dmMoney, "cgrates.org:2001"); p != 1000-2*n {
+		t.Fatalf("parent %v, want %v", p, 1000-2*n)
+	}
+	for c := range 4 {
+		took := 0.0
+		for i := c; i < n; i += 4 {
+			took += 1.5
+		}
+		if v := mainOf(t, dmMoney, fmt.Sprintf("cgrates.org:c%d", c)); v != 100-took {
+			t.Fatalf("child c%d %v, want %v", c, v, 100-took)
+		}
+	}
+}
+
+// Many debits of one tree at once, with the children's own: every one lands once and the balances are exact, as when
+// each takes its locks alone.
+func TestATreesConcurrentDebitsAreExact(t *testing.T) {
+	const children, workers, each = 8, 32, 50
+	dmMoney := treeDM(t, children)
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := range each {
+				d := AmountDebit{Tenant: "cgrates.org", Account: fmt.Sprintf("c%d", (w+k)%children),
+					Key: fmt.Sprintf("w%d/%d", w, k), Category: "call", Amount: 0.25, At: debitAt}
+				if w%4 != 0 { // one worker in four debits the children alone
+					d.Legs = []*AmountLeg{{Account: "2001", Amount: 0.5}}
+				}
+				if _, err := DebitAmount(d, nil); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if err := dmMoney.MoneyCheckpoint("1"); err != nil {
+		t.Fatal(err)
+	}
+	dropDebitAccounts()
+	legs := workers * 3 / 4 * each
+	if p := mainOf(t, dmMoney, "cgrates.org:2001"); p != 1000-0.5*float64(legs) {
+		t.Fatalf("parent %v, want %v", p, 1000-0.5*float64(legs))
+	}
+	total := 0.0
+	for c := range children {
+		total += mainOf(t, dmMoney, fmt.Sprintf("cgrates.org:c%d", c))
+	}
+	if want := 100*children - 0.25*workers*each; total != float64(want) {
+		t.Fatalf("children hold %v, want %v", total, want)
+	}
+}
+
+// A batch holds the lock of every account in it, not only its leader's: a debit queued behind a leader of another
+// child waits while its own child is busy.
+func TestABatchHoldsTheLocksOfEveryDebitInIt(t *testing.T) {
+	dmMoney := treeDM(t, 3)
+	hold := func(id string) func() {
+		ref := guardian.Guardian.GuardIDs("", 0, utils.AccountPrefix+id)
+		release := sync.OnceFunc(func() { guardian.Guardian.UnguardIDs(ref) })
+		t.Cleanup(release)
+		return release
+	}
+	debitOf := func(child string) chan error {
+		errs := make(chan error, 1)
+		go func() {
+			_, err := DebitAmount(AmountDebit{Tenant: "cgrates.org", Account: child, Key: "leg-" + child,
+				Category: "call", Amount: 1, At: debitAt, Legs: []*AmountLeg{{Account: "2001", Amount: 2}}}, nil)
+			errs <- err
+		}()
+		return errs
+	}
+	releaseTop := hold("cgrates.org:2001")
+	a := debitOf("c2") // leads a batch of itself, waiting for the top account
+	waitUntil(t, "c2 leading", func() bool { return queuedOn("cgrates.org:2001") == 0 })
+	b := debitOf("c1") // leads the next batch
+	waitUntil(t, "c1 queued", func() bool { return queuedOn("cgrates.org:2001") == 1 })
+	c := debitOf("c0") // in c1's batch
+	waitUntil(t, "c0 queued", func() bool { return queuedOn("cgrates.org:2001") == 2 })
+	releaseChild := hold("cgrates.org:c0")
+	releaseTop()
+	if err := <-a; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-c:
+		t.Fatalf("c0 debited while its lock was held (%v)", err)
+	case err := <-b:
+		t.Fatalf("c1's batch ran while c0, in it, was locked (%v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	releaseChild()
+	for _, errs := range []chan error{b, c} {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p := mainOf(t, dmMoney, "cgrates.org:2001"); p != 994 {
+		t.Fatalf("parent %v, want 994", p)
 	}
 }

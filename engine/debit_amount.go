@@ -145,6 +145,16 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 		lockIDs[i] = utils.AccountPrefix + id
 	}
 	slices.Sort(lockIDs)
+	if key := debitGroupKey(d, accIDs); key != utils.EmptyString { // the tree's debits share their locks' acquisition
+		return runGrouped(key, lockIDs, func() (out *AmountDebited, err error) {
+			for i := 0; ; i++ { // under the locks: a kept account another write changed is read again
+				out, err = debitAmountLocked(accIDs, d, req, fltrS, allowances)
+				if err == nil || err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
+					return out, err
+				}
+			}
+		})
+	}
 	var out *AmountDebited
 	for i := 0; ; i++ {
 		err = guardian.Guardian.Guard(func() error {

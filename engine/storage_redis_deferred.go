@@ -59,13 +59,16 @@ type moneyBatch struct {
 	resources map[string]*pendingResource // by Redis key
 }
 
+// pendingAccount is an account as last written: a copy no one changes, encoded only when a checkpoint stores it, so
+// an account written many times between two checkpoints is encoded once and never under its lock.
 type pendingAccount struct {
-	data    []byte // nil: the account was removed
+	acc     *Account // nil: the account was removed
 	version int64
 }
 
+// pendingRecord is a money record no one changes, sealed and encoded only when a checkpoint stores it.
 type pendingRecord struct {
-	data     []byte
+	rec      *MoneyRecord
 	expireAt time.Time // zero: kept for good
 }
 
@@ -211,27 +214,27 @@ func (d *deferredMoney) knows(id string) bool {
 	return ok
 }
 
-// record returns a money record's stored form from memory; found false when no record has key, data nil when
-// it was stored before the start (its content is in Redis).
-func (d *deferredMoney) record(key string) (data []byte, found bool) {
+// record returns a money record from memory: rec when it is not stored yet, else data, its stored form, nil when it
+// was stored before the start (its content is in Redis); found false when no record has key.
+func (d *deferredMoney) record(key string) (rec *MoneyRecord, data []byte, found bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.recordLocked(key)
 }
 
-func (d *deferredMoney) recordLocked(key string) ([]byte, bool) {
+func (d *deferredMoney) recordLocked(key string) (*MoneyRecord, []byte, bool) {
 	if r, ok := d.pending.records[key]; ok {
-		return r.data, true
+		return r.rec, nil, true
 	}
 	if d.flushing != nil {
 		if r, ok := d.flushing.records[key]; ok {
-			return r.data, true
+			return r.rec, nil, true
 		}
 	}
 	if r, ok := d.recent[key]; ok && time.Now().Before(r.until) {
-		return r.data, true
+		return nil, r.data, true
 	}
-	return nil, false
+	return nil, nil, false
 }
 
 // resource returns the changes of the resource stored under key not stored yet, oldest first.
@@ -265,10 +268,10 @@ func (d *deferredMoney) putResourceLocked(key string, r *pendingResource) {
 	d.pending.resources[key] = r
 }
 
-// putAccount sets an account as written, at version.
-func (d *deferredMoney) putAccount(id string, data []byte, version int64) {
+// putAccount sets an account as written (a copy no one changes), at version.
+func (d *deferredMoney) putAccount(id string, acc *Account, version int64) {
 	d.mu.Lock()
-	d.pending.accounts[id] = &pendingAccount{data: data, version: version}
+	d.pending.accounts[id] = &pendingAccount{acc: acc, version: version}
 	d.versions[id] = version
 	d.mu.Unlock()
 }
@@ -298,20 +301,15 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 		return fmt.Errorf("%w: a money condition or fence with deferred money writes", utils.ErrNotImplemented)
 	}
 	var unchanged map[string]bool
-	var recData []byte
 	var recExpire time.Time
+	keyed := rec != nil && rec.Key != utils.EmptyString
 	if rec != nil {
 		unchanged = rec.unchanged
-		if rec.Key != utils.EmptyString {
-			b, err := rs.ms.Marshal(rec)
-			if err != nil {
-				return err
-			}
-			recData = b
+		if keyed {
 			if rs.moneyRecordTTL > 0 {
 				recExpire = time.Now().Add(rs.moneyRecordTTL)
 			}
-			if _, found := d.record(rec.Key); found {
+			if _, _, found := d.record(rec.Key); found {
 				return utils.ErrExists
 			}
 		}
@@ -327,19 +325,12 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 		d.learn(acc.ID, version)
 	}
 	now := time.Now()
-	data := make([][]byte, len(accs))
+	copies := make([]*Account, len(accs))
 	for i, acc := range accs {
 		if unchanged[acc.ID] {
 			continue
 		}
-		next := *acc
-		next.Version = acc.Version + 1
-		next.UpdateTime = now
-		b, err := rs.ms.Marshal(&next)
-		if err != nil {
-			return err
-		}
-		data[i] = b
+		copies[i] = accountCopy(acc, acc.Version+1, now)
 	}
 	var res map[string]*pendingResource
 	if rec != nil && len(rec.resources) != 0 {
@@ -354,8 +345,8 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if rec != nil && rec.Key != utils.EmptyString {
-		if _, found := d.recordLocked(rec.Key); found {
+	if keyed {
+		if _, _, found := d.recordLocked(rec.Key); found {
 			return utils.ErrExists
 		}
 	}
@@ -365,25 +356,32 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 		}
 	}
 	for i, acc := range accs {
-		if data[i] == nil {
+		if copies[i] == nil {
 			continue
 		}
-		d.pending.accounts[acc.ID] = &pendingAccount{data: data[i], version: acc.Version + 1}
+		d.pending.accounts[acc.ID] = &pendingAccount{acc: copies[i], version: acc.Version + 1}
 		d.versions[acc.ID] = acc.Version + 1
 	}
-	if recData != nil {
-		d.pending.records[rec.Key] = pendingRecord{data: recData, expireAt: recExpire}
+	if keyed {
+		d.pending.records[rec.Key] = pendingRecord{rec: rec, expireAt: recExpire}
 	}
 	for key, p := range res {
 		d.putResourceLocked(key, p)
 	}
 	for i, acc := range accs {
-		if data[i] != nil {
+		if copies[i] != nil {
 			acc.Version++
 			acc.UpdateTime = now
 		}
 	}
 	return nil
+}
+
+// accountCopy is acc as written at version and at: a copy the writer's later changes do not reach.
+func accountCopy(acc *Account, version int64, at time.Time) *Account {
+	c := acc.Clone()
+	c.Version, c.UpdateTime = version, at
+	return c
 }
 
 // pendingResourceOf is what storing r writes now (resourceChanges), kept to be written by the next checkpoint.
@@ -420,7 +418,10 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 	batch := d.pending
 	d.pending, d.flushing = newMoneyBatch(), batch
 	d.mu.Unlock()
-	err := d.exec(rs.checkpointCommands(batch, position))
+	cmds, recs, err := rs.checkpointCommands(batch, position)
+	if err == nil {
+		err = d.exec(cmds)
+	}
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -437,27 +438,40 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 		d.expiring = d.expiring[1:]
 	}
 	until := now.Add(d.window)
-	for key, r := range batch.records { // in the index under now: by the deadline below
-		d.recent[key] = recentRecord{data: r.data, until: until}
+	for key := range batch.records { // in the index under now: by the deadline below
+		d.recent[key] = recentRecord{data: recs[key], until: until}
 		d.expiring = append(d.expiring, recentKey{key: key, until: until})
 	}
 	return nil
 }
 
-// checkpointCommands is the transaction that stores batch and position.
-func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) rueidis.Commands {
+// checkpointCommands is the transaction that stores batch and position, and each record as stored. The accounts and
+// records are encoded here, once each, outside every lock: no one changes them once written.
+func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) (rueidis.Commands,
+	map[string][]byte, error) {
 	b := rs.client.B()
 	cmds := rueidis.Commands{b.Multi().Build()}
 	for id, a := range batch.accounts {
-		if a.data == nil {
+		if a.acc == nil {
 			cmds = append(cmds, b.Del().Key(utils.AccountPrefix+id, redisAccountVersionPrefix+id).Build())
 			continue
 		}
-		cmds = append(cmds, b.Set().Key(utils.AccountPrefix+id).Value(rueidis.BinaryString(a.data)).Build(),
+		data, err := rs.ms.Marshal(a.acc)
+		if err != nil {
+			return nil, nil, err
+		}
+		cmds = append(cmds, b.Set().Key(utils.AccountPrefix+id).Value(rueidis.BinaryString(data)).Build(),
 			b.Set().Key(redisAccountVersionPrefix+id).Value(strconv.FormatInt(a.version, 10)).Build())
 	}
+	recs := make(map[string][]byte, len(batch.records))
 	for key, r := range batch.records {
-		set := b.Set().Key(redisMoneyRecordPrefix + key).Value(rueidis.BinaryString(r.data))
+		sealed := *r.rec // the copy is sealed: a repeat may be reading the record
+		data, err := rs.ms.Marshal(sealed.sealed())
+		if err != nil {
+			return nil, nil, err
+		}
+		recs[key] = data
+		set := b.Set().Key(redisMoneyRecordPrefix + key).Value(rueidis.BinaryString(data))
 		if r.expireAt.IsZero() {
 			cmds = append(cmds, set.Build())
 		} else {
@@ -491,7 +505,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string) r
 			Max("("+strconv.FormatInt(now.Add(-rs.deferred.window).UnixMilli(), 10)).Build())
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
-	return cmds
+	return cmds, recs, nil
 }
 
 func mapsKeys(m map[string]bool) []string {

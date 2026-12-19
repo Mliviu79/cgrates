@@ -229,9 +229,15 @@ func appendMoneyCondition(keys, args []string, c *MoneyCondition) ([]string, []s
 func (rs *RedisStorage) GetMoneyRecordDrv(key string) (*MoneyRecord, error) {
 	var values []byte
 	if d := rs.deferred; d != nil {
-		data, found := d.record(key)
+		rec, data, found := d.record(key)
 		if !found {
 			return nil, utils.ErrNotFound
+		}
+		if rec != nil { // not stored yet: the caller gets its own copy, as from a store
+			var err error
+			if data, err = rs.ms.Marshal(rec); err != nil {
+				return nil, err
+			}
 		}
 		values = data
 	}

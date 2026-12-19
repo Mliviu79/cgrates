@@ -311,7 +311,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 		}
 		rec.Allowances, rec.resources, undo = done, changed, undoSteps
 	}
-	if err := dm.setAccountsWithRecord(accs, rec.sealed()); err != nil {
+	if err := dm.setAccountsWithRecord(accs, rec); err != nil { // sealed by the write
 		undo()          // memory never shows what was not stored
 		return nil, err // the accounts taken out are not kept: changed for a debit that did not happen
 	}

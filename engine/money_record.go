@@ -235,6 +235,12 @@ func (dm *DataManager) setAccountsForRequest(accs []*Account, req moneyRequest, 
 		CreatedAt: time.Now(), fence: req.fence}).sealed())
 }
 
+// defersMoney is whether mw keeps money writes in memory until a checkpoint (deferredMoney).
+func defersMoney(mw MoneyWriter) bool {
+	rs, ok := mw.(*RedisStorage)
+	return ok && rs.deferred != nil
+}
+
 // setAccountsWithRecord stores accs together with rec, in one transaction, when the DataDB is a MoneyWriter and rec
 // has a key or a fence; otherwise each account on its own. A fenced write needs a MoneyWriter.
 func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) error {
@@ -247,6 +253,9 @@ func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) 
 			utils.ErrNotImplemented)
 	}
 	if ok && (rec.Key != utils.EmptyString || rec.fence.set()) {
+		if !defersMoney(mw) { // a deferred record is sealed when a checkpoint stores it, outside the accounts' locks
+			rec.sealed()
+		}
 		if err := mw.SetAccountsWithRecordDrv(accs, rec); err != nil {
 			return err
 		}

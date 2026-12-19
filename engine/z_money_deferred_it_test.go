@@ -299,3 +299,38 @@ func TestADeferredAllowanceStepIsStoredWithItsDebit(t *testing.T) {
 		t.Fatalf("seconds in Redis %v after the checkpoint, want 70 posted", r)
 	}
 }
+
+// countingMarshaler counts the accounts it encodes.
+type countingMarshaler struct {
+	Marshaler
+	accounts int
+}
+
+func (m *countingMarshaler) Marshal(v any) ([]byte, error) {
+	if _, ok := v.(*Account); ok {
+		m.accounts++
+	}
+	return m.Marshaler.Marshal(v)
+}
+
+// An account debited many times between two checkpoints is encoded once, by the checkpoint: never by a debit, under
+// its lock.
+func TestAnAccountIsEncodedOncePerCheckpoint(t *testing.T) {
+	rs, dmMoney := deferredDM(t, time.Minute)
+	m := &countingMarshaler{Marshaler: rs.ms}
+	rs.ms = m
+	for _, k := range []string{"c1/l1", "c1/l2", "c1/l3"} {
+		if _, err := DebitAmount(debit(k, 1), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.accounts != 0 {
+		t.Fatalf("debits encoded the account %d times, want none", m.accounts)
+	}
+	if err := dmMoney.MoneyCheckpoint("1"); err != nil {
+		t.Fatal(err)
+	}
+	if m.accounts != 1 {
+		t.Fatalf("the checkpoint encoded the account %d times, want once", m.accounts)
+	}
+}

@@ -831,11 +831,14 @@ func (rs *RedisStorage) RemoveSharedGroupDrv(id string) (err error) {
 }
 
 func (rs *RedisStorage) GetAccountDrv(key string) (ub *Account, err error) {
-	var values []byte
-	var version int64
-	if a, found := rs.deferredAccount(key); found {
-		values, version = a.data, a.version
-	} else if values, version, err = rs.getAccountAndVersion(key); err != nil { // in one read: the version is the account's
+	if a, found := rs.deferredAccount(key); found { // written, not stored yet
+		if a.acc == nil {
+			return nil, utils.ErrNotFound
+		}
+		return accountCopy(a.acc, a.version, a.acc.UpdateTime), nil
+	}
+	values, version, err := rs.getAccountAndVersion(key) // in one read: the version is the account's
+	if err != nil {
 		return
 	} else if rs.deferred != nil {
 		rs.deferred.learn(key, version)
@@ -859,7 +862,7 @@ func (rs *RedisStorage) SetAccountDrv(acc *Account) (err error) {
 		return
 	}
 	if rs.deferred != nil {
-		rs.deferred.putAccount(acc.ID, result, acc.Version)
+		rs.deferred.putAccount(acc.ID, accountCopy(acc, acc.Version, acc.UpdateTime), acc.Version)
 		return nil
 	}
 	if err = rs.Cmd(nil, redis_SET, utils.AccountPrefix+acc.ID, string(result)); err != nil {

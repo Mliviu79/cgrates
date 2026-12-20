@@ -171,3 +171,5 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/cgrates/birpc => github.com/Mliviu79/birpc v0.0.0-20261220101548-ccec163b51a4

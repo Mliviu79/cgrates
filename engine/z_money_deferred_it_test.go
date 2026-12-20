@@ -400,6 +400,69 @@ func unfenced(d AmountDebit) AmountDebit {
 	return d
 }
 
+// A tree's debits with an allowance in common queue on its top account together: none holds the allowance while it
+// waits for its batch, so the batch takes all of them, the allowance locked once for the batch.
+func TestATreesDebitsWithAnAllowanceInCommonShareABatch(t *testing.T) {
+	_, rS := deferredLegsDM(t)
+	held := guardian.Guardian.GuardIDs("", 0, utils.AccountPrefix+"cgrates.org:2001") // busy top account
+	release := sync.OnceFunc(func() { guardian.Guardian.UnguardIDs(held) })
+	t.Cleanup(release)
+	const n = 5
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			d := debit(fmt.Sprint("g", i), 0.1)
+			d.Legs = []*AmountLeg{{Account: "2001", Amount: 0.1}}
+			d.Allowances = []*AllowanceStep{{Op: AllowanceClaim, UsageID: fmt.Sprint("c", i),
+				ProfileIDs: []string{"seconds"}, UnitsOf: map[string]float64{"seconds": 10}}}
+			_, err := DebitAmount(d, nil)
+			errs <- err
+		}()
+	}
+	waitUntil(t, "the tree's debits queued", func() bool { return queuedOn("cgrates.org:2001") == n-1 })
+	release()
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m := inMemory(t, rS, "seconds"); m != [2]float64{10 * n, 0} {
+		t.Fatalf("seconds %v, want %v held", m, 10*n)
+	}
+}
+
+// A debit in a batch whose allowance is refused fails alone: the batch's other debits take theirs.
+func TestADebitRefusedItsAllowanceInABatchFailsAlone(t *testing.T) {
+	_, rS := deferredLegsDM(t)
+	held := guardian.Guardian.GuardIDs("", 0, utils.AccountPrefix+"cgrates.org:2001")
+	release := sync.OnceFunc(func() { guardian.Guardian.UnguardIDs(held) })
+	t.Cleanup(release)
+	profiles := []string{"seconds", "none", "seconds"}
+	errs := make([]chan error, len(profiles))
+	for i, p := range profiles {
+		errs[i] = make(chan error, 1)
+		go func() {
+			d := debit(fmt.Sprint("g", i), 0.1)
+			d.Legs = []*AmountLeg{{Account: "2001", Amount: 0.1}}
+			d.Allowances = []*AllowanceStep{{Op: AllowanceClaim, UsageID: fmt.Sprint("c", i),
+				ProfileIDs: []string{p}, UnitsOf: map[string]float64{p: 10}}}
+			_, err := DebitAmount(d, nil)
+			errs[i] <- err
+		}()
+		waitUntil(t, "debit queued", func() bool { return queuedOn("cgrates.org:2001") == i })
+	}
+	release()
+	for i, p := range profiles {
+		err := <-errs[i]
+		if (p == "none") != errors.Is(err, utils.ErrNotFound) {
+			t.Fatalf("debit %d on %s: %v", i, p, err)
+		}
+	}
+	if m := inMemory(t, rS, "seconds"); m != [2]float64{20, 0} {
+		t.Fatalf("seconds %v, want 20 held", m)
+	}
+}
+
 // A child's charge and its parent's leg are one operation: both move, a repeat is answered from the record with both
 // and moves nothing.
 func TestADeferredDebitTakesItsLegs(t *testing.T) {

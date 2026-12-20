@@ -129,12 +129,6 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 		if _, ok := dm.dataDB.(allowanceWriter); !ok {
 			return nil, fmt.Errorf("%w: the DataDB stores no allowances with money", utils.ErrNotImplemented)
 		}
-		// the resources first, then the accounts: nothing takes an account's lock and then a resource's
-		var unlock func()
-		if allowances, unlock, err = lockAllowances(d.Tenant, d.Allowances); err != nil {
-			return nil, err
-		}
-		defer unlock()
 	}
 	req := moneyRequest{Key: amountKeyPrefix + utils.ConcatenatedKey(accIDs[0], d.Key),
 		Hash:  contentHash(amountContent(accIDs[0], d)...),
@@ -146,14 +140,22 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	}
 	slices.Sort(lockIDs)
 	if key := debitGroupKey(d, accIDs); key != utils.EmptyString { // the tree's debits share their locks' acquisition
-		return runGrouped(key, lockIDs, func() (out *AmountDebited, err error) {
-			for i := 0; ; i++ { // under the locks: a kept account another write changed is read again
-				out, err = debitAmountLocked(accIDs, d, req, fltrS, allowances)
-				if err == nil || err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
-					return out, err
+		return runGrouped(key, lockIDs, allowanceSet{tnt: d.Tenant, steps: d.Allowances},
+			func(allowances []Resources) (out *AmountDebited, err error) {
+				for i := 0; ; i++ { // under the locks: a kept account another write changed is read again
+					out, err = debitAmountLocked(accIDs, d, req, fltrS, allowances)
+					if err == nil || err.Error() != utils.ErrAccountChanged.Error() || i == accountChangedRetries {
+						return out, err
+					}
 				}
-			}
-		})
+			})
+	}
+	if len(d.Allowances) != 0 { // the resources first, then the accounts: nothing takes an account's lock and then a resource's
+		var unlock func()
+		if allowances, unlock, err = lockAllowances(d.Tenant, d.Allowances); err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
 	var out *AmountDebited
 	for i := 0; ; i++ {

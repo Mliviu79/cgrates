@@ -40,7 +40,7 @@ type groupedAnswer struct {
 func grouped(key string, run func() (*AmountDebited, error)) chan groupedAnswer {
 	ch := make(chan groupedAnswer, 1)
 	go func() {
-		out, err := runGrouped(key, []string{"lock:" + key}, run)
+		out, err := runGrouped(key, []string{"lock:" + key}, allowanceSet{}, func([]Resources) (*AmountDebited, error) { return run() })
 		ch <- groupedAnswer{out, err}
 	}()
 	return ch

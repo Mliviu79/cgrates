@@ -200,32 +200,57 @@ func allowanceService() *ResourceService {
 	return allowanceS
 }
 
-// lockAllowances locks what the steps take and returns each step's resources and what unlocks them all. Profiles are
-// locked first, in sorted order, then the resources, distinct, in sorted order: a capture in a past window and a claim
-// in the current one take one profile twice, and every resource is locked only under its profile's lock, as
-// ResourceS's own matching does, so no two requests wait on each other.
+// lockAllowances locks what the steps take and returns each step's resources and what unlocks them all
+// (lockAllowanceSets for one set of steps).
 func lockAllowances(tnt string, steps []*AllowanceStep) ([]Resources, func(), error) {
+	per, errs, unlock, err := lockAllowanceSets([]allowanceSet{{tnt: tnt, steps: steps}})
+	if err == nil {
+		err = errs[0]
+	}
+	if err != nil {
+		if unlock != nil {
+			unlock()
+		}
+		return nil, nil, err
+	}
+	return per[0], unlock, nil
+}
+
+// allowanceSet is the allowance steps of one debit, in its tenant.
+type allowanceSet struct {
+	tnt   string
+	steps []*AllowanceStep
+}
+
+// lockAllowanceSets locks what the steps of every set take, once for all of them, and returns each set's resources
+// per step, each set's own refusal (a set refused takes nothing and fails alone) and what unlocks them all. Profiles
+// are locked first, in sorted order, then the resources, distinct, in sorted order: a capture in a past window and a
+// claim in the current one take one profile twice, and every resource is locked only under its profile's lock, as
+// ResourceS's own matching does, so no two requests wait on each other. The debits of one batch (runDebitBatch) take
+// their allowances together: a debit holding its tree's shared allowances while it waits for its batch would let no
+// other debit of the tree into the batch. err is a failure of the whole, nothing then held.
+func lockAllowanceSets(sets []allowanceSet) (per [][]Resources, errs []error, unlock func(), err error) {
 	rS := allowanceService()
 	if rS == nil {
-		return nil, nil, fmt.Errorf("%w: no ResourceS for an allowance step", utils.ErrNotImplemented)
+		return nil, nil, nil, fmt.Errorf("%w: no ResourceS for an allowance step", utils.ErrNotImplemented)
 	}
-	var ids []string
-	for _, s := range steps {
-		ids = append(ids, s.ProfileIDs...)
+	var keys []string
+	for _, set := range sets {
+		for _, s := range set.steps {
+			for _, id := range s.ProfileIDs {
+				keys = append(keys, resourceProfileLockKey(set.tnt, id))
+			}
+		}
 	}
-	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	profiles := make(map[string]*ResourceProfile, len(ids))
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
+	profiles := make(map[string]*ResourceProfile, len(keys)) // by lock key
 	var held Resources
 	// one lock reference for all the profiles and one for all the resources (each in sorted order): a reference per
 	// item cost a UUID, a timer and a map entry each, a debit taking about twenty
 	timeout := config.CgrConfig().GeneralCfg().LockingTimeout
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = resourceProfileLockKey(tnt, id)
-	}
 	profilesLk := guardian.Guardian.GuardIDs("", timeout, keys...)
 	var resourcesLk string
-	unlock := func() {
+	unlock = func() {
 		// the references are released once, after the items stop naming them (each item is unlocked while its lock
 		// is still ours: once released, another request may set its own)
 		for _, r := range held {
@@ -239,70 +264,94 @@ func lockAllowances(tnt string, steps []*AllowanceStep) ([]Resources, func(), er
 		}
 		guardian.Guardian.UnguardIDs(profilesLk)
 	}
-	fail := func(err error) ([]Resources, func(), error) {
-		unlock()
-		return nil, nil, err
-	}
-	for _, id := range ids {
-		p, err := rS.dm.GetResourceProfile(tnt, id, true, true, utils.NonTransactional)
-		if err != nil {
-			return fail(fmt.Errorf("resource profile %s of %s: %w", id, tnt, err))
-		}
-		p.lock(profilesLk)
-		profiles[id] = p
-	}
 	type want struct {
 		p  *ResourceProfile
 		at *time.Time
 	}
-	wants := make(map[string]want) // by resource ID
-	for _, s := range steps {
-		at := stepTime(s)
-		evNm := utils.MapStorage{utils.MetaReq: s.Event}
-		for _, id := range s.ProfileIDs {
-			p := profiles[id]
-			if p.ActivationInterval != nil && !p.ActivationInterval.IsActiveAtTime(*at) {
-				return fail(fmt.Errorf("resource profile %s of %s is not active then: %w", id, tnt,
-					utils.ErrNotFound))
+	errs = make([]error, len(sets))
+	ats := make([][]*time.Time, len(sets))  // each step's time
+	rIDsOf := make([][][]string, len(sets)) // each step's resource lock keys, by profile
+	wants := make(map[string]want)          // by resource lock key
+	for i, set := range sets {
+		ats[i] = make([]*time.Time, len(set.steps))
+		rIDsOf[i] = make([][]string, len(set.steps))
+		setWants := make(map[string]want)
+		for j, s := range set.steps {
+			at := stepTime(s)
+			ats[i][j] = at
+			evNm := utils.MapStorage{utils.MetaReq: s.Event}
+			for _, id := range s.ProfileIDs {
+				key := resourceProfileLockKey(set.tnt, id)
+				p, ok := profiles[key]
+				if !ok {
+					if p, err = rS.dm.GetResourceProfile(set.tnt, id, true, true, utils.NonTransactional); err != nil {
+						errs[i] = fmt.Errorf("resource profile %s of %s: %w", id, set.tnt, err)
+						break
+					}
+					p.lock(profilesLk)
+					profiles[key] = p
+				}
+				if p.ActivationInterval != nil && !p.ActivationInterval.IsActiveAtTime(*at) {
+					errs[i] = fmt.Errorf("resource profile %s of %s is not active then: %w", id, set.tnt,
+						utils.ErrNotFound)
+					break
+				}
+				if pass, err := rS.filterS.Pass(set.tnt, p.FilterIDs, evNm); err != nil {
+					errs[i] = err
+					break
+				} else if !pass {
+					errs[i] = fmt.Errorf("resource profile %s of %s does not match the step: %w", id, set.tnt,
+						utils.ErrNotFound)
+					break
+				}
+				rID, err := resourceIDAt(p, *at)
+				if err != nil {
+					errs[i] = err
+					break
+				}
+				rKey := resourceLockKey(set.tnt, rID)
+				rIDsOf[i][j] = append(rIDsOf[i][j], rKey)
+				setWants[rKey] = want{p: p, at: at}
 			}
-			if pass, err := rS.filterS.Pass(tnt, p.FilterIDs, evNm); err != nil {
-				return fail(err)
-			} else if !pass {
-				return fail(fmt.Errorf("resource profile %s of %s does not match the step: %w", id, tnt,
-					utils.ErrNotFound))
+			if errs[i] != nil {
+				break
 			}
-			rID, err := resourceIDAt(p, *at)
-			if err != nil {
-				return fail(err)
+		}
+		if errs[i] == nil {
+			for k, w := range setWants {
+				if _, has := wants[k]; !has {
+					wants[k] = w
+				}
 			}
-			wants[rID] = want{p: p, at: at}
 		}
 	}
-	rIDs := slices.Sorted(maps.Keys(wants))
-	resKeys := make([]string, len(rIDs)) // its own: the guardian keeps the slice a reference locked
-	for i, rID := range rIDs {
-		resKeys[i] = resourceLockKey(tnt, rID)
-	}
+	err = nil
+	resKeys := slices.Sorted(maps.Keys(wants)) // its own: the guardian keeps the slice a reference locked
 	resourcesLk = guardian.Guardian.GuardIDs("", timeout, resKeys...)
-	byID := make(map[string]*Resource, len(wants))
-	for _, rID := range rIDs {
-		r, err := rS.takeResource(wants[rID].p, wants[rID].at, nil, resourcesLk)
+	byKey := make(map[string]*Resource, len(wants))
+	for _, k := range resKeys {
+		r, err := rS.takeResource(wants[k].p, wants[k].at, nil, resourcesLk)
 		if err != nil {
-			return fail(err)
+			unlock()
+			return nil, nil, nil, err
 		}
 		held = append(held, r)
-		byID[rID] = r
+		byKey[k] = r
 	}
-	per := make([]Resources, len(steps))
-	for i, s := range steps {
-		at := stepTime(s)
-		for _, id := range s.ProfileIDs {
-			rID, _ := resourceIDAt(profiles[id], *at) // computed above
-			per[i] = append(per[i], byID[rID])
+	per = make([][]Resources, len(sets))
+	for i, set := range sets {
+		if errs[i] != nil {
+			continue
 		}
-		per[i].Sort()
+		per[i] = make([]Resources, len(set.steps))
+		for j := range set.steps {
+			for _, k := range rIDsOf[i][j] {
+				per[i][j] = append(per[i][j], byKey[k])
+			}
+			per[i][j].Sort()
+		}
 	}
-	return per, unlock, nil
+	return per, errs, unlock, nil
 }
 
 // stepTime is when a step happens: its Time, or now.

@@ -27,15 +27,17 @@ type debitGroup struct {
 	running bool
 }
 
-// queuedDebit is one debit in a queue: the locks it needs, what it runs under them and what that answered.
+// queuedDebit is one debit in a queue: the account locks and allowances it needs, what it runs under them (given its
+// steps' resources) and what that answered.
 type queuedDebit struct {
-	group   *debitGroup // the group q joined
-	lockIDs []string
-	run     func() (*AmountDebited, error)
-	out     *AmountDebited
-	err     error
-	lead    bool          // set before done is closed: the debit leads the next batch rather than being answered
-	done    chan struct{} // closed once answered, or made the leader
+	group      *debitGroup // the group q joined
+	lockIDs    []string
+	allowances allowanceSet
+	run        func([]Resources) (*AmountDebited, error)
+	out        *AmountDebited
+	err        error
+	lead       bool          // set before done is closed: the debit leads the next batch rather than being answered
+	done       chan struct{} // closed once answered, or made the leader
 }
 
 // debitGroupKey is the top account of a debit taking legs, its last leg's, which groups it with the other debits of
@@ -51,9 +53,11 @@ func debitGroupKey(d AmountDebit, accIDs []string) string {
 	return accIDs[len(accIDs)-1]
 }
 
-// runGrouped runs run under lockIDs in key's queue (debitGroups) and answers what it answered.
-func runGrouped(key string, lockIDs []string, run func() (*AmountDebited, error)) (*AmountDebited, error) {
-	q := &queuedDebit{lockIDs: lockIDs, run: run, done: make(chan struct{})}
+// runGrouped runs run under lockIDs and the allowances' locks in key's queue (debitGroups) and answers what it
+// answered.
+func runGrouped(key string, lockIDs []string, allowances allowanceSet,
+	run func([]Resources) (*AmountDebited, error)) (*AmountDebited, error) {
+	q := &queuedDebit{lockIDs: lockIDs, allowances: allowances, run: run, done: make(chan struct{})}
 	if !joinDebitGroup(key, q) {
 		<-q.done
 		if !q.lead {
@@ -101,9 +105,42 @@ func joinDebitGroup(key string, q *queuedDebit) bool {
 	}
 }
 
-// runDebitBatch runs each debit of batch under the locks of all of them, taken once, and answers every one but self,
-// which its own caller answers.
+// runDebitBatch runs each debit of batch under the locks of all of them, taken once (the allowances' first, then the
+// accounts': nothing takes an account's lock and then a resource's), and answers every one but self, which its own
+// caller answers. A debit whose allowances are refused is answered so, alone.
 func runDebitBatch(batch []*queuedDebit, self *queuedDebit) {
+	answer := func(q *queuedDebit) {
+		if q != self {
+			close(q.done)
+		}
+	}
+	var sets []allowanceSet
+	var stepping []*queuedDebit // the debits with allowance steps, in sets' order
+	for _, q := range batch {
+		if len(q.allowances.steps) != 0 {
+			sets = append(sets, q.allowances)
+			stepping = append(stepping, q)
+		}
+	}
+	allowances := make(map[*queuedDebit][]Resources, len(stepping))
+	if len(sets) != 0 {
+		per, errs, unlock, err := lockAllowanceSets(sets)
+		if err != nil {
+			for _, q := range batch {
+				q.err = err
+				answer(q)
+			}
+			return
+		}
+		defer unlock()
+		for i, q := range stepping {
+			if errs[i] != nil {
+				q.err = errs[i]
+				continue
+			}
+			allowances[q] = per[i]
+		}
+	}
 	var lockIDs []string
 	for _, q := range batch {
 		lockIDs = append(lockIDs, q.lockIDs...)
@@ -112,10 +149,10 @@ func runDebitBatch(batch []*queuedDebit, self *queuedDebit) {
 	lockIDs = slices.Compact(lockIDs)
 	_ = guardian.Guardian.Guard(func() error {
 		for _, q := range batch {
-			q.out, q.err = q.run()
-			if q != self {
-				close(q.done)
+			if q.err == nil {
+				q.out, q.err = q.run(allowances[q])
 			}
+			answer(q)
 		}
 		return nil
 	}, config.CgrConfig().GeneralCfg().LockingTimeout, lockIDs...)

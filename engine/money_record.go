@@ -354,7 +354,7 @@ func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) 
 
 // moneyCheckpointer is a DataDB that keeps money writes in memory until a checkpoint (deferredMoney).
 type moneyCheckpointer interface {
-	MoneyCheckpoint(position string) error
+	MoneyCheckpoint(position string, release uint64) (uint64, error)
 	MoneyCheckpointPosition() (string, error)
 	MoneyIncarnation() string
 }
@@ -362,26 +362,24 @@ type moneyCheckpointer interface {
 // MoneyCheckpoint stores the money writes kept in memory with position, the place in the caller's input they cover
 // (data_db.opts.redisMoneyDeferred).
 func (dm *DataManager) MoneyCheckpoint(position string) error {
-	c, ok := dm.dataDB.(moneyCheckpointer)
-	if !ok {
-		return fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
-	}
-	return c.MoneyCheckpoint(position)
+	_, err := dm.MoneyCheckpointIn(utils.EmptyString, position, 0)
+	return err
 }
 
 // MoneyCheckpointIn is MoneyCheckpoint asked of the memory named incarnation (MoneyIncarnation): refused with
 // utils.ErrMoneyMemoryLost, storing nothing, when this process's memory is another (the engine restarted since the
 // caller learnt its name, so what the caller wrote before is gone and the caller must replay from the stored
-// position). An empty incarnation checks nothing.
-func (dm *DataManager) MoneyCheckpointIn(incarnation, position string) error {
+// position). An empty incarnation checks nothing. It returns the checkpoint's number, and deletes with it the
+// records of the checkpoints numbered up to release (0: none), which the caller asks for no more.
+func (dm *DataManager) MoneyCheckpointIn(incarnation, position string, release uint64) (uint64, error) {
 	c, ok := dm.dataDB.(moneyCheckpointer)
 	if !ok {
-		return fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
+		return 0, fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
 	}
 	if incarnation != utils.EmptyString && incarnation != c.MoneyIncarnation() {
-		return utils.ErrMoneyMemoryLost
+		return 0, utils.ErrMoneyMemoryLost
 	}
-	return c.MoneyCheckpoint(position)
+	return c.MoneyCheckpoint(position, release)
 }
 
 // MoneyIncarnation names the memory money writes are kept in until a checkpoint: a new name each start.

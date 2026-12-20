@@ -811,7 +811,7 @@ func TestACheckpointAskedOfAnEarlierEngineStoresNothing(t *testing.T) {
 	if err != nil || before == "" {
 		t.Fatalf("incarnation %q (%v)", before, err)
 	}
-	if err := dmMoney.MoneyCheckpointIn(before, "1"); err != nil { // the same engine: stored
+	if _, err := dmMoney.MoneyCheckpointIn(before, "1", 0); err != nil { // the same engine: stored
 		t.Fatal(err)
 	}
 	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil { // lost with the engine below
@@ -822,7 +822,7 @@ func TestACheckpointAskedOfAnEarlierEngineStoresNothing(t *testing.T) {
 	if err != nil || after == "" || after == before {
 		t.Fatalf("restarted engine's incarnation %q (%v), earlier %q", after, err, before)
 	}
-	if err := dmAfter.MoneyCheckpointIn(before, "2"); !errors.Is(err, utils.ErrMoneyMemoryLost) {
+	if _, err := dmAfter.MoneyCheckpointIn(before, "2", 0); !errors.Is(err, utils.ErrMoneyMemoryLost) {
 		t.Fatalf("checkpoint of the earlier engine's memory: %v, want %v", err, utils.ErrMoneyMemoryLost)
 	}
 	if pos, err := dmAfter.MoneyCheckpointPosition(); err != nil || pos != "1" {
@@ -831,7 +831,7 @@ func TestACheckpointAskedOfAnEarlierEngineStoresNothing(t *testing.T) {
 	if recorded(t, rs, "c1/l1") {
 		t.Fatal("a debit of the earlier engine's memory stored")
 	}
-	if err := dmAfter.MoneyCheckpointIn(after, "2"); err != nil {
+	if _, err := dmAfter.MoneyCheckpointIn(after, "2", 0); err != nil {
 		t.Fatal(err)
 	}
 	if pos, err := dmAfter.MoneyCheckpointPosition(); err != nil || pos != "2" {
@@ -954,5 +954,59 @@ func TestARecentRequestIsNeverLookedUpInRedis(t *testing.T) {
 		if got := d.mayPredate(c.at, now); got != c.want {
 			t.Errorf("a request at %v: may predate %v, want %v", now.Sub(c.at), got, c.want)
 		}
+	}
+}
+
+// A checkpoint's records stay in Redis until a later checkpoint releases its number, whatever time passed: the
+// caller's input their writes came from may be asked again until then. Released records go with the next checkpoint,
+// a failed checkpoint releases nothing, and a restarted engine numbers after every record still held.
+func TestACheckpointsRecordsStayUntilReleased(t *testing.T) {
+	rs, dmMoney := deferredDM(t, time.Minute)
+	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil {
+		t.Fatal(err)
+	}
+	n1, err := dmMoney.MoneyCheckpointIn("", "1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(debit("c1/l2", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	exec := rs.deferred.exec
+	broken := errors.New("connection lost")
+	rs.deferred.exec = func(rueidis.Commands, map[string]string) error { return broken }
+	if _, err := dmMoney.MoneyCheckpointIn("", "2", n1); !errors.Is(err, broken) {
+		t.Fatalf("checkpoint: %v, want %v", err, broken)
+	}
+	rs.deferred.exec = exec
+	if !recorded(t, rs, "c1/l1") {
+		t.Fatal("a failed checkpoint released a record")
+	}
+	n2, err := dmMoney.MoneyCheckpointIn("", "2", n1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n2 <= n1 {
+		t.Fatalf("checkpoint numbers %d then %d", n1, n2)
+	}
+	if recorded(t, rs, "c1/l1") {
+		t.Fatal("a released record is still in Redis")
+	}
+	if !recorded(t, rs, "c1/l2") {
+		t.Fatal("a record not released is gone")
+	}
+	if n := redisGet(t, rs, "ZSCORE", redisMoneyRecentKey, debitKey("c1/l1")); n != "" {
+		t.Fatalf("a released record is still indexed as recent (%s)", n)
+	}
+	_, dmAfter := restarted(t, time.Minute)
+	n3, err := dmAfter.MoneyCheckpointIn("", "3", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n3 <= n2 {
+		t.Fatalf("a restarted engine numbered %d after %d", n3, n2)
+	}
+	if !recorded(t, rs, "c1/l2") {
+		t.Fatal("a restart released a record")
 	}
 }

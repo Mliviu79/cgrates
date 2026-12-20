@@ -515,14 +515,16 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 // from the position MoneyCheckpointPosition answers. With Incarnation (as MoneyCheckpointPosition answered it) it is
 // refused with MONEY_MEMORY_LOST when the engine restarted since: what the caller wrote to the earlier engine's
 // memory is gone, and the caller replays from the stored position instead of storing a later one over the gap.
-func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyCheckpoint, reply *string) error {
+func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyCheckpoint,
+	reply *MoneyCheckpointReply) error {
 	if args.Position == utils.EmptyString {
 		return utils.NewErrMandatoryIeMissing("Position")
 	}
-	if err := apierSv1.DataManager.MoneyCheckpointIn(args.Incarnation, args.Position); err != nil {
+	n, err := apierSv1.DataManager.MoneyCheckpointIn(args.Incarnation, args.Position, args.Release)
+	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
-	*reply = utils.OK
+	*reply = MoneyCheckpointReply{Number: n}
 	return nil
 }
 
@@ -530,6 +532,14 @@ func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyC
 type AttrMoneyCheckpoint struct {
 	Position    string
 	Incarnation string // empty: not checked
+	// Release deletes, with this checkpoint, the money records of the checkpoints numbered up to it (0: none): the
+	// caller kept its input up to where any of their writes came from, and asks for none of them again.
+	Release uint64
+}
+
+// MoneyCheckpointReply is the checkpoint's number: its records are released by a later checkpoint's Release.
+type MoneyCheckpointReply struct {
+	Number uint64
 }
 
 // MoneyCheckpointState is the position the last money checkpoint stored (empty when none did) and the name of the

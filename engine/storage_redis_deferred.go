@@ -94,10 +94,10 @@ type pendingAccount struct {
 	version int64
 }
 
-// pendingRecord is a money record no one changes, sealed and encoded only when a checkpoint stores it.
+// pendingRecord is a money record no one changes, sealed and encoded only when a checkpoint stores it. It is kept
+// until the caller releases its checkpoint (MoneyCheckpoint), never for a fixed time.
 type pendingRecord struct {
-	rec      *MoneyRecord
-	expireAt time.Time // zero: kept for good
+	rec *MoneyRecord
 }
 
 type recentKey struct {
@@ -201,6 +201,10 @@ func (b *moneyBatch) then(later *moneyBatch) {
 // deferMoney keeps rs's money writes in memory until MoneyCheckpoint, a checkpointed record answering repeats from
 // memory for window; it loads the keys of the records stored within the last window.
 func (rs *RedisStorage) deferMoney(window time.Duration) error {
+	if rs.moneyRecordTTL > 0 { // a record the caller may still ask for would expire under it
+		return fmt.Errorf("%w: data_db.opts.%s with %s: deferred money records are kept until the caller releases "+
+			"them", utils.ErrNotImplemented, utils.RedisMoneyRecordTTLCfg, utils.RedisMoneyDeferredCfg)
+	}
 	d := &deferredMoney{window: window, incarnation: utils.GenUUID(), pending: newMoneyBatch(), versions: map[string]int64{},
 		recent: map[string]time.Time{}, exec: func(cmds rueidis.Commands, typed map[string]string) error {
 			return checkpointTx(rs.client, cmds, typed)
@@ -432,14 +436,10 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 		return fmt.Errorf("%w: a money condition or fence with deferred money writes", utils.ErrNotImplemented)
 	}
 	var unchanged map[string]bool
-	var recExpire time.Time
 	keyed := rec != nil && rec.Key != utils.EmptyString
 	if rec != nil {
 		unchanged = rec.unchanged
 		if keyed {
-			if rs.moneyRecordTTL > 0 {
-				recExpire = time.Now().Add(rs.moneyRecordTTL)
-			}
 			if _, _, found := d.record(rec.Key); found {
 				return utils.ErrExists
 			}
@@ -500,7 +500,7 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 		d.versions[acc.ID] = acc.Version + 1
 	}
 	if keyed {
-		d.pending.records[rec.Key] = pendingRecord{rec: rec, expireAt: recExpire}
+		d.pending.records[rec.Key] = pendingRecord{rec: rec}
 	}
 	for key, p := range res {
 		d.putResourceLocked(key, p)
@@ -693,12 +693,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 		if err != nil {
 			return nil, nil, err
 		}
-		set := b.Set().Key(redisMoneyRecordPrefix + key).Value(rueidis.BinaryString(data))
-		if r.expireAt.IsZero() {
-			cmds = append(cmds, set.Build())
-		} else {
-			cmds = append(cmds, set.Pxat(r.expireAt).Build())
-		}
+		cmds = append(cmds, b.Set().Key(redisMoneyRecordPrefix+key).Value(rueidis.BinaryString(data)).Build())
 	}
 	for key, r := range batch.resources {
 		if r.whole {

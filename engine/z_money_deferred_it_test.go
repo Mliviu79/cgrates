@@ -1010,3 +1010,13 @@ func TestACheckpointsRecordsStayUntilReleased(t *testing.T) {
 		t.Fatal("a restart released a record")
 	}
 }
+
+// Deferred money records are kept until the caller releases them: a record lifetime on top is refused at start, as a
+// record the caller may still ask for would expire under it.
+func TestDeferredMoneyRefusesARecordLifetime(t *testing.T) {
+	rs := redisOnly(t)
+	rs.moneyRecordTTL = time.Hour
+	if err := rs.deferMoney(time.Minute); !errors.Is(err, utils.ErrNotImplemented) {
+		t.Fatalf("deferred money with a record lifetime: %v, want %v", err, utils.ErrNotImplemented)
+	}
+}

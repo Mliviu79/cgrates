@@ -211,3 +211,31 @@ func TestACutTellsWhatItGaveBackOfTheAuthorization(t *testing.T) {
 		t.Fatalf("5 short: kept %v, gave back %v; want 25 kept, 5 given back", got.Granted, got.Given)
 	}
 }
+
+// Use reported past what the claim was authorized is held whole: consumption is never refused, so a call granted 60
+// of 75 that reports 75 used leaves no room, and its renewal is refused rather than granted the 15 the grant never
+// counted (RFC 8506: reported usage is debited whole; the next grant only comes from what is left).
+func TestUseReportedPastTheGrantIsHeldWhole(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(60, 0))
+	if done, _, err := applyStep(rs, claimAgain(60, 75), "t", "t:acc", nil); err == nil {
+		t.Fatalf("renewal after 75 used on a grant of 60 granted %v, want it refused", done.Granted)
+	}
+}
+
+// A capture covering past what its claim holds keeps the owed rest held: 60 authorized, 75 reported, 40 posted
+// leaves 35 owed and the profile no room for another call.
+func TestACaptureKeepsTheUseOwedPastTheClaim(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(60, 0))
+	capture := postOnClaim(40, false)
+	capture.Covered = map[string]float64{"credit": 75}
+	if got := applied(t, rs, capture).Liability["credit"]; got != 35 {
+		t.Fatalf("liability %v, want 35 owed", got)
+	}
+	other := claimAgain(60, 0)
+	other.UsageID = "call/c2"
+	if done, _, err := applyStep(rs, other, "t", "t:acc", nil); err == nil {
+		t.Fatalf("another call granted %v while 35 is owed and 40 posted of 75, want it refused", done.Granted)
+	}
+}

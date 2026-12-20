@@ -154,12 +154,14 @@ type ResourceUsage struct {
 	Settling bool    `json:",omitempty"`
 }
 
-// liability is what the claim holds for use reported and not posted yet: never more than it holds.
+// liability is what the claim holds for use reported and not posted yet. Use reported past what the claim was
+// authorized is liability too: consumption is never refused, so it is held whole (a capture raises Units to it) and
+// leaves the room that much smaller for the next claim.
 func (ru *ResourceUsage) liability() float64 {
 	if ru == nil {
 		return 0
 	}
-	return math.Min(math.Max(ru.Covered-ru.Captured, 0), ru.Units)
+	return math.Max(ru.Covered-ru.Captured, 0)
 }
 
 // TenantID returns the concatenated key between tenant and ID
@@ -846,6 +848,9 @@ func (rs Resources) captureCovered(ruID string, unitsOf, covered map[string]floa
 		left.Units -= taken
 		left.Captured += used
 		left.Covered = math.Max(left.Covered, covered[r.rPrf.ID])
+		if owed := left.liability(); owed > left.Units { // used past what it was authorized: held whole
+			left.Units = owed
+		}
 		if final {
 			left.Units, left.Settling = left.liability(), true
 			if r.ttl != nil && *r.ttl > 0 {

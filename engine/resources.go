@@ -899,6 +899,35 @@ func (rs Resources) free() (free, short map[string]float64) {
 	return free, short
 }
 
+// shrunk is the whole quantity a claim (usage id, perUnit units per quantity) keeps when it gives back what its
+// resources are short now: its authorization (what it holds past its liability) less the most quantity any short
+// resource needs, never below floor; its authorization when nothing is short.
+func (rs Resources) shrunk(id string, perUnit map[string]float64, floor float64) float64 {
+	auth, need := math.Inf(1), 0.0
+	for _, r := range rs {
+		f := perUnit[r.rPrf.ID]
+		if f <= 0 {
+			continue
+		}
+		var held float64
+		if own := r.Usages[id]; own != nil {
+			held = own.Units - own.liability()
+		}
+		auth = math.Min(auth, math.Floor(held/f))
+		limit := r.rPrf.Limit
+		if r.rPrf.Ledger && r.ledgerLimit != nil {
+			limit = *r.ledgerLimit
+		}
+		if short := r.TotalUsage() - limit; limit != -1 && short > 0 {
+			need = math.Max(need, math.Ceil(short/f))
+		}
+	}
+	if math.IsInf(auth, 1) {
+		return floor
+	}
+	return math.Max(floor, auth-need)
+}
+
 // held is what each resource holds under the usage ruID now, and how much of it is liability, by profile ID.
 func (rs Resources) held(ruID string) (held, liability map[string]float64) {
 	for _, r := range rs {

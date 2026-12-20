@@ -162,3 +162,26 @@ func TestACutTellsWhatIsStillShort(t *testing.T) {
 		t.Fatalf("short after a cut to 35: %v, want nothing", got)
 	}
 }
+
+// A cut asked from a shortfall gives back only what is short now (Shortfall): 15 short, the other call asked to keep
+// nothing gives back 15 and keeps 35; asked again once nothing is short (a replay of an old shortfall), it gives
+// back nothing.
+func TestACutGivesBackOnlyWhatIsShortNow(t *testing.T) {
+	rs := credit()
+	other := claimAgain(50, 0)
+	other.UsageID = "call/c2"
+	applied(t, rs, other)
+	applied(t, rs, claimAgain(60, 0))
+	applied(t, rs, postOnClaim(40, false))
+	cut := func(key string) *AllowanceStep {
+		s := claimAgain(1<<20, 0)
+		s.UsageID, s.Admitted, s.Granted, s.Shortfall = "call/c2", true, 0, true
+		return s
+	}
+	if got := applied(t, rs, cut("a")); got.Granted != 35 || len(got.Short) != 0 {
+		t.Fatalf("cut while 15 short kept %v, short %v; want 35 kept and nothing short", got.Granted, got.Short)
+	}
+	if got := applied(t, rs, cut("b")); got.Granted != 35 {
+		t.Fatalf("cut with nothing short kept %v, want 35: nothing given back", got.Granted)
+	}
+}

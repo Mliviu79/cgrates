@@ -56,6 +56,10 @@ type AllowanceStep struct {
 	// while the record is there the repeat is answered from it, as any repeat.
 	Admitted bool
 	Granted  float64
+	// Shortfall makes an Admitted UpTo claim of a usage held already a cut: it gives back only what its profiles are
+	// short now (holds and posts past their limit), at most down to Granted, so a cut asked from a shortfall that no
+	// longer stands (others gave the room back since) takes nothing. Granted then tells what the claim kept.
+	Shortfall bool
 	// Covered is what the claim's holder reported used so far, whole units by profile ID (cumulative: lower than the
 	// claim's changes nothing), on a claim, a capture or a final of a claim held already. What it covers that no
 	// capture posted yet is the claim's liability: a claim again keeps it and replaces only the authorization, a
@@ -156,6 +160,9 @@ func (s *AllowanceStep) content() []string {
 	out := []string{"allowance", s.Op, s.UsageID, strconv.FormatBool(s.Optional)}
 	if s.UpTo != 0 {
 		out = append(out, "upto", strconv.FormatFloat(s.UpTo, 'g', -1, 64))
+	}
+	if s.Shortfall {
+		out = append(out, "shortfall")
 	}
 	if !s.Time.IsZero() {
 		out = append(out, s.Time.UTC().Format(time.RFC3339Nano))
@@ -426,6 +433,9 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			var err error
 			if s.Admitted {
 				granted = s.Granted
+				if s.Shortfall {
+					granted = rs.shrunk(s.UsageID, s.UnitsOf, s.Granted)
+				}
 			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
 				return refused(err)
 			}

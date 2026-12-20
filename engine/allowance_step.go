@@ -79,8 +79,11 @@ type AllowanceDone struct {
 	// usage is never refused, so the caller tells from it (less what it posted) which of its marks the capture
 	// crossed and how much went past the profile's limit. A ledger's (its use is the debit) is not told.
 	Posted map[string]float64 `json:",omitempty"`
-	// Granted is the quantity an UpTo claim took.
+	// Granted is the quantity an UpTo claim took: its authorization, the liability it keeps apart.
 	Granted float64 `json:",omitempty"`
+	// Given is the quantity a cut (Shortfall) gave back of the authorization it held: the time the call loses,
+	// whatever liability and captures the claim carries.
+	Given float64 `json:",omitempty"`
 	// Held is what the claim holds on each profile once a capture or a final posted, and Liability how much of it is
 	// liability (AllowanceStep.Covered): Held less Liability is what still covers the authorization.
 	Held      map[string]float64 `json:",omitempty"`
@@ -428,13 +431,13 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		if s.Labels != nil {
 			labels = utils.NewStringSet(s.Labels)
 		}
-		unitsOf, granted := s.UnitsOf, 0.0
+		unitsOf, granted, given := s.UnitsOf, 0.0, 0.0
 		if s.UpTo != 0 {
 			var err error
 			if s.Admitted {
 				granted = s.Granted
 				if s.Shortfall {
-					granted = rs.shrunk(s.UsageID, s.UnitsOf, s.Granted)
+					granted, given = rs.shrunk(s.UsageID, s.UnitsOf, s.Granted)
 				}
 			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
 				return refused(err)
@@ -464,7 +467,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 				utils.FieldsSep)
 		}
 		_, short := rs.free() // a claim that gives room back (a cut) tells what is still short
-		return &AllowanceDone{Message: msg, Granted: granted, Short: short}, restore, nil
+		return &AllowanceDone{Message: msg, Granted: granted, Given: given, Short: short}, restore, nil
 	case AllowanceCapture, AllowanceFinal:
 		for _, r := range rs {
 			if want, has := s.Expect[r.rPrf.ID]; has && r.Posted != want {

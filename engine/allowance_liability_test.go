@@ -185,3 +185,29 @@ func TestACutGivesBackOnlyWhatIsShortNow(t *testing.T) {
 		t.Fatalf("cut with nothing short kept %v, want 35: nothing given back", got.Granted)
 	}
 }
+
+// A cut tells what it gave back of the authorization (Given), apart from the liability the claim keeps: a call with
+// a 50 grant that reported 20 used (its liability) holds 30 authorized; with nothing short a cut gives back nothing,
+// and 5 short gives back 5, whatever the claim's liability.
+func TestACutTellsWhatItGaveBackOfTheAuthorization(t *testing.T) {
+	rs := credit()
+	applied(t, rs, claimAgain(50, 0))
+	report := postOnClaim(0, false)
+	report.Covered = map[string]float64{"credit": 20}
+	applied(t, rs, report)
+	cut := func() *AllowanceStep {
+		s := claimAgain(1<<20, 20)
+		s.Admitted, s.Granted, s.Shortfall = true, 0, true
+		return s
+	}
+	if got := applied(t, rs, cut()); got.Granted != 30 || got.Given != 0 {
+		t.Fatalf("nothing short: kept %v, gave back %v; want 30 kept, nothing given back", got.Granted, got.Given)
+	}
+	other := claimAgain(50, 0)
+	other.UsageID = "call/c2"
+	other.UpTo, other.Admitted, other.Granted = 30, true, 30 // decided: 75 limit, 50 + 30 held: 5 short
+	applied(t, rs, other)
+	if got := applied(t, rs, cut()); got.Granted != 25 || got.Given != 5 {
+		t.Fatalf("5 short: kept %v, gave back %v; want 25 kept, 5 given back", got.Granted, got.Given)
+	}
+}

@@ -901,8 +901,8 @@ func (rs Resources) free() (free, short map[string]float64) {
 
 // shrunk is the whole quantity a claim (usage id, perUnit units per quantity) keeps when it gives back what its
 // resources are short now: its authorization (what it holds past its liability) less the most quantity any short
-// resource needs, never below floor; its authorization when nothing is short.
-func (rs Resources) shrunk(id string, perUnit map[string]float64, floor float64) float64 {
+// resource needs, never below floor; its authorization when nothing is short. given is what it gives back.
+func (rs Resources) shrunk(id string, perUnit map[string]float64, floor float64) (granted, given float64) {
 	auth, need := math.Inf(1), 0.0
 	for _, r := range rs {
 		f := perUnit[r.rPrf.ID]
@@ -923,9 +923,10 @@ func (rs Resources) shrunk(id string, perUnit map[string]float64, floor float64)
 		}
 	}
 	if math.IsInf(auth, 1) {
-		return floor
+		return floor, 0
 	}
-	return math.Max(floor, auth-need)
+	granted = math.Max(floor, auth-need)
+	return granted, math.Max(auth-granted, 0)
 }
 
 // held is what each resource holds under the usage ruID now, and how much of it is liability, by profile ID.

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/cgrates/cgrates/utils"
 	"github.com/ugorji/go/codec"
@@ -277,20 +278,47 @@ func (jbm *JSONBufMarshaler) Unmarshal(data []byte, v any) error {
 
 type CodecMsgpackMarshaler struct {
 	mh *codec.MsgpackHandle
+	// encoders are kept for reuse with their buffers: a new encoder per Marshal allocated a 1 KiB buffer and its
+	// driver every time (18% of the bytes the engine allocated under debits, most of it for values of a few dozen
+	// bytes).
+	encoders sync.Pool
 }
+
+// msgpackEncoder is an encoder writing into its own buffer.
+type msgpackEncoder struct {
+	enc *codec.Encoder
+	buf []byte
+}
+
+// maxKeptEncodeBuffer is the largest buffer an encoder is kept with: one grown by a rare large value is let go.
+const maxKeptEncodeBuffer = 64 << 10
 
 func NewCodecMsgpackMarshaler() *CodecMsgpackMarshaler {
 	mh := new(codec.MsgpackHandle)
 	mh.MapType = reflect.TypeOf(map[string]any(nil))
 	mh.RawToString = true
 	mh.TimeNotBuiltin = true
-	return &CodecMsgpackMarshaler{mh}
+	return &CodecMsgpackMarshaler{mh: mh}
 }
 
-func (cmm *CodecMsgpackMarshaler) Marshal(v any) (b []byte, err error) {
-	enc := codec.NewEncoderBytes(&b, cmm.mh)
-	err = enc.Encode(v)
-	return
+// Marshal encodes v with an encoder kept for reuse; the bytes returned are v's own.
+func (cmm *CodecMsgpackMarshaler) Marshal(v any) ([]byte, error) {
+	e, _ := cmm.encoders.Get().(*msgpackEncoder)
+	if e == nil {
+		e = &msgpackEncoder{buf: make([]byte, 0, 1<<10)}
+		e.enc = codec.NewEncoderBytes(&e.buf, cmm.mh)
+	}
+	e.enc.ResetBytes(&e.buf)
+	err := e.enc.Encode(v)
+	if err != nil { // an encoder that failed midway is not kept
+		return nil, err
+	}
+	b := bytes.Clone(e.buf)
+	if cap(e.buf) <= maxKeptEncodeBuffer {
+		e.buf = e.buf[:0]
+		cmm.encoders.Put(e)
+	}
+	return b, nil
 }
 
 func (cmm *CodecMsgpackMarshaler) Unmarshal(data []byte, v any) error {

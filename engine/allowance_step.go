@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cgrates/cgrates/config"
@@ -88,9 +89,9 @@ type AllowanceDone struct {
 	// liability (AllowanceStep.Covered): Held less Liability is what still covers the authorization.
 	Held      map[string]float64 `json:",omitempty"`
 	Liability map[string]float64 `json:",omitempty"`
-	// Free is the room each profile of a capture or a final has left for anyone, by profile ID (a ledger's: its
-	// account's spendable less what is held): with Held less Liability, what the claim's authorization can still
-	// draw on. A profile without a limit is not told.
+	// Free is the room each profile of the step has left for anyone once it applied, by profile ID (a ledger's: its
+	// account's spendable less what is held): with Held less Liability, what a claim's authorization can still draw
+	// on. A profile without a limit is not told; an Optional claim refused tells nothing.
 	Free map[string]float64 `json:",omitempty"`
 	// Short is how far each profile of the step holds and posts past its limit once it applied, by profile ID, only
 	// where it does: usage is never refused, so a capture past its claim can leave other claims' authorizations
@@ -101,6 +102,10 @@ type AllowanceDone struct {
 	// reported after it occurred partly in the next window, so the caller posts the part that occurred after Ends
 	// there and the rest in this one (RFC 4006 Tariff-Change-Usage: units before and after a change are told apart).
 	Ends map[string]time.Time `json:",omitempty"`
+	// Seq orders what commits did on a resource: a commit applied after another on any of the same resources has a
+	// higher Seq, also across a restart, so a caller holding results that came back out of order keeps the latest
+	// (every step of one commit has the same). A repeat answered from its record tells the Seq it had.
+	Seq uint64 `json:",omitempty"`
 }
 
 // check refuses a step that cannot be applied, before anything is locked.
@@ -400,6 +405,15 @@ func resourceIDAt(p *ResourceProfile, at time.Time) (string, error) {
 	return windowID(p.ID, start), nil
 }
 
+// allowanceSeq numbers the commits that applied allowance steps, while their resources are locked. It starts at the
+// wall clock in nanoseconds, so a restarted engine numbers after every commit of the one before it (no engine
+// commits once a nanosecond).
+var allowanceSeq = func() *atomic.Uint64 {
+	var n atomic.Uint64
+	n.Store(uint64(time.Now().UnixNano()))
+	return &n
+}()
+
 // applyAllowances applies the steps in order to their locked resources, a ledger resource's limit being the
 // spendable credit of its account (spendable, by tenant:account; own is the debit's own account), and returns what each did, the resources they changed, and what undoes them all. An Optional claim without room is
 // told as refused and changes nothing; any other failure undoes the steps applied before it.
@@ -426,6 +440,10 @@ func applyAllowances(per []Resources, steps []*AllowanceStep, tnt, own string,
 			return nil, nil, nil, err
 		}
 		done[i], undos = d, append(undos, u)
+	}
+	seq := allowanceSeq.Add(1)
+	for _, d := range done {
+		d.Seq = seq
 	}
 	// only what the steps left unstored is written with the money (Resource.Changed): a step that took a
 	// resource without changing it (a capture of 0 units) writes nothing of it
@@ -542,8 +560,9 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			msg = strings.Join(slices.DeleteFunc(past, func(id string) bool { return !labels.Has(id) }),
 				utils.FieldsSep)
 		}
-		_, short := rs.free() // a claim that gives room back (a cut) tells what is still short
-		return &AllowanceDone{Message: msg, Granted: granted, Given: given, Short: short, Ends: ends}, restore, nil
+		free, short := rs.free() // a claim that gives room back (a cut) tells what is still short
+		return &AllowanceDone{Message: msg, Granted: granted, Given: given, Free: free, Short: short, Ends: ends},
+			restore, nil
 	case AllowanceCapture, AllowanceFinal:
 		for _, r := range rs {
 			if want, has := s.Expect[r.rPrf.ID]; has && r.Posted != want {
@@ -565,7 +584,8 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 				r.clearUsage(s.UsageID) // errors only when the ID is not there
 			}
 		}
-		return &AllowanceDone{}, restore, nil
+		free, _ := rs.free()
+		return &AllowanceDone{Free: free}, restore, nil
 	}
 }
 

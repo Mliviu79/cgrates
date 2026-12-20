@@ -17,53 +17,53 @@ import (
 
 const (
 	// ----- content types ----
-	codecSelferCcUTF89573 = 1
-	codecSelferCcRAW9573  = 255
+	codecSelferCcUTF83765 = 1
+	codecSelferCcRAW3765  = 255
 	// ----- value types used ----
-	codecSelferValueTypeArray9573     = 10
-	codecSelferValueTypeMap9573       = 9
-	codecSelferValueTypeString9573    = 6
-	codecSelferValueTypeInt9573       = 2
-	codecSelferValueTypeUint9573      = 3
-	codecSelferValueTypeFloat9573     = 4
-	codecSelferValueTypeNil9573       = 1
-	codecSelferBitsize9573            = uint8(32 << (^uint(0) >> 63))
-	codecSelferDecContainerLenNil9573 = -2147483648
+	codecSelferValueTypeArray3765     = 10
+	codecSelferValueTypeMap3765       = 9
+	codecSelferValueTypeString3765    = 6
+	codecSelferValueTypeInt3765       = 2
+	codecSelferValueTypeUint3765      = 3
+	codecSelferValueTypeFloat3765     = 4
+	codecSelferValueTypeNil3765       = 1
+	codecSelferBitsize3765            = uint8(32 << (^uint(0) >> 63))
+	codecSelferDecContainerLenNil3765 = -2147483648
 )
 
 var (
-	errCodecSelferOnlyMapOrArrayEncodeToStruct9573                = errors.New(`only encoded map or array can be decoded into a struct`)
+	errCodecSelferOnlyMapOrArrayEncodeToStruct3765                = errors.New(`only encoded map or array can be decoded into a struct`)
 	_                                              sort.Interface = nil
 )
 
-type codecSelfer9573 struct{}
+type codecSelfer3765 struct{}
 
-func codecSelfer9573False() bool { return false }
-func codecSelfer9573True() bool  { return true }
+func codecSelfer3765False() bool { return false }
+func codecSelfer3765True() bool  { return true }
 
-type codecSelfer9573stringSlice []string
+type codecSelfer3765stringSlice []string
 
-func (p codecSelfer9573stringSlice) Len() int           { return len(p) }
-func (p codecSelfer9573stringSlice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
-func (p codecSelfer9573stringSlice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
+func (p codecSelfer3765stringSlice) Len() int           { return len(p) }
+func (p codecSelfer3765stringSlice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
+func (p codecSelfer3765stringSlice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
 
-type codecSelfer9573uint64Slice []uint64
+type codecSelfer3765uint64Slice []uint64
 
-func (p codecSelfer9573uint64Slice) Len() int           { return len(p) }
-func (p codecSelfer9573uint64Slice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
-func (p codecSelfer9573uint64Slice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
+func (p codecSelfer3765uint64Slice) Len() int           { return len(p) }
+func (p codecSelfer3765uint64Slice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
+func (p codecSelfer3765uint64Slice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
 
-type codecSelfer9573int64Slice []int64
+type codecSelfer3765int64Slice []int64
 
-func (p codecSelfer9573int64Slice) Len() int           { return len(p) }
-func (p codecSelfer9573int64Slice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
-func (p codecSelfer9573int64Slice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
+func (p codecSelfer3765int64Slice) Len() int           { return len(p) }
+func (p codecSelfer3765int64Slice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
+func (p codecSelfer3765int64Slice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
 
-type codecSelfer9573float64Slice []float64
+type codecSelfer3765float64Slice []float64
 
-func (p codecSelfer9573float64Slice) Len() int           { return len(p) }
-func (p codecSelfer9573float64Slice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
-func (p codecSelfer9573float64Slice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
+func (p codecSelfer3765float64Slice) Len() int           { return len(p) }
+func (p codecSelfer3765float64Slice) Swap(i, j int)      { p[uint(i)], p[uint(j)] = p[uint(j)], p[uint(i)] }
+func (p codecSelfer3765float64Slice) Less(i, j int) bool { return p[uint(i)] < p[uint(j)] }
 
 func init() {
 	if codec1978.GenVersion != 28 {
@@ -79,7 +79,7 @@ func init() {
 
 func (MoneyRecord) codecSelferViaCodecgen() {}
 func (x *MoneyRecord) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -446,32 +446,32 @@ func (x *MoneyRecord) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *MoneyRecord) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = MoneyRecord{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *MoneyRecord) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -514,7 +514,7 @@ func (x *MoneyRecord) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 				z.DecFallback(&x.CreatedAt, false)
 			}
 		case "Version":
-			x.Version = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize9573))
+			x.Version = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize3765))
 		case "ResultHash":
 			x.ResultHash = (string)(z.DecStringZC(r.DecodeStringAsBytes()))
 		case "Allowances":
@@ -530,7 +530,7 @@ func (x *MoneyRecord) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *MoneyRecord) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyj19 int
@@ -605,7 +605,7 @@ func (x *MoneyRecord) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		return
 	}
 	z.DecReadArrayElem()
-	x.Version = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize9573))
+	x.Version = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize3765))
 	yyj19++
 	yyb19 = !z.DecContainerNext(yyj19, l, yyhl19)
 	if yyb19 {
@@ -651,7 +651,7 @@ func (x *MoneyRecord) IsCodecEmpty() bool {
 
 func (CallCost) codecSelferViaCodecgen() {}
 func (x *CallCost) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -955,32 +955,32 @@ func (x *CallCost) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *CallCost) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = CallCost{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *CallCost) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -1035,7 +1035,7 @@ func (x *CallCost) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *CallCost) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyj17 int
@@ -1158,7 +1158,7 @@ func (x *CallCost) IsCodecEmpty() bool {
 
 func (AccountSummary) codecSelferViaCodecgen() {}
 func (x *AccountSummary) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -1299,32 +1299,32 @@ func (x *AccountSummary) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *AccountSummary) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = AccountSummary{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *AccountSummary) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -1354,7 +1354,7 @@ func (x *AccountSummary) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *AccountSummary) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyj10 int
@@ -1416,7 +1416,7 @@ func (x *AccountSummary) IsCodecEmpty() bool {
 
 func (BalanceSummary) codecSelferViaCodecgen() {}
 func (x *BalanceSummary) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -1719,32 +1719,32 @@ func (x *BalanceSummary) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *BalanceSummary) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = BalanceSummary{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *BalanceSummary) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -1801,7 +1801,7 @@ func (x *BalanceSummary) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *BalanceSummary) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyj15 int
@@ -1914,7 +1914,7 @@ func (x *BalanceSummary) IsCodecEmpty() bool {
 
 func (AllowanceDone) codecSelferViaCodecgen() {}
 func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -1927,7 +1927,7 @@ func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
 		yy2arr2 := z.EncBasicHandle().StructToArray
 		_ = yy2arr2
 		const yyr2 bool = false // struct tag has 'toArray'
-		var yyq2 = [11]bool{    // should field at this index be written?
+		var yyq2 = [12]bool{    // should field at this index be written?
 			x.Message != "",       // Message
 			bool(x.Refused),       // Refused
 			len(x.Excess) != 0,    // Excess
@@ -1939,10 +1939,11 @@ func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
 			len(x.Free) != 0,      // Free
 			len(x.Short) != 0,     // Short
 			len(x.Ends) != 0,      // Ends
+			x.Seq != 0,            // Seq
 		}
 		_ = yyq2
 		if yyr2 || yy2arr2 {
-			z.EncWriteArrayStart(11)
+			z.EncWriteArrayStart(12)
 			z.EncWriteArrayElem()
 			if yyq2[0] {
 				r.EncodeString(string(x.Message))
@@ -2036,6 +2037,12 @@ func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
 				} // end block: if x.Ends map == nil
 			} else {
 				r.EncodeNil()
+			}
+			z.EncWriteArrayElem()
+			if yyq2[11] {
+				r.EncodeUint(uint64(x.Seq))
+			} else {
+				r.EncodeUint(0)
 			}
 			z.EncWriteArrayEnd()
 		} else {
@@ -2172,6 +2179,16 @@ func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
 					z.EncWriteMapElemValue()
 					r.EncodeBool(bool(x.Refused))
 				}
+				if yyq2[11] {
+					z.EncWriteMapElemKey()
+					if z.IsJSONHandle() {
+						z.EncWr().WriteStr("\"Seq\"")
+					} else {
+						r.EncodeString(`Seq`)
+					}
+					z.EncWriteMapElemValue()
+					r.EncodeUint(uint64(x.Seq))
+				}
 				if yyq2[9] {
 					z.EncWriteMapElemKey()
 					if z.IsJSONHandle() {
@@ -2325,6 +2342,16 @@ func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
 						h.encMapstringtime_Time((map[string]time.Time)(x.Ends), e)
 					} // end block: if x.Ends map == nil
 				}
+				if yyq2[11] {
+					z.EncWriteMapElemKey()
+					if z.IsJSONHandle() {
+						z.EncWr().WriteStr("\"Seq\"")
+					} else {
+						r.EncodeString(`Seq`)
+					}
+					z.EncWriteMapElemValue()
+					r.EncodeUint(uint64(x.Seq))
+				}
 			}
 			z.EncWriteMapEnd()
 		}
@@ -2332,32 +2359,32 @@ func (x *AllowanceDone) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *AllowanceDone) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = AllowanceDone{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *AllowanceDone) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -2388,6 +2415,8 @@ func (x *AllowanceDone) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 			z.F.DecMapStringFloat64X(&x.Short, d)
 		case "Ends":
 			h.decMapstringtime_Time((*map[string]time.Time)(&x.Ends), d)
+		case "Seq":
+			x.Seq = (uint64)(r.DecodeUint64())
 		default:
 			z.DecStructFieldNotFound(-1, string(yys3))
 		} // end switch yys3
@@ -2395,113 +2424,121 @@ func (x *AllowanceDone) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *AllowanceDone) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
-	var yyj22 int
-	var yyb22 bool
-	var yyhl22 bool = l >= 0
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	var yyj23 int
+	var yyb23 bool
+	var yyhl23 bool = l >= 0
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	x.Message = (string)(z.DecStringZC(r.DecodeStringAsBytes()))
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	x.Refused = (bool)(r.DecodeBool())
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	z.F.DecMapStringFloat64X(&x.Excess, d)
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	z.F.DecMapStringFloat64X(&x.Posted, d)
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	x.Granted = (float64)(r.DecodeFloat64())
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	x.Given = (float64)(r.DecodeFloat64())
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	z.F.DecMapStringFloat64X(&x.Held, d)
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	z.F.DecMapStringFloat64X(&x.Liability, d)
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	z.F.DecMapStringFloat64X(&x.Free, d)
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	z.F.DecMapStringFloat64X(&x.Short, d)
-	yyj22++
-	yyb22 = !z.DecContainerNext(yyj22, l, yyhl22)
-	if yyb22 {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
 		z.DecReadArrayEnd()
 		return
 	}
 	z.DecReadArrayElem()
 	h.decMapstringtime_Time((*map[string]time.Time)(&x.Ends), d)
-	yyj22++
-	for ; z.DecContainerNext(yyj22, l, yyhl22); yyj22++ {
+	yyj23++
+	yyb23 = !z.DecContainerNext(yyj23, l, yyhl23)
+	if yyb23 {
+		z.DecReadArrayEnd()
+		return
+	}
+	z.DecReadArrayElem()
+	x.Seq = (uint64)(r.DecodeUint64())
+	yyj23++
+	for ; z.DecContainerNext(yyj23, l, yyhl23); yyj23++ {
 		z.DecReadArrayElem()
-		z.DecStructFieldNotFound(yyj22-1, "")
+		z.DecStructFieldNotFound(yyj23-1, "")
 	}
 }
 
 func (x *AllowanceDone) IsCodecEmpty() bool {
-	return !(x.Message != "" || bool(x.Refused) || len(x.Excess) != 0 || len(x.Posted) != 0 || x.Granted != 0 || x.Given != 0 || len(x.Held) != 0 || len(x.Liability) != 0 || len(x.Free) != 0 || len(x.Short) != 0 || len(x.Ends) != 0 || false)
+	return !(x.Message != "" || bool(x.Refused) || len(x.Excess) != 0 || len(x.Posted) != 0 || x.Granted != 0 || x.Given != 0 || len(x.Held) != 0 || len(x.Liability) != 0 || len(x.Free) != 0 || len(x.Short) != 0 || len(x.Ends) != 0 || x.Seq != 0 || false)
 }
 
 func (PricedDone) codecSelferViaCodecgen() {}
 func (x *PricedDone) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -2630,32 +2667,32 @@ func (x *PricedDone) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *PricedDone) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = PricedDone{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *PricedDone) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -2679,7 +2716,7 @@ func (x *PricedDone) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *PricedDone) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyj8 int
@@ -2729,7 +2766,7 @@ func (x *PricedDone) IsCodecEmpty() bool {
 
 func (TimeSpan) codecSelferViaCodecgen() {}
 func (x *TimeSpan) CodecEncodeSelf(e *codec1978.Encoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if z.EncBasicHandle().CheckCircularRef {
@@ -3120,32 +3157,32 @@ func (x *TimeSpan) CodecEncodeSelf(e *codec1978.Encoder) {
 }
 
 func (x *TimeSpan) CodecDecodeSelf(d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	yyct2 := r.ContainerType()
-	if yyct2 == codecSelferValueTypeNil9573 {
+	if yyct2 == codecSelferValueTypeNil3765 {
 		*(x) = TimeSpan{}
-	} else if yyct2 == codecSelferValueTypeMap9573 {
+	} else if yyct2 == codecSelferValueTypeMap3765 {
 		yyl2 := z.DecReadMapStart()
 		if yyl2 == 0 {
 		} else {
 			x.codecDecodeSelfFromMap(yyl2, d)
 		}
 		z.DecReadMapEnd()
-	} else if yyct2 == codecSelferValueTypeArray9573 {
+	} else if yyct2 == codecSelferValueTypeArray3765 {
 		yyl2 := z.DecReadArrayStart()
 		if yyl2 != 0 {
 			x.codecDecodeSelfFromArray(yyl2, d)
 		}
 		z.DecReadArrayEnd()
 	} else {
-		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct9573)
+		panic(errCodecSelferOnlyMapOrArrayEncodeToStruct3765)
 	}
 }
 
 func (x *TimeSpan) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyhl3 bool = l >= 0
@@ -3231,7 +3268,7 @@ func (x *TimeSpan) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 		case "RatingPlanId":
 			x.RatingPlanId = (string)(z.DecStringZC(r.DecodeStringAsBytes()))
 		case "CompressFactor":
-			x.CompressFactor = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize9573))
+			x.CompressFactor = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize3765))
 		default:
 			z.DecStructFieldNotFound(-1, string(yys3))
 		} // end switch yys3
@@ -3239,7 +3276,7 @@ func (x *TimeSpan) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 }
 
 func (x *TimeSpan) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
-	var h codecSelfer9573
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 	var yyj22 int
@@ -3393,7 +3430,7 @@ func (x *TimeSpan) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		return
 	}
 	z.DecReadArrayElem()
-	x.CompressFactor = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize9573))
+	x.CompressFactor = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize3765))
 	yyj22++
 	for ; z.DecContainerNext(yyj22, l, yyhl22); yyj22++ {
 		z.DecReadArrayElem()
@@ -3405,8 +3442,8 @@ func (x *TimeSpan) IsCodecEmpty() bool {
 	return !(!(x.TimeStart.IsZero()) || !(x.TimeEnd.IsZero()) || x.Cost != 0 || x.DurationIndex != 0 || len(x.Increments) != 0 || x.MatchedSubject != "" || x.MatchedPrefix != "" || x.MatchedDestId != "" || x.RatingPlanId != "" || x.CompressFactor != 0 || false)
 }
 
-func (x codecSelfer9573) encSlicePtrtoAllowanceDone(v []*AllowanceDone, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encSlicePtrtoAllowanceDone(v []*AllowanceDone, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -3429,8 +3466,8 @@ func (x codecSelfer9573) encSlicePtrtoAllowanceDone(v []*AllowanceDone, e *codec
 	z.EncWriteArrayEnd()
 }
 
-func (x codecSelfer9573) decSlicePtrtoAllowanceDone(v *[]*AllowanceDone, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decSlicePtrtoAllowanceDone(v *[]*AllowanceDone, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 
@@ -3517,8 +3554,8 @@ func (x codecSelfer9573) decSlicePtrtoAllowanceDone(v *[]*AllowanceDone, d *code
 	}
 }
 
-func (x codecSelfer9573) encSlicePtrtoCallCost(v []*CallCost, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encSlicePtrtoCallCost(v []*CallCost, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -3541,8 +3578,8 @@ func (x codecSelfer9573) encSlicePtrtoCallCost(v []*CallCost, e *codec1978.Encod
 	z.EncWriteArrayEnd()
 }
 
-func (x codecSelfer9573) decSlicePtrtoCallCost(v *[]*CallCost, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decSlicePtrtoCallCost(v *[]*CallCost, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 
@@ -3629,8 +3666,8 @@ func (x codecSelfer9573) decSlicePtrtoCallCost(v *[]*CallCost, d *codec1978.Deco
 	}
 }
 
-func (x codecSelfer9573) encSlicePtrtoPricedDone(v []*PricedDone, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encSlicePtrtoPricedDone(v []*PricedDone, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -3653,8 +3690,8 @@ func (x codecSelfer9573) encSlicePtrtoPricedDone(v []*PricedDone, e *codec1978.E
 	z.EncWriteArrayEnd()
 }
 
-func (x codecSelfer9573) decSlicePtrtoPricedDone(v *[]*PricedDone, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decSlicePtrtoPricedDone(v *[]*PricedDone, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 
@@ -3741,8 +3778,8 @@ func (x codecSelfer9573) decSlicePtrtoPricedDone(v *[]*PricedDone, d *codec1978.
 	}
 }
 
-func (x codecSelfer9573) encTimeSpans(v TimeSpans, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encTimeSpans(v TimeSpans, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -3765,8 +3802,8 @@ func (x codecSelfer9573) encTimeSpans(v TimeSpans, e *codec1978.Encoder) {
 	z.EncWriteArrayEnd()
 }
 
-func (x codecSelfer9573) decTimeSpans(v *TimeSpans, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decTimeSpans(v *TimeSpans, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 
@@ -3853,8 +3890,8 @@ func (x codecSelfer9573) decTimeSpans(v *TimeSpans, d *codec1978.Decoder) {
 	}
 }
 
-func (x codecSelfer9573) encBalanceSummaries(v BalanceSummaries, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encBalanceSummaries(v BalanceSummaries, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -3877,8 +3914,8 @@ func (x codecSelfer9573) encBalanceSummaries(v BalanceSummaries, e *codec1978.En
 	z.EncWriteArrayEnd()
 }
 
-func (x codecSelfer9573) decBalanceSummaries(v *BalanceSummaries, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decBalanceSummaries(v *BalanceSummaries, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 
@@ -3965,8 +4002,8 @@ func (x codecSelfer9573) decBalanceSummaries(v *BalanceSummaries, d *codec1978.D
 	}
 }
 
-func (x codecSelfer9573) encMapstringtime_Time(v map[string]time.Time, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encMapstringtime_Time(v map[string]time.Time, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -3976,7 +4013,7 @@ func (x codecSelfer9573) encMapstringtime_Time(v map[string]time.Time, e *codec1
 		for k, _ := range v {
 			yys1 = append(yys1, string(k))
 		}
-		sort.Sort(codecSelfer9573stringSlice(yys1))
+		sort.Sort(codecSelfer3765stringSlice(yys1))
 		z.EncWriteMapStart(len(v))
 		for _, yyv1 := range yys1 {
 			z.EncWriteMapElemKey()
@@ -4018,14 +4055,14 @@ func (x codecSelfer9573) encMapstringtime_Time(v map[string]time.Time, e *codec1
 	}
 }
 
-func (x codecSelfer9573) decMapstringtime_Time(v *map[string]time.Time, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decMapstringtime_Time(v *map[string]time.Time, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 
 	yyv1 := *v
 	yyl1 := z.DecReadMapStart()
-	if yyl1 == codecSelferDecContainerLenNil9573 {
+	if yyl1 == codecSelferDecContainerLenNil3765 {
 		*v = nil
 	} else {
 		if yyv1 == nil {
@@ -4073,8 +4110,8 @@ func (x codecSelfer9573) decMapstringtime_Time(v *map[string]time.Time, d *codec
 	}
 }
 
-func (x codecSelfer9573) encIncrements(v Increments, e *codec1978.Encoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) encIncrements(v Increments, e *codec1978.Encoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Encoder(e)
 	_, _, _ = h, z, r
 	if v == nil {
@@ -4097,8 +4134,8 @@ func (x codecSelfer9573) encIncrements(v Increments, e *codec1978.Encoder) {
 	z.EncWriteArrayEnd()
 }
 
-func (x codecSelfer9573) decIncrements(v *Increments, d *codec1978.Decoder) {
-	var h codecSelfer9573
+func (x codecSelfer3765) decIncrements(v *Increments, d *codec1978.Decoder) {
+	var h codecSelfer3765
 	z, r := codec1978.GenHelper().Decoder(d)
 	_, _, _ = h, z, r
 

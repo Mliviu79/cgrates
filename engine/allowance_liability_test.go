@@ -256,3 +256,38 @@ func TestAClaimTellsWhenItsWindowEnds(t *testing.T) {
 		t.Fatalf("ends %v, want only the day's, at %v", done.Ends, want)
 	}
 }
+
+// A claim and a release tell the room their profiles have left for anyone, as a capture does, so the caller judges
+// what is left from every commit: 75 credits, a claim of 60 leaves 15, its release 75.
+func TestAClaimAndAReleaseTellTheRoomLeft(t *testing.T) {
+	rs := credit()
+	if done := applied(t, rs, claimAgain(60, 0)); done.Free["credit"] != 15 {
+		t.Fatalf("claim free %v, want 15", done.Free)
+	}
+	release := &AllowanceStep{Op: AllowanceRelease, UsageID: "call/c1", ProfileIDs: []string{"credit"}}
+	if done := applied(t, rs, release); done.Free["credit"] != 75 {
+		t.Fatalf("release free %v, want 75", done.Free)
+	}
+}
+
+// Every commit's steps carry one Seq, higher than any commit applied before it, so results that come back out of
+// order are put back in order.
+func TestEachCommitIsNumberedAfterTheOneBefore(t *testing.T) {
+	rs := credit()
+	commit := func(s *AllowanceStep) uint64 {
+		t.Helper()
+		done, _, _, err := applyAllowances([]Resources{rs, rs}, []*AllowanceStep{s, postOnClaim(0, false)}, "t",
+			"t:acc", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done[0].Seq == 0 || done[0].Seq != done[1].Seq {
+			t.Fatalf("seqs %d and %d, want one, above 0", done[0].Seq, done[1].Seq)
+		}
+		return done[0].Seq
+	}
+	first := commit(claimAgain(60, 0))
+	if next := commit(claimAgain(60, 10)); next <= first {
+		t.Fatalf("seq %d after %d", next, first)
+	}
+}

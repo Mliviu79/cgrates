@@ -27,45 +27,55 @@ func (rs *RedisStorage) GetResourceDrv(tenant, id string) (*Resource, error) {
 	if rs.deferred != nil {
 		changes = rs.deferred.resource(key)
 	}
-	fields := map[string]string{}
+	var r *Resource
+	usages := map[string]*ResourceUsage{}
 	if len(changes) == 0 || !changes[0].whole {
-		var err error
-		if fields, err = rs.client.Do(context.Background(), rs.client.B().Hgetall().Key(key).Build()).
-			AsStrMap(); err != nil {
+		fields, err := rs.client.Do(context.Background(), rs.client.B().Hgetall().Key(key).Build()).AsStrMap()
+		if err != nil {
 			return nil, err
+		}
+		if head, has := fields[redisResourceField]; has {
+			if err := rs.ms.Unmarshal([]byte(head), &r); err != nil {
+				return nil, err
+			}
+		}
+		for field, value := range fields {
+			uID, ok := strings.CutPrefix(field, redisUsageField)
+			if !ok {
+				continue
+			}
+			var ru *ResourceUsage
+			if err := rs.ms.Unmarshal([]byte(value), &ru); err != nil {
+				return nil, err
+			}
+			usages[uID] = ru
 		}
 	}
 	for _, c := range changes { // what is not stored yet, on top of what is
 		if c.whole {
-			clear(fields)
+			r = nil
+			clear(usages)
 		}
-		maps.Copy(fields, c.set)
-		for f := range c.gone {
-			delete(fields, f)
+		if c.head != nil {
+			head := *c.head // a copy: the pending one is the checkpoint's
+			r = &head
+		}
+		for id, ru := range c.set {
+			cp := *ru // a copy: the pending one is the checkpoint's
+			usages[id] = &cp
+		}
+		for id := range c.gone {
+			delete(usages, id)
 		}
 	}
-	head, has := fields[redisResourceField]
-	if !has {
+	if r == nil {
 		return nil, utils.ErrNotFound
 	}
-	var r *Resource
-	if err := rs.ms.Unmarshal([]byte(head), &r); err != nil {
-		return nil, err
-	}
-	r.Usages = make(map[string]*ResourceUsage, len(fields)-1)
+	r.Usages = usages
 	r.TTLIdx = nil
-	for field, value := range fields {
-		uID, ok := strings.CutPrefix(field, redisUsageField)
-		if !ok {
-			continue
-		}
-		var ru *ResourceUsage
-		if err := rs.ms.Unmarshal([]byte(value), &ru); err != nil {
-			return nil, err
-		}
-		r.Usages[uID] = ru
+	for id, ru := range usages {
 		if !ru.ExpiryTime.IsZero() {
-			r.TTLIdx = append(r.TTLIdx, uID)
+			r.TTLIdx = append(r.TTLIdx, id)
 		}
 	}
 	slices.SortFunc(r.TTLIdx, func(a, b string) int {
@@ -137,11 +147,7 @@ func (rs *RedisStorage) SetResourceDrv(r *Resource) error { return rs.SetResourc
 func (rs *RedisStorage) SetResourcesDrv(resources []*Resource) error {
 	if rs.deferred != nil {
 		for _, r := range resources {
-			p, err := rs.pendingResourceOf(r)
-			if err != nil {
-				return err
-			}
-			rs.deferred.putResource(utils.ResourcesPrefix+r.TenantID(), p)
+			rs.deferred.putResource(utils.ResourcesPrefix+r.TenantID(), pendingResourceOf(r))
 		}
 		return nil
 	}

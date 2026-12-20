@@ -304,15 +304,20 @@ func TestADeferredAllowanceStepIsStoredWithItsDebit(t *testing.T) {
 	}
 }
 
-// countingMarshaler counts the accounts it encodes.
+// countingMarshaler counts the accounts, resource heads and usages it encodes.
 type countingMarshaler struct {
 	Marshaler
-	accounts int
+	accounts, heads, usages int
 }
 
 func (m *countingMarshaler) Marshal(v any) ([]byte, error) {
-	if _, ok := v.(*Account); ok {
+	switch v.(type) {
+	case *Account:
 		m.accounts++
+	case *Resource:
+		m.heads++
+	case *ResourceUsage:
+		m.usages++
 	}
 	return m.Marshaler.Marshal(v)
 }
@@ -336,6 +341,46 @@ func TestAnAccountIsEncodedOncePerCheckpoint(t *testing.T) {
 	}
 	if m.accounts != 1 {
 		t.Fatalf("the checkpoint encoded the account %d times, want once", m.accounts)
+	}
+}
+
+// A claim captured many times between two checkpoints is encoded once, by the checkpoint: each resource's head and
+// the claim's usage once each, never by a debit under the resources' locks; what lands is the last state.
+func TestAResourceIsEncodedOncePerCheckpoint(t *testing.T) {
+	rs, rS := allowanceDM(t)
+	if err := rs.deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := dm.MoneyCheckpoint("0"); err != nil {
+		t.Fatal(err)
+	}
+	m := &countingMarshaler{Marshaler: rs.ms}
+	rs.ms = m
+	step := func(key string, amount float64, op string, seconds, credit float64) {
+		t.Helper()
+		d := debit(key, amount)
+		d.Allowances = []*AllowanceStep{{Op: op, UsageID: "c1", ProfileIDs: []string{"seconds", "credit"},
+			UnitsOf: map[string]float64{"seconds": seconds, "credit": credits(credit)}}}
+		if _, err := DebitAmount(d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step("g1", 0, AllowanceClaim, 60, 5)
+	for i, used := range []float64{10, 20, 30} {
+		step(fmt.Sprintf("u%d", i), 1, AllowanceCapture, used, used/10)
+	}
+	if m.heads != 0 || m.usages != 0 {
+		t.Fatalf("debits encoded %d heads and %d usages, want none", m.heads, m.usages)
+	}
+	if err := dm.MoneyCheckpoint("1"); err != nil {
+		t.Fatal(err)
+	}
+	if m.heads > 2 || m.usages != 2 { // seconds and credit: a head each when it changed, the claim's usage each
+		t.Fatalf("the checkpoint encoded %d heads and %d usages, want at most 2 and 2", m.heads, m.usages)
+	}
+	plain := redisOnly(t)
+	if m, r := inMemory(t, rS, "seconds"), inRedis(t, plain, "seconds"); r != m {
+		t.Fatalf("seconds in Redis %v after the checkpoint, want the memory's %v", r, m)
 	}
 }
 

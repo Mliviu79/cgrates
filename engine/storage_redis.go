@@ -1121,7 +1121,7 @@ func (rs *RedisStorage) RemoveResourceProfileDrv(tenant, id string) (err error) 
 func (rs *RedisStorage) RemoveResourceDrv(tenant, id string) (err error) {
 	if rs.deferred != nil {
 		rs.deferred.putResource(utils.ResourcesPrefix+utils.ConcatenatedKey(tenant, id),
-			&pendingResource{whole: true, set: map[string]string{}, gone: map[string]bool{}})
+			&pendingResource{whole: true})
 		return nil
 	}
 	return rs.Cmd(nil, redis_DEL, utils.ResourcesPrefix+utils.ConcatenatedKey(tenant, id))

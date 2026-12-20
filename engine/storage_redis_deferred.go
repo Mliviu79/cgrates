@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -113,14 +114,20 @@ func recentFrom(stored, at time.Time, window time.Duration) time.Time {
 	return stored
 }
 
-// pendingResource is what is still to be written of one resource's hash: with whole, the hash is replaced by set
-// (empty: removed); otherwise set's fields are written and gone's deleted. expireAt is the expiry to set, if any.
+// pendingResource is what is still to be written of one resource's hash, as copies no one changes, encoded only when
+// a checkpoint stores them: a resource changed many times between two checkpoints is encoded once, never under its
+// lock. With whole, the hash is replaced by head and set (no head: removed); otherwise head, when changed, and set's
+// usages are written and gone's deleted. Usages are by ID; expireAt is the expiry to set, if any.
 type pendingResource struct {
 	whole    bool
-	set      map[string]string
-	gone     map[string]bool
+	head     *Resource                 // Tenant, ID and Posted; nil: unchanged
+	set      map[string]*ResourceUsage // copies no one changes
+	gone     map[string]bool           // nil: none
 	expireAt time.Time
 }
+
+// changesHash is whether p writes any field of the hash.
+func (p *pendingResource) changesHash() bool { return p.head != nil || len(p.set) != 0 }
 
 func newMoneyBatch() *moneyBatch {
 	return &moneyBatch{accounts: map[string]*pendingAccount{}, records: map[string]pendingRecord{},
@@ -134,8 +141,14 @@ func (b *moneyBatch) empty() bool {
 // then puts later's changes on top of p's.
 func (p *pendingResource) then(later *pendingResource) {
 	if later.whole {
-		p.whole, p.set, p.gone = true, maps.Clone(later.set), map[string]bool{}
+		p.whole, p.head, p.set, p.gone = true, later.head, maps.Clone(later.set), nil
 	} else {
+		if later.head != nil {
+			p.head = later.head
+		}
+		if p.set == nil && len(later.set) != 0 {
+			p.set = make(map[string]*ResourceUsage, len(later.set))
+		}
 		for f, v := range later.set {
 			p.set[f] = v
 			delete(p.gone, f)
@@ -143,6 +156,9 @@ func (p *pendingResource) then(later *pendingResource) {
 		for f := range later.gone {
 			delete(p.set, f)
 			if !p.whole { // a whole write deletes what it does not set
+				if p.gone == nil {
+					p.gone = make(map[string]bool, len(later.gone))
+				}
 				p.gone[f] = true
 			}
 		}
@@ -430,11 +446,7 @@ func (rs *RedisStorage) moneyWriteDeferred(accs []*Account, rec *MoneyRecord) er
 	if rec != nil && len(rec.resources) != 0 {
 		res = make(map[string]*pendingResource, len(rec.resources))
 		for _, r := range rec.resources {
-			p, err := rs.pendingResourceOf(r)
-			if err != nil {
-				return err
-			}
-			res[utils.ResourcesPrefix+r.TenantID()] = p
+			res[utils.ResourcesPrefix+r.TenantID()] = pendingResourceOf(r)
 		}
 	}
 	d.mu.Lock()
@@ -478,23 +490,35 @@ func accountCopy(acc *Account, version int64, at time.Time) *Account {
 	return c
 }
 
-// pendingResourceOf is what storing r writes now (resourceChanges), kept to be written by the next checkpoint.
-func (rs *RedisStorage) pendingResourceOf(r *Resource) (*pendingResource, error) {
-	whole, set, gone, err := rs.resourceChanges(r)
-	if err != nil {
-		return nil, err
+// pendingResourceOf is what storing r writes now (resourceChanges), copied, to be encoded and written by the next
+// checkpoint.
+func pendingResourceOf(r *Resource) *pendingResource {
+	ids, known := r.Changed()
+	if !known {
+		ids = slices.Collect(maps.Keys(r.Usages))
 	}
-	p := &pendingResource{whole: whole, set: make(map[string]string, len(set)/2), gone: map[string]bool{}}
-	for i := 0; i < len(set); i += 2 {
-		p.set[set[i]] = set[i+1]
+	p := &pendingResource{whole: !known}
+	if !known || r.headChanged {
+		p.head = &Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted}
 	}
-	for _, f := range gone {
-		p.gone[f] = true
+	for _, id := range ids {
+		if ru, has := r.Usages[id]; has {
+			if p.set == nil {
+				p.set = make(map[string]*ResourceUsage, len(ids))
+			}
+			cp := *ru
+			p.set[id] = &cp
+		} else {
+			if p.gone == nil {
+				p.gone = map[string]bool{}
+			}
+			p.gone[id] = true
+		}
 	}
 	if r.expiryUnstored() {
 		p.expireAt = r.keepUntil
 	}
-	return p, nil
+	return p
 }
 
 // MoneyCheckpoint stores every money write kept in memory, and position, the place in the caller's input they cover,
@@ -541,7 +565,7 @@ func (rs *RedisStorage) MoneyCheckpoint(position string) error {
 }
 
 // checkpointCommands is the transaction that stores batch and position, the type each key it changes in place must
-// have (checkpointTx), and each record as stored. The accounts and records are encoded here, once each, outside every
+// have (checkpointTx), and each record as stored. The accounts, resources and records are encoded here, once each, outside every
 // lock: no one changes them once written.
 func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, stored time.Time) (rueidis.Commands,
 	map[string]string, map[string][]byte, error) {
@@ -578,20 +602,35 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 	for key, r := range batch.resources {
 		if r.whole {
 			cmds = append(cmds, b.Del().Key(key).Build())
-		} else if len(r.gone) != 0 || len(r.set) != 0 {
+		} else if len(r.gone) != 0 || r.changesHash() {
 			typed[key] = "hash" // changed in place
 		}
 		if !r.whole && len(r.gone) != 0 {
-			cmds = append(cmds, b.Hdel().Key(key).Field(mapsKeys(r.gone)...).Build())
+			gone := make([]string, 0, len(r.gone))
+			for id := range r.gone {
+				gone = append(gone, redisUsageField+id)
+			}
+			cmds = append(cmds, b.Hdel().Key(key).Field(gone...).Build())
 		}
-		if len(r.set) != 0 {
+		if r.changesHash() {
 			set := b.Hset().Key(key).FieldValue()
-			for f, v := range r.set {
-				set = set.FieldValue(f, v)
+			if r.head != nil {
+				data, err := rs.ms.Marshal(r.head)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				set = set.FieldValue(redisResourceField, rueidis.BinaryString(data))
+			}
+			for id, ru := range r.set {
+				data, err := rs.ms.Marshal(ru)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				set = set.FieldValue(redisUsageField+id, rueidis.BinaryString(data))
 			}
 			cmds = append(cmds, set.Build())
 		}
-		if !r.expireAt.IsZero() && len(r.set) != 0 {
+		if !r.expireAt.IsZero() && r.changesHash() {
 			cmds = append(cmds, b.Pexpireat().Key(key).MillisecondsTimestamp(r.expireAt.UnixMilli()).Build())
 		}
 	}
@@ -607,14 +646,6 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
 	return cmds, typed, recs, nil
-}
-
-func mapsKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }
 
 // MoneyIncarnation names the memory money writes are kept in until a checkpoint: a new name each start.

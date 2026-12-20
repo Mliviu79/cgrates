@@ -97,6 +97,10 @@ type AllowanceDone struct {
 	// uncovered, and the caller wins Short back by cutting grants; a claim cutting one tells what is still short, on
 	// every profile it touched, so a cut meeting several shortfalls is counted against each.
 	Short map[string]float64 `json:",omitempty"`
+	// Ends is when the window a claim counts in ends, for each recurring profile it claimed on, by profile ID: use
+	// reported after it occurred partly in the next window, so the caller posts the part that occurred after Ends
+	// there and the rest in this one (RFC 4006 Tariff-Change-Usage: units before and after a change are told apart).
+	Ends map[string]time.Time `json:",omitempty"`
 }
 
 // check refuses a step that cannot be applied, before anything is locked.
@@ -364,6 +368,25 @@ func stepTime(s *AllowanceStep) *time.Time {
 	return &at
 }
 
+// windowEnds is when the window holding at ends for each recurring profile of rs, by profile ID; nil for none.
+func (rs Resources) windowEnds(at time.Time) (map[string]time.Time, error) {
+	var ends map[string]time.Time
+	for _, r := range rs {
+		if r.rPrf.Recurrence == nil {
+			continue
+		}
+		per, err := r.rPrf.Recurrence.period()
+		if err != nil {
+			return nil, fmt.Errorf("resource profile %s: %w", r.rPrf.TenantID(), err)
+		}
+		if ends == nil {
+			ends = make(map[string]time.Time, len(rs))
+		}
+		_, ends[r.rPrf.ID] = per.at(at)
+	}
+	return ends, nil
+}
+
 // resourceIDAt is the ID of the resource profile p counts in at at: its own, or its window's.
 func resourceIDAt(p *ResourceProfile, at time.Time) (string, error) {
 	if p.Recurrence == nil {
@@ -500,6 +523,10 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 		if s.Admitted { // past its limit, a resource only tells (when labelled)
 			allowed = utils.NewStringSet(s.ProfileIDs)
 		}
+		ends, err := rs.windowEnds(*stepTime(s))
+		if err != nil {
+			return refused(err)
+		}
 		msg, err := rs.allocateEach(&ResourceUsage{Tenant: tnt, ID: s.UsageID}, unitsOf, false, allowed)
 		if err == utils.ErrResourceUnavailable {
 			return refused(&unavailable{id: rs.firstFull(s.UsageID, unitsOf, labels)})
@@ -516,7 +543,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 				utils.FieldsSep)
 		}
 		_, short := rs.free() // a claim that gives room back (a cut) tells what is still short
-		return &AllowanceDone{Message: msg, Granted: granted, Given: given, Short: short}, restore, nil
+		return &AllowanceDone{Message: msg, Granted: granted, Given: given, Short: short, Ends: ends}, restore, nil
 	case AllowanceCapture, AllowanceFinal:
 		for _, r := range rs {
 			if want, has := s.Expect[r.rPrf.ID]; has && r.Posted != want {

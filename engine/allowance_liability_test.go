@@ -239,3 +239,20 @@ func TestACaptureKeepsTheUseOwedPastTheClaim(t *testing.T) {
 		t.Fatalf("another call granted %v while 35 is owed and 40 posted of 75, want it refused", done.Granted)
 	}
 }
+
+// A claim tells when the window it counts in ends on each recurring profile, so use reported after it is told apart
+// by when it occurred: a daily profile claimed on at 23:59:30 ends at midnight; a profile without windows tells none.
+func TestAClaimTellsWhenItsWindowEnds(t *testing.T) {
+	rs := credit()
+	rs = append(rs, &Resource{Tenant: "t", ID: "day@20261221T000000Z", Usages: map[string]*ResourceUsage{},
+		rPrf: &ResourceProfile{Tenant: "t", ID: "day", Limit: 100, Weight: 5,
+			Recurrence: &Recurrence{Interval: "P1D", Anchor: time.Date(2000, 1, 3, 0, 0, 0, 0, time.UTC)}}})
+	s := claimAgain(60, 0)
+	s.ProfileIDs = []string{"credit", "day"}
+	s.UnitsOf = map[string]float64{"credit": 1, "day": 1}
+	s.Time = time.Date(2026, 12, 21, 23, 59, 30, 0, time.UTC)
+	done := applied(t, rs, s)
+	if want := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC); len(done.Ends) != 1 || !done.Ends["day"].Equal(want) {
+		t.Fatalf("ends %v, want only the day's, at %v", done.Ends, want)
+	}
+}

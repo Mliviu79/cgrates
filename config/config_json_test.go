@@ -266,6 +266,7 @@ func TestDfListenJsonCfg(t *testing.T) {
 		Http_tls:     utils.StringPointer("127.0.0.1:2280"),
 		Birpc_json:   utils.StringPointer("127.0.0.1:2014"),
 		Birpc_gob:    utils.StringPointer(""),
+		Rpc_msgpack:  utils.StringPointer(""),
 	}
 	dfCgrJSONCfg, err := NewCgrJsonCfgFromBytes([]byte(CGRATES_CFG_JSON))
 	if err != nil {

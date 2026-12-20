@@ -1,7 +1,7 @@
 #!/bin/bash
 # run.sh <engine binary> [kills] [calls]: an engine killed with -9 <kills> times while calls run debits with allowance
 # steps against it, restarted each time; the calls retry until answered, and the end state must be exact.
-# Uses Redis db 13 on 127.0.0.1:6379 (flushed) and ports 2112-2113, 2180.
+# Uses Redis db 13 on 127.0.0.1:6379 (flushed) and ports 2112-2113, 2115 (msgpack-rpc), 2180.
 set -e
 cd "$(dirname "$0")"; eng=$1; kills=${2:-4}; calls=${3:-2000}
 here=$(pwd); log=/tmp/allowance-crash; mkdir -p $log

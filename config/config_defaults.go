@@ -229,6 +229,7 @@ const CGRATES_CFG_JSON = `
 	"http_tls": "127.0.0.1:2280",		// HTTP TLS listening address
 	"birpc_json": "127.0.0.1:2014",		// address where to listen for bidirectional JSON-RPC requests(for agents<->sessions and sessions<->thresholds)
 	"birpc_gob": "",					// address where to listen for bidirectional GOB-RPC requests (for agents<->sessions and sessions<->thresholds)
+	"rpc_msgpack": "",					// address where to listen for msgpack-rpc requests (msgpack-rpc spec framing); empty: off
 },
 
 

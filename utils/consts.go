@@ -220,6 +220,7 @@ const (
 	JSON                     = "json"
 	JSONCaps                 = "JSON"
 	GOBCaps                  = "GOB"
+	MsgpackCaps              = "MSGPACK"
 	MsgPack                  = "msgpack"
 	CSVLoad                  = "CSVLOAD"
 	CGRID                    = "CGRID"
@@ -402,6 +403,7 @@ const (
 	HandlerSubstractUsage    = "*substract_usage"
 	XML                      = "xml"
 	MetaGOB                  = "*gob"
+	MetaMsgpackRPC           = "*msgpack_rpc"
 	MetaJSON                 = "*json"
 	MetaMSGPACK              = "*msgpack"
 	MetaDateTime             = "*datetime"
@@ -2473,6 +2475,7 @@ const (
 	HTTPListenCfg       = "http"
 	RPCJSONTLSListenCfg = "rpc_json_tls"
 	RPCGOBTLSListenCfg  = "rpc_gob_tls"
+	RPCMsgpackListenCfg = "rpc_msgpack"
 	HTTPTLSListenCfg    = "http_tls"
 )
 

@@ -176,6 +176,9 @@ func startRPC(server *cores.Server, internalRaterChan,
 
 	go server.ServeJSON(cfg.ListenCfg().RPCJSONListen, shdChan)
 	go server.ServeGOB(cfg.ListenCfg().RPCGOBListen, shdChan)
+	if addr := cfg.ListenCfg().RPCMsgpackListen; addr != utils.EmptyString {
+		go server.ServeMsgpack(addr, shdChan)
+	}
 	go server.ServeHTTP(
 		cfg.ListenCfg().HTTPListen,
 		cfg.HTTPCfg().HTTPJsonRPCURL,

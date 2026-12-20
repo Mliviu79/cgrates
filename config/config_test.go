@@ -2710,6 +2710,7 @@ func TestCgrCfgV1GetConfigListen(t *testing.T) {
 			"rpc_json_tls": "127.0.0.1:2022",
 			"birpc_json":   "127.0.0.1:2014",
 			"birpc_gob":    "",
+			"rpc_msgpack":  "",
 		},
 	}
 	var rcv map[string]any
@@ -4247,7 +4248,7 @@ func TestV1GetConfigAsJSONTCache(t *testing.T) {
 
 func TestV1GetConfigAsJSONTListen(t *testing.T) {
 	var reply string
-	expected := `{"listen":{"birpc_gob":"","birpc_json":"127.0.0.1:2014","http":"127.0.0.1:2080","http_tls":"127.0.0.1:2280","rpc_gob":"127.0.0.1:2013","rpc_gob_tls":"127.0.0.1:2023","rpc_json":"127.0.0.1:2012","rpc_json_tls":"127.0.0.1:2022"}}`
+	expected := `{"listen":{"birpc_gob":"","birpc_json":"127.0.0.1:2014","http":"127.0.0.1:2080","http_tls":"127.0.0.1:2280","rpc_gob":"127.0.0.1:2013","rpc_gob_tls":"127.0.0.1:2023","rpc_json":"127.0.0.1:2012","rpc_json_tls":"127.0.0.1:2022","rpc_msgpack":""}}`
 	cfgCgr := NewDefaultCGRConfig()
 	if err := cfgCgr.V1GetConfigAsJSON(context.Background(), &SectionWithAPIOpts{Section: LISTEN_JSN}, &reply); err != nil {
 		t.Error(err)

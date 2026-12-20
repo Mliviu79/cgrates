@@ -50,6 +50,7 @@ func TestListenCfgAsMapInterface(t *testing.T) {
 		utils.HTTPTLSListenCfg:    "127.0.0.1:2280",
 		utils.BijsonListenCfg:     "127.0.0.1:2014",
 		utils.BigobListenCfg:      "",
+		utils.RPCMsgpackListenCfg: "",
 	}
 	if cgrCfg, err := NewCGRConfigFromJSONStringWithDefaults(cfgJSONStr); err != nil {
 		t.Error(err)
@@ -78,6 +79,7 @@ func TestListenCfgAsMapInterface1(t *testing.T) {
 		utils.HTTPTLSListenCfg:    "127.0.0.1:2288",
 		utils.BijsonListenCfg:     "127.0.0.1:2014",
 		utils.BigobListenCfg:      "",
+		utils.RPCMsgpackListenCfg: "",
 	}
 	if cgrCfg, err := NewCGRConfigFromJSONStringWithDefaults(cfgJSONStr); err != nil {
 		t.Error(err)

@@ -47,6 +47,7 @@ type ListenJsonCfg struct {
 	Http_tls     *string
 	Birpc_json   *string
 	Birpc_gob    *string
+	Rpc_msgpack  *string
 }
 
 type HTTPClientOptsJson struct {

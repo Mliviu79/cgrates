@@ -1,6 +1,6 @@
 {
 "general": {"node_id": "billing-it", "logger": "*stdout", "log_level": 6, "rounding_decimals": 6},
-"listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "http": "127.0.0.1:2080"},
+"listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "rpc_msgpack": "127.0.0.1:2015", "http": "127.0.0.1:2080"},
 "data_db": {"db_type": "*redis", "db_host": "127.0.0.1", "db_port": 6379, "db_name": "11"},
 "stor_db": {"db_type": "*internal"},
 "rals": {"enabled": true, "max_increments": 100000000},

@@ -4,7 +4,7 @@
 // logs to stdout. Redis and Postgres are named by the environment. Money records are kept 30 days: a request can
 // come again only from the input stream, which keeps less.
 "general": {"node_id": "billing", "logger": "*stdout", "log_level": 6, "rounding_decimals": 6},
-"listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "http": "127.0.0.1:2080"},
+"listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "rpc_msgpack": "127.0.0.1:2015", "http": "127.0.0.1:2080"},
 "data_db": {"db_type": "*redis", "db_host": "*env:BILLING_REDIS_HOST", "db_port": 6379, "db_name": "10",
 	"db_user": "default", "db_password": "*env:BILLING_REDIS_PASSWORD", "opts": {"redisMoneyRecordTTL": "1056h"}},
 "stor_db": {"db_type": "*postgres", "db_host": "*env:BILLING_POSTGRES_HOST", "db_port": 5432, "db_name": "cgrates",

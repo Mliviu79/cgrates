@@ -168,6 +168,11 @@ func (s *Server) ServeGOB(addr string, shdChan *utils.SyncedChan) {
 	s.serveCodec(addr, utils.GOBCaps, newCapsGOBCodec, shdChan)
 }
 
+// ServeMsgpack serves msgpack-rpc requests (newMsgpackServerCodec) on addr.
+func (s *Server) ServeMsgpack(addr string, shdChan *utils.SyncedChan) {
+	s.serveCodec(addr, utils.MsgpackCaps, newCapsMsgpackCodec, shdChan)
+}
+
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	w.Header().Set("Content-Type", "application/json")

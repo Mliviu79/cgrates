@@ -15,6 +15,7 @@ type ListenCfg struct {
 	HTTPTLSListen    string // HTTP TLS listening address
 	BiJSONListen     string // Bidirectional RPC JSON listening address
 	BiGobListen      string // Bidirectional RPC GOB listening address
+	RPCMsgpackListen string // msgpack-rpc listening address; empty: off
 }
 
 // loadFromJSONCfg loads Database config from JsonCfg
@@ -46,6 +47,9 @@ func (lstcfg *ListenCfg) loadFromJSONCfg(jsnListenCfg *ListenJsonCfg) (err error
 	if jsnListenCfg.Birpc_gob != nil {
 		lstcfg.BiGobListen = *jsnListenCfg.Birpc_gob
 	}
+	if jsnListenCfg.Rpc_msgpack != nil {
+		lstcfg.RPCMsgpackListen = *jsnListenCfg.Rpc_msgpack
+	}
 	return nil
 }
 
@@ -60,6 +64,7 @@ func (lstcfg *ListenCfg) AsMapInterface() map[string]any {
 		utils.HTTPTLSListenCfg:    lstcfg.HTTPTLSListen,
 		utils.BijsonListenCfg:     lstcfg.BiJSONListen,
 		utils.BigobListenCfg:      lstcfg.BiGobListen,
+		utils.RPCMsgpackListenCfg: lstcfg.RPCMsgpackListen,
 	}
 }
 
@@ -77,5 +82,6 @@ func (lstcfg *ListenCfg) Clone() *ListenCfg {
 		HTTPTLSListen:    lstcfg.HTTPTLSListen,
 		BiJSONListen:     lstcfg.BiJSONListen,
 		BiGobListen:      lstcfg.BiGobListen,
+		RPCMsgpackListen: lstcfg.RPCMsgpackListen,
 	}
 }

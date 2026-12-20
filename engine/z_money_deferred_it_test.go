@@ -161,8 +161,9 @@ func TestACrashLosesOnlyWhatAReplayRedoes(t *testing.T) {
 	}
 }
 
-// Within the window after its checkpoint a repeat is answered from memory: Redis is not asked.
-func TestACheckpointedRepeatIsAnsweredFromMemory(t *testing.T) {
+// After its checkpoint memory knows a record by its key alone (a stored record is history): a repeat within the
+// window is known as one without a read, and answered from the record Redis stores.
+func TestACheckpointedRepeatIsAnsweredFromItsStoredRecord(t *testing.T) {
 	rs, dmMoney := deferredDM(t, time.Minute)
 	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil {
 		t.Fatal(err)
@@ -170,8 +171,8 @@ func TestACheckpointedRepeatIsAnsweredFromMemory(t *testing.T) {
 	if err := dmMoney.MoneyCheckpoint("1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := rs.Cmd(nil, redis_DEL, redisMoneyRecordPrefix+debitKey("c1/l1")); err != nil {
-		t.Fatal(err)
+	if rec, data, found := rs.deferred.record(debitKey("c1/l1")); !found || rec != nil || data != nil {
+		t.Fatalf("memory keeps record %v, %d bytes, found %v; want its key alone", rec, len(data), found)
 	}
 	got, err := DebitAmount(debit("c1/l1", 2.5), nil)
 	if err != nil {
@@ -182,6 +183,44 @@ func TestACheckpointedRepeatIsAnsweredFromMemory(t *testing.T) {
 	}
 	if _, err := DebitAmount(debit("c1/l1", 3), nil); !errors.Is(err, utils.ErrIDReused) {
 		t.Fatalf("other content under the key: %v, want %v", err, utils.ErrIDReused)
+	}
+}
+
+// A checkpoint of many records takes their keys into memory a share at a time: a debit looking up a record meanwhile
+// waits for one share, never for the whole checkpoint.
+func TestACheckpointOfManyRecordsHoldsNoDebitUp(t *testing.T) {
+	rs, dmMoney := deferredDM(t, time.Minute)
+	d := rs.deferred
+	d.exec = func(rueidis.Commands, map[string]string) error { return nil } // stored: Redis is not what is measured
+	const n = 400_000
+	d.mu.Lock()
+	for i := range n {
+		key := fmt.Sprintf("r%d", i)
+		d.pending.records[key] = pendingRecord{rec: &MoneyRecord{Key: key, Hash: "h"}}
+	}
+	d.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- dmMoney.MoneyCheckpoint("1") }()
+	var longest time.Duration
+	for checkpointing := true; checkpointing; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpointing = false
+		default:
+		}
+		start := time.Now()
+		d.record("absent")
+		longest = max(longest, time.Since(start))
+	}
+	if _, _, found := d.record(fmt.Sprintf("r%d", n-1)); !found {
+		t.Fatal("a checkpointed record is not known")
+	}
+	t.Logf("longest lookup wait %v", longest)
+	if longest > 150*time.Millisecond {
+		t.Fatalf("a lookup waited %v during a checkpoint of %d records; want one share's wait", longest, n)
 	}
 }
 

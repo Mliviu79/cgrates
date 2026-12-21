@@ -14,16 +14,16 @@ import (
 	"time"
 
 	"github.com/cgrates/cgrates/utils"
+	"github.com/redis/rueidis"
 )
 
 // moneyKeys is the money state Redis holds, each key's value or hash field (key, NUL, field) as its bytes, with an
-// expiry marked: the accounts, their versions, the resources and the money records, not the store's own indexes.
+// expiry marked: the accounts, their versions and the resources, not the store's own money records and indexes.
 func moneyKeys(t *testing.T, rs *RedisStorage) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	out := map[string]string{}
-	for _, prefix := range []string{utils.AccountPrefix, redisAccountVersionPrefix, utils.ResourcesPrefix,
-		redisMoneyRecordPrefix} {
+	for _, prefix := range []string{utils.AccountPrefix, redisAccountVersionPrefix, utils.ResourcesPrefix} {
 		keys, err := rs.client.Do(ctx, rs.client.B().Keys().Pattern(prefix+"*").Build()).AsStrSlice()
 		if err != nil {
 			t.Fatal(err)
@@ -87,8 +87,8 @@ func restoreState(copy map[string]string, expireAt time.Time) []*MoneyStateEntry
 }
 
 // Every checkpoint tells the changes it stored, in the store's own bytes, so a copy kept elsewhere stays equal to the
-// store; after the store is lost, the copy restores it at the checkpoint's position: the balances and allowances are
-// back, a repeat of a request it holds the record of is answered from it, and debits go on from there.
+// store, less its money records (no replay onto the copy asks for one); after the store is lost, the copy restores it
+// at the checkpoint's position: the balances and allowances are back, and debits go on from there.
 func TestAStoreLostIsRestoredFromTheChangesItsCheckpointsTold(t *testing.T) {
 	rs, rS := allowanceDM(t)
 	if err := rs.deferMoney(time.Minute); err != nil {
@@ -97,9 +97,14 @@ func TestAStoreLostIsRestoredFromTheChangesItsCheckpointsTold(t *testing.T) {
 	copy := moneyKeys(t, rs) // what was stored before money writes were deferred
 	checkpoint := func(position string, release uint64) uint64 {
 		t.Helper()
-		done, err := dm.MoneyCheckpointDelta(utils.EmptyString, position, 0, release, true)
+		done, err := dm.MoneyCheckpointDelta(utils.EmptyString, position, release, true)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, e := range done.State {
+			if strings.HasPrefix(e.Key, redisMoneyRecordPrefix) {
+				t.Fatalf("checkpoint %s told a money record (%s, delete %v)", position, e.Key, e.Delete)
+			}
 		}
 		apply(copy, done.State)
 		if have := moneyKeys(t, rs); !maps.Equal(have, copy) {
@@ -147,9 +152,6 @@ func TestAStoreLostIsRestoredFromTheChangesItsCheckpointsTold(t *testing.T) {
 	if got := amountBalances(t, dmAfter); !mapsEqual(got, balances) {
 		t.Fatalf("restored balances %v, want %v", got, balances)
 	}
-	if got, err := DebitAmount(debit("c1/l2", 1), nil); err != nil || got.Fresh {
-		t.Fatalf("repeat of a restored record: %+v %v, want it answered from the record", got, err)
-	}
 	if _, err := dmAfter.MoneyRestore("2", nil); !errors.Is(err, utils.ErrExists) {
 		t.Fatalf("restore over a store holding a checkpoint: %v, want EXISTS", err)
 	}
@@ -176,7 +178,7 @@ func TestACheckpointNamesTheOneBeforeItAndTheWholeStateEqualsTheStore(t *testing
 	}
 	checkpoint := func(dmAt *DataManager, position string, previous uint64) uint64 {
 		t.Helper()
-		done, err := dmAt.MoneyCheckpointDelta(utils.EmptyString, position, 0, 0, true)
+		done, err := dmAt.MoneyCheckpointDelta(utils.EmptyString, position, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,87 +235,62 @@ func TestACheckpointNamesTheOneBeforeItAndTheWholeStateEqualsTheStore(t *testing
 	checkpoint(dm3, "4", n4)
 }
 
-// A debit whose input the caller never replays from a checkpoint at or past it (AmountDebit.Input at or before the
-// checkpoint's covered place) is stored in Redis as any other, so a restart that replays from an earlier place is
-// answered from its record, but the checkpoint does not tell it, nor its release: a copy kept from the changes holds
-// every other record, restores the store less those, and a repeat of a told record is still answered from it. The
-// whole state leaves the untold records out too.
-func TestARecordOfInputACheckpointCoversIsStoredButNotTold(t *testing.T) {
-	rs, _ := allowanceDM(t)
-	if err := rs.deferMoney(time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	copy := moneyKeys(t, rs)
-	told := func(state []*MoneyStateEntry, key string) bool {
-		for _, e := range state {
-			if e.Key == redisMoneyRecordPrefix+debitKey(key) {
-				return true
-			}
+// A cut takes what was written until it and nothing after: the checkpoint stores and tells the state of the moment of
+// the cut, whatever is written before it is stored, and the next checkpoint the rest. A repeat of a debit in a cut
+// not stored yet is answered from its record. A cut whose checkpoint failed is stored by the next, under what the next
+// cut takes.
+func TestACheckpointStoresTheMomentOfItsCut(t *testing.T) {
+	rs, dmMoney := deferredDM(t, time.Minute)
+	take := func(key string, amount float64) {
+		t.Helper()
+		if got, err := DebitAmount(debit(key, amount), nil); err != nil || !got.Fresh {
+			t.Fatalf("debit %s: %+v %v", key, got, err)
 		}
-		return false
 	}
-	covered := debit("c1/l1", 2) // its input, 5, is at or before the checkpoint's
-	covered.Input = 5
-	after := debit("c1/l2", 1) // its input, 9, is past it: a restore at the checkpoint replays it
-	after.Input = 9
-	for _, d := range []AmountDebit{covered, after, debit("g1", 0.5)} { // g1 names no input: always told
-		if _, err := DebitAmount(d, nil); err != nil {
+	cut := func() map[string]float64 {
+		t.Helper()
+		if err := dmMoney.MoneyCutIn(utils.EmptyString); err != nil {
 			t.Fatal(err)
 		}
+		return amountBalances(t, dmMoney)
 	}
-	done, err := dm.MoneyCheckpointDelta(utils.EmptyString, "7", 7, 0, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if told(done.State, "c1/l1") || !told(done.State, "c1/l2") || !told(done.State, "g1") {
-		t.Fatalf("checkpoint told c1/l1 %v (want false), c1/l2 %v, g1 %v (want true)", told(done.State, "c1/l1"),
-			told(done.State, "c1/l2"), told(done.State, "g1"))
-	}
-	if !recorded(t, rs, "c1/l1") {
-		t.Fatal("a record of covered input is not in Redis")
-	}
-	apply(copy, done.State)
-	_, _, whole, err := dm.MoneyState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if told(whole, "c1/l1") || !told(whole, "c1/l2") {
-		t.Fatalf("whole state holds c1/l1 %v (want false), c1/l2 %v (want true)", told(whole, "c1/l1"),
-			told(whole, "c1/l2"))
-	}
-	if _, err := DebitAmount(debit("c1/l3", 0.25), nil); err != nil {
-		t.Fatal(err)
-	}
-	done2, err := dm.MoneyCheckpointDelta(utils.EmptyString, "10", 10, done.Number, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range done2.State {
-		if e.Key == redisMoneyRecordPrefix+debitKey("c1/l1") {
-			t.Fatalf("the release told %+v of a record it never told", e)
+	stored := func(position string) map[string]float64 {
+		t.Helper()
+		if _, err := dmMoney.MoneyCheckpointDelta(utils.EmptyString, position, 0, true); err != nil {
+			t.Fatal(err)
 		}
+		acc, err := redisOnly(t).GetAccountDrv("cgrates.org:1001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return balancesOf(acc)
 	}
-	if recorded(t, rs, "c1/l1") || recorded(t, rs, "c1/l2") {
-		t.Fatal("released records are still in Redis")
+	take("c1/l1", 2.5)
+	atCut := cut()
+	take("c1/l2", 1)
+	if got, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil || got.Fresh {
+		t.Fatalf("repeat of a debit cut and not stored: %+v %v, want its record", got, err)
 	}
-	apply(copy, done2.State)
-	if have := moneyKeys(t, rs); !maps.Equal(have, copy) {
-		t.Fatalf("after the release the copy holds\n%q\nthe store\n%q", copy, have)
+	if have := stored("1"); !mapsEqual(have, atCut) {
+		t.Fatalf("the checkpoint stored %v, want the moment of the cut %v", have, atCut)
 	}
-	balances := amountBalances(t, dm)
-
-	if err := rs.Flush(utils.EmptyString); err != nil { // the store is lost
-		t.Fatal(err)
+	if recorded(t, rs, "c1/l2") {
+		t.Fatal("a debit after the cut is in its checkpoint")
 	}
-	_, dmAfter := restarted(t, time.Minute)
-	Cache.Clear(nil)
-	if _, err := dmAfter.MoneyRestore("10", restoreState(copy, time.Now().Add(time.Hour))); err != nil {
-		t.Fatal(err)
+	cut()
+	take("c1/l3", 1)
+	exec, broken := rs.deferred.exec, errors.New("connection lost")
+	rs.deferred.exec = func(rueidis.Commands, map[string]string) error { return broken }
+	if err := dmMoney.MoneyCheckpoint("2"); !errors.Is(err, broken) {
+		t.Fatalf("checkpoint: %v, want %v", err, broken)
 	}
-	if got := amountBalances(t, dmAfter); !mapsEqual(got, balances) {
-		t.Fatalf("restored balances %v, want %v", got, balances)
+	rs.deferred.exec = exec
+	atCut = cut()
+	take("c1/l4", 1)
+	if have := stored("3"); !mapsEqual(have, atCut) {
+		t.Fatalf("after a failed checkpoint the next stored %v, want its own cut %v", have, atCut)
 	}
-	if got, err := DebitAmount(debit("c1/l3", 0.25), nil); err != nil || got.Fresh {
-		t.Fatalf("repeat of a told record after the restore: %+v %v, want it answered from the record", got, err)
+	if recorded(t, rs, "c1/l4") || !recorded(t, rs, "c1/l2") || !recorded(t, rs, "c1/l3") {
+		t.Fatal("the next checkpoint stores the failed one's writes and its own cut's, none after")
 	}
 }

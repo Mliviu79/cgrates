@@ -49,7 +49,6 @@ type MoneyRecord struct {
 	resources Resources       // the allowances an AllowanceStep changed, written with it; not stored
 	fence     moneyFence      // the fence its write must pass; not stored
 	at        time.Time       // its request's own time (moneyRequest.at); not stored
-	input     uint64          // the place in the caller's input its request came from (moneyRequest.input); not stored
 	// unchanged are the accounts the request read but did not change (a debit of nothing): their versions are
 	// checked with the write, so a request judged on a stale account is still refused, but they are not rewritten;
 	// not stored
@@ -160,8 +159,6 @@ type moneyRequest struct {
 	// at is the request's own time, when it has one (AmountDebit.At): its record is stored no earlier, which tells a
 	// store that keeps recent records in memory how far back it must look (deferredMoney). Zero: no time known.
 	at time.Time
-	// input is the place in the caller's input the request comes from (AmountDebit.Input); 0: none.
-	input uint64
 }
 
 // moneyRequestOf names one charging request of cd for its money record. Its id is the account, the method, the
@@ -357,7 +354,8 @@ func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) 
 
 // moneyCheckpointer is a DataDB that keeps money writes in memory until a checkpoint (deferredMoney).
 type moneyCheckpointer interface {
-	MoneyCheckpoint(position string, covered, release uint64, delta bool) (MoneyCheckpointDone, error)
+	MoneyCut() error
+	MoneyCheckpoint(position string, release uint64, delta bool) (MoneyCheckpointDone, error)
 	MoneyState() (position string, number uint64, state []*MoneyStateEntry, err error)
 	MoneyCheckpointPosition() (string, error)
 	MoneyIncarnation() string
@@ -387,7 +385,7 @@ func (dm *DataManager) MoneyCheckpoint(position string) error {
 // position). An empty incarnation checks nothing. It returns the checkpoint's number, and deletes with it the
 // records of the checkpoints numbered up to release (0: none), which the caller asks for no more.
 func (dm *DataManager) MoneyCheckpointIn(incarnation, position string, release uint64) (uint64, error) {
-	done, err := dm.MoneyCheckpointDelta(incarnation, position, 0, release, false)
+	done, err := dm.MoneyCheckpointDelta(incarnation, position, release, false)
 	return done.Number, err
 }
 
@@ -409,9 +407,9 @@ func (dm *DataManager) MoneyState() (string, uint64, []*MoneyStateEntry, error) 
 }
 
 // MoneyCheckpointDelta is MoneyCheckpointIn that, with delta, also answers every change the checkpoint stored, in
-// order (MoneyStateEntry): a copy of the store kept elsewhere stays the same as the store by applying them, less the
-// records of input at or before covered (AmountDebit.Input), which the caller never replays onto such a copy.
-func (dm *DataManager) MoneyCheckpointDelta(incarnation, position string, covered, release uint64,
+// order (MoneyStateEntry): a copy of the store kept elsewhere stays the same as the store by applying them,
+// less the money records, which a caller that cuts with its own state (MoneyCutIn) never asks of such a copy.
+func (dm *DataManager) MoneyCheckpointDelta(incarnation, position string, release uint64,
 	delta bool) (MoneyCheckpointDone, error) {
 	c, ok := dm.dataDB.(moneyCheckpointer)
 	if !ok {
@@ -420,7 +418,20 @@ func (dm *DataManager) MoneyCheckpointDelta(incarnation, position string, covere
 	if incarnation != utils.EmptyString && incarnation != c.MoneyIncarnation() {
 		return MoneyCheckpointDone{}, utils.ErrMoneyMemoryLost
 	}
-	return c.MoneyCheckpoint(position, covered, release, delta)
+	return c.MoneyCheckpoint(position, release, delta)
+}
+
+// MoneyCutIn takes the money writes kept in memory for the next checkpoint (RedisStorage.MoneyCut), asked of the memory
+// named incarnation as MoneyCheckpointIn is.
+func (dm *DataManager) MoneyCutIn(incarnation string) error {
+	c, ok := dm.dataDB.(moneyCheckpointer)
+	if !ok {
+		return fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
+	}
+	if incarnation != utils.EmptyString && incarnation != c.MoneyIncarnation() {
+		return utils.ErrMoneyMemoryLost
+	}
+	return c.MoneyCut()
 }
 
 // MoneyStateEntry is one change a money checkpoint stored, in the store's own bytes: a key's value (Field empty) or a

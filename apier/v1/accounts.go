@@ -477,8 +477,6 @@ type AttrDebitAmount struct {
 	Priced []*engine.PricedQuantity
 	// Identity makes a repeat of the key the same request by the caller's content (engine.AmountDebit.Identity).
 	Identity string
-	// Input is the place in the caller's input the debit comes from (engine.AmountDebit.Input); 0: none.
-	Input uint64
 }
 
 // DebitAmountIf is DebitAmount with a Condition, an Allowance step or a Leg it needs: a caller that must not have
@@ -503,7 +501,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowances: attr.Allowances, Tenant: tnt, Account: attr.Account, Key: attr.Key,
 		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts, Legs: attr.Legs,
-		Priced: attr.Priced, Identity: attr.Identity, Input: attr.Input},
+		Priced: attr.Priced, Identity: attr.Identity},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)
@@ -522,13 +520,29 @@ func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyC
 	if args.Position == utils.EmptyString {
 		return utils.NewErrMandatoryIeMissing("Position")
 	}
-	done, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Covered,
-		args.Release, args.Delta)
+	done, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Release,
+		args.Delta)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
 	*reply = MoneyCheckpointReply{Number: done.Number, Previous: done.Previous, State: done.State}
 	return nil
+}
+
+// MoneyCut takes the money writes the engine keeps in memory for the next MoneyCheckpoint, which stores those and none
+// made since: a caller that holds its own requests still while it asks has a checkpoint of exactly that moment. It
+// only swaps memory. Refused with MONEY_MEMORY_LOST as MoneyCheckpoint is.
+func (apierSv1 *APIerSv1) MoneyCut(ctx *context.Context, args *AttrMoneyCut, reply *string) error {
+	if err := apierSv1.DataManager.MoneyCutIn(args.Incarnation); err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = utils.OK
+	return nil
+}
+
+// AttrMoneyCut is a MoneyCut request.
+type AttrMoneyCut struct {
+	Incarnation string // empty: not checked
 }
 
 // MoneyState answers every value the money checkpoints stored, with the last one's position and number: a copy kept
@@ -575,14 +589,11 @@ type AttrMoneyRestore struct {
 type AttrMoneyCheckpoint struct {
 	Position    string
 	Incarnation string // empty: not checked
-	// Covered is the place in the caller's input at or before which it replays nothing onto a copy restored from
-	// this checkpoint or a later one (0: none): records of debits from such input (AmountDebit.Input) are stored
-	// but not told in State.
-	Covered uint64
 	// Release deletes, with this checkpoint, the money records of the checkpoints numbered up to it (0: none): the
 	// caller kept its input up to where any of their writes came from, and asks for none of them again.
 	Release uint64
-	// Delta answers every change the checkpoint stored (State), so a copy kept elsewhere can restore the store.
+	// Delta answers every change the checkpoint stored (State) but its money records, so a copy kept elsewhere can
+	// restore the store as of the cut (MoneyCut).
 	Delta bool
 }
 

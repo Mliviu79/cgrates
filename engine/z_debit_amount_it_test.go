@@ -55,6 +55,10 @@ func amountBalances(t *testing.T, dmMoney *DataManager) map[string]float64 {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return balancesOf(acc)
+}
+
+func balancesOf(acc *Account) map[string]float64 {
 	out := map[string]float64{}
 	for _, b := range acc.BalanceMap[utils.MetaMonetary] {
 		out[b.ID] = b.GetValue()

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -557,10 +558,11 @@ func pendingResourceOf(r *Resource) *pendingResource {
 // checkpoints numbered up to release (0: none), which the caller no longer asks for: its input up to where any of
 // their writes came from is kept on its side. When it fails nothing it took is lost: the writes go back to memory,
 // under what was written since, and the next checkpoint stores them; nothing is released.
-func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64) (uint64, error) {
+func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64, delta bool) (uint64, []*MoneyStateEntry,
+	error) {
 	d := rs.deferred
 	if d == nil {
-		return 0, fmt.Errorf("%w: money writes are not deferred (data_db.opts.%s)", utils.ErrNotImplemented,
+		return 0, nil, fmt.Errorf("%w: money writes are not deferred (data_db.opts.%s)", utils.ErrNotImplemented,
 			utils.RedisMoneyDeferredCfg)
 	}
 	d.ckMu.Lock()
@@ -570,7 +572,7 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64) (uint64
 		var err error
 		if released, err = rs.client.Do(context.Background(), rs.client.B().Zrangebyscore().Key(redisMoneyHeldKey).
 			Min("-inf").Max(strconv.FormatUint(release, 10)).Build()).AsStrSlice(); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
 	d.mu.Lock()
@@ -579,7 +581,11 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64) (uint64
 	d.mu.Unlock()
 	stored := time.Now()
 	number := d.number + 1
-	cmds, typed, err := rs.checkpointCommands(batch, position, stored, number, released, release)
+	var state *[]*MoneyStateEntry
+	if delta {
+		state = new([]*MoneyStateEntry)
+	}
+	cmds, typed, err := rs.checkpointCommands(batch, position, stored, number, released, release, state)
 	if err == nil {
 		err = d.exec(cmds, typed)
 	}
@@ -589,13 +595,16 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64) (uint64
 		batch.then(d.pending)
 		d.pending = batch
 		d.mu.Unlock()
-		return 0, err
+		return 0, nil, err
 	}
 	d.number = number
 	d.forget(time.Now())
 	d.remember(batch, stored)
 	d.released(released)
-	return number, nil
+	if state == nil {
+		return number, nil, nil
+	}
+	return number, *state, nil
 }
 
 // released forgets the keys of records a checkpoint deleted, a share at a time: a request with one of them again is
@@ -669,23 +678,34 @@ func (d *deferredMoney) remember(batch *moneyBatch, stored time.Time) {
 
 // checkpointCommands is the transaction that stores batch and position, and the type each key it changes in place must
 // have (checkpointTx). The accounts, resources and records are encoded here, once each, outside every
-// lock: no one changes them once written.
+// lock: no one changes them once written. With state, it also tells each change it stores, in order, with the same
+// bytes (MoneyStateEntry); the indexes and the position are the store's own and are not told.
 func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, stored time.Time, number uint64,
-	released []string, release uint64) (rueidis.Commands, map[string]string, error) {
+	released []string, release uint64, state *[]*MoneyStateEntry) (rueidis.Commands, map[string]string, error) {
+	tell := func(e *MoneyStateEntry) {
+		if state != nil {
+			*state = append(*state, e)
+		}
+	}
 	b := rs.client.B()
 	typed := make(map[string]string)
 	cmds := rueidis.Commands{b.Multi().Build()}
 	for id, a := range batch.accounts {
 		if a.acc == nil {
 			cmds = append(cmds, b.Del().Key(utils.AccountPrefix+id, redisAccountVersionPrefix+id).Build())
+			tell(&MoneyStateEntry{Key: utils.AccountPrefix + id, Delete: true})
+			tell(&MoneyStateEntry{Key: redisAccountVersionPrefix + id, Delete: true})
 			continue
 		}
 		data, err := rs.ms.Marshal(a.acc)
 		if err != nil {
 			return nil, nil, err
 		}
+		version := strconv.FormatInt(a.version, 10)
 		cmds = append(cmds, b.Set().Key(utils.AccountPrefix+id).Value(rueidis.BinaryString(data)).Build(),
-			b.Set().Key(redisAccountVersionPrefix+id).Value(strconv.FormatInt(a.version, 10)).Build())
+			b.Set().Key(redisAccountVersionPrefix+id).Value(version).Build())
+		tell(&MoneyStateEntry{Key: utils.AccountPrefix + id, Value: data})
+		tell(&MoneyStateEntry{Key: redisAccountVersionPrefix + id, Value: []byte(version)})
 	}
 	for key, r := range batch.records {
 		sealed := *r.rec // the copy is sealed: a repeat may be reading the record
@@ -694,10 +714,12 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 			return nil, nil, err
 		}
 		cmds = append(cmds, b.Set().Key(redisMoneyRecordPrefix+key).Value(rueidis.BinaryString(data)).Build())
+		tell(&MoneyStateEntry{Key: redisMoneyRecordPrefix + key, Value: data})
 	}
 	for key, r := range batch.resources {
 		if r.whole {
 			cmds = append(cmds, b.Del().Key(key).Build())
+			tell(&MoneyStateEntry{Key: key, Delete: true})
 		} else if len(r.gone) != 0 || r.changesHash() {
 			typed[key] = "hash" // changed in place
 		}
@@ -705,6 +727,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 			gone := make([]string, 0, len(r.gone))
 			for id := range r.gone {
 				gone = append(gone, redisUsageField+id)
+				tell(&MoneyStateEntry{Key: key, Field: redisUsageField + id, Delete: true})
 			}
 			cmds = append(cmds, b.Hdel().Key(key).Field(gone...).Build())
 		}
@@ -716,6 +739,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 					return nil, nil, err
 				}
 				set = set.FieldValue(redisResourceField, rueidis.BinaryString(data))
+				tell(&MoneyStateEntry{Key: key, Field: redisResourceField, Value: data})
 			}
 			for id, ru := range r.set {
 				data, err := rs.ms.Marshal(ru)
@@ -723,11 +747,13 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 					return nil, nil, err
 				}
 				set = set.FieldValue(redisUsageField+id, rueidis.BinaryString(data))
+				tell(&MoneyStateEntry{Key: key, Field: redisUsageField + id, Value: data})
 			}
 			cmds = append(cmds, set.Build())
 		}
 		if !r.expireAt.IsZero() && r.changesHash() {
 			cmds = append(cmds, b.Pexpireat().Key(key).MillisecondsTimestamp(r.expireAt.UnixMilli()).Build())
+			tell(&MoneyStateEntry{Key: key, ExpireAt: r.expireAt.UnixMilli()})
 		}
 	}
 	if len(batch.records) != 0 {
@@ -753,6 +779,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 			gone := make([]string, n)
 			for i, key := range share[:n] {
 				gone[i] = redisMoneyRecordPrefix + key
+				tell(&MoneyStateEntry{Key: gone[i], Delete: true})
 			}
 			cmds = append(cmds, b.Del().Key(gone...).Build(),
 				b.Zrem().Key(redisMoneyRecentKey).Member(share[:n]...).Build())
@@ -763,6 +790,79 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
 	return cmds, typed, nil
+}
+
+// MoneyRestore stores state, a copy of what the money checkpoints stored (each key's or hash field's latest value,
+// kept elsewhere from their MoneyStateEntry changes), with position, as one checkpoint: the engine's state is back as
+// it was at position, and the caller replays its input from there. Refused unless the store holds no checkpoint and
+// this process has kept nothing (a store lost, the engine started on it again): it never writes over a state. The
+// records restored are held under this checkpoint's number until the caller releases it.
+func (rs *RedisStorage) MoneyRestore(position string, state []*MoneyStateEntry) (uint64, error) {
+	d := rs.deferred
+	if d == nil {
+		return 0, fmt.Errorf("%w: money writes are not deferred (data_db.opts.%s)", utils.ErrNotImplemented,
+			utils.RedisMoneyDeferredCfg)
+	}
+	d.ckMu.Lock()
+	defer d.ckMu.Unlock()
+	if at, err := rs.MoneyCheckpointPosition(); err != nil || at != utils.EmptyString {
+		return 0, errors.Join(err, fmt.Errorf("%w: the store holds a checkpoint at %q", utils.ErrExists, at))
+	}
+	d.mu.Lock()
+	kept := !d.pending.empty() || len(d.versions) != 0
+	d.mu.Unlock()
+	if kept {
+		return 0, fmt.Errorf("%w: this engine wrote since it started: restore before any money write",
+			utils.ErrExists)
+	}
+	b := rs.client.B()
+	stored := time.Now()
+	number := d.number + 1
+	typed := map[string]string{redisMoneyHeldKey: "zset", redisMoneyRecentKey: "zset"}
+	cmds := rueidis.Commands{b.Multi().Build()}
+	var records []string
+	for _, e := range state {
+		switch {
+		case e.Delete || (e.Value == nil && e.ExpireAt == 0):
+			return 0, fmt.Errorf("%w: a restored state holds values only (%s %s)", utils.ErrMandatoryIeMissing,
+				e.Key, e.Field)
+		case e.Value == nil:
+			cmds = append(cmds, b.Pexpireat().Key(e.Key).MillisecondsTimestamp(e.ExpireAt).Build())
+		case e.Field != utils.EmptyString:
+			typed[e.Key] = "hash"
+			cmds = append(cmds, b.Hset().Key(e.Key).FieldValue().FieldValue(e.Field,
+				rueidis.BinaryString(e.Value)).Build())
+		default:
+			cmds = append(cmds, b.Set().Key(e.Key).Value(rueidis.BinaryString(e.Value)).Build())
+			if key, ok := strings.CutPrefix(e.Key, redisMoneyRecordPrefix); ok {
+				records = append(records, key)
+			}
+		}
+	}
+	if len(records) != 0 {
+		recent, held := b.Zadd().Key(redisMoneyRecentKey).ScoreMember(), b.Zadd().Key(redisMoneyHeldKey).ScoreMember()
+		for _, key := range records {
+			recent = recent.ScoreMember(float64(stored.UnixMilli()), key)
+			held = held.ScoreMember(float64(number), key)
+		}
+		cmds = append(cmds, recent.Build(), held.Build())
+	}
+	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(), b.Exec().Build())
+	if err := d.exec(cmds, typed); err != nil {
+		return 0, err
+	}
+	d.number = number
+	d.remember(&moneyBatch{records: recordKeys(records, stored)}, stored)
+	return number, nil
+}
+
+// recordKeys is records as a batch's records, each counting from stored: what remember takes in.
+func recordKeys(records []string, stored time.Time) map[string]pendingRecord {
+	out := make(map[string]pendingRecord, len(records))
+	for _, key := range records {
+		out[key] = pendingRecord{rec: &MoneyRecord{at: stored}}
+	}
+	return out
 }
 
 // MoneyIncarnation names the memory money writes are kept in until a checkpoint: a new name each start.

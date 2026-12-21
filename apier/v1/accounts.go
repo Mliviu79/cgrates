@@ -520,12 +520,35 @@ func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyC
 	if args.Position == utils.EmptyString {
 		return utils.NewErrMandatoryIeMissing("Position")
 	}
-	n, err := apierSv1.DataManager.MoneyCheckpointIn(args.Incarnation, args.Position, args.Release)
+	n, state, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Release,
+		args.Delta)
+	if err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = MoneyCheckpointReply{Number: n, State: state}
+	return nil
+}
+
+// MoneyRestore stores State, a copy of what the money checkpoints stored (each key's or field's latest value, kept
+// elsewhere from the State each checkpoint answered with Delta), as the checkpoint at Position: after the store was
+// lost, the engine is back as it was at Position and the caller replays its input from there. Refused (EXISTS) when
+// the store holds a checkpoint or this engine wrote since it started.
+func (apierSv1 *APIerSv1) MoneyRestore(ctx *context.Context, args *AttrMoneyRestore, reply *MoneyCheckpointReply) error {
+	if args.Position == utils.EmptyString {
+		return utils.NewErrMandatoryIeMissing("Position")
+	}
+	n, err := apierSv1.DataManager.MoneyRestore(args.Position, args.State)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
 	*reply = MoneyCheckpointReply{Number: n}
 	return nil
+}
+
+// AttrMoneyRestore is a MoneyRestore request.
+type AttrMoneyRestore struct {
+	Position string
+	State    []*engine.MoneyStateEntry
 }
 
 // AttrMoneyCheckpoint is a MoneyCheckpoint request.
@@ -535,11 +558,15 @@ type AttrMoneyCheckpoint struct {
 	// Release deletes, with this checkpoint, the money records of the checkpoints numbered up to it (0: none): the
 	// caller kept its input up to where any of their writes came from, and asks for none of them again.
 	Release uint64
+	// Delta answers every change the checkpoint stored (State), so a copy kept elsewhere can restore the store.
+	Delta bool
 }
 
-// MoneyCheckpointReply is the checkpoint's number: its records are released by a later checkpoint's Release.
+// MoneyCheckpointReply is the checkpoint's number: its records are released by a later checkpoint's Release. State
+// is every change it stored, in order, when asked (Delta).
 type MoneyCheckpointReply struct {
 	Number uint64
+	State  []*engine.MoneyStateEntry
 }
 
 // MoneyCheckpointState is the position the last money checkpoint stored (empty when none did) and the name of the

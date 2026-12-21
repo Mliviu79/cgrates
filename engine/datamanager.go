@@ -2094,17 +2094,17 @@ func (dm *DataManager) SetResourceProfile(rp *ResourceProfile, withIndex bool) (
 		return // each window's resource starts when an event first takes it
 	}
 	// a changed limit keeps the usages held: lines bought or given up change what may be taken next, not what is
-	// held, or every allocation would be forgotten each time an account's lines change
-	if oldRes == nil || // create the resource if it didn't exist before
-		oldRes.UsageTTL != rp.UsageTTL ||
-		(oldRes.Stored != rp.Stored && oldRes.Stored) { // reset the resource if the profile changed these fields
+	// held, or every allocation would be forgotten each time an account's lines change; a new profile keeps the resource stored under its id: a store restored from a copy holds the resources but
+	// not their profiles, which their owner sets again (a removed profile takes its resource with it)
+	if oldRes != nil && (oldRes.UsageTTL != rp.UsageTTL ||
+		(oldRes.Stored != rp.Stored && oldRes.Stored)) { // reset the resource if the profile changed these fields
 		err = dm.SetResource(&Resource{
 			Tenant: rp.Tenant,
 			ID:     rp.ID,
 			Usages: make(map[string]*ResourceUsage),
 		})
-	} else if _, errRs := dm.GetResource(rp.Tenant, rp.ID, // do not try to get the resource if the configuration changed
-		true, false, utils.NonTransactional); errRs == utils.ErrNotFound { // the resource does not exist
+	} else if _, errRs := dm.GetResource(rp.Tenant, rp.ID, // the store, not a cached absence from before a restore
+		false, false, utils.NonTransactional); errRs == utils.ErrNotFound { // the resource does not exist
 		err = dm.SetResource(&Resource{
 			Tenant: rp.Tenant,
 			ID:     rp.ID,
@@ -2125,7 +2125,10 @@ func (dm *DataManager) RemoveResourceProfile(tenant, id string, withIndex bool) 
 	if err = dm.DataDB().RemoveResourceProfileDrv(tenant, id); err != nil {
 		return
 	}
-	if oldRes == nil {
+	if oldRes == nil { // a removal sent again after it stopped between the profile and its resource finishes it
+		if err = dm.RemoveResource(tenant, id); err != nil && err != utils.ErrNotFound {
+			return
+		}
 		return utils.ErrNotFound
 	}
 	if withIndex && !oldRes.ByID { // a profile matched by ID is in no index

@@ -184,6 +184,58 @@ func TestAChangedLimitKeepsTheLinesHeld(t *testing.T) {
 	}
 }
 
+// A profile set again over the resource a restored store holds keeps the lines that resource holds: the copy a lost
+// store is restored from holds resources, not their profiles, and their owner sets the profiles again after it.
+func TestANewProfileKeepsTheResourceStoredUnderItsID(t *testing.T) {
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	data, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := NewDataManager(data, cfg.CacheCfg(), nil)
+	held := &Resource{Tenant: "t", ID: "acc", Usages: map[string]*ResourceUsage{
+		"call-1": {Tenant: "t", ID: "call-1", Units: 1}}}
+	if err := dm.SetResource(held); err != nil {
+		t.Fatal(err)
+	}
+	profile := &ResourceProfile{Tenant: "t", ID: "acc", ThresholdIDs: []string{utils.MetaNone}, Limit: 2,
+		UsageTTL: time.Hour, Stored: true, ByID: true}
+	if err := dm.SetResourceProfile(profile, true); err != nil {
+		t.Fatal(err)
+	}
+	r, err := dm.GetResource("t", "acc", false, false, utils.NonTransactional)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Usages) != 1 {
+		t.Fatalf("%d lines held after the profile was set again, want the 1 the store held", len(r.Usages))
+	}
+}
+
+// A removal sent again after it stopped between the profile and its resource removes the resource: a profile set
+// later under the same id starts with no lines held.
+func TestARemovalSentAgainRemovesTheResourceLeft(t *testing.T) {
+	Cache.Clear(nil)
+	cfg := config.NewDefaultCGRConfig()
+	data, err := NewInternalDB(nil, nil, true, nil, cfg.DataDbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := NewDataManager(data, cfg.CacheCfg(), nil)
+	left := &Resource{Tenant: "t", ID: "acc", Usages: map[string]*ResourceUsage{
+		"call-1": {Tenant: "t", ID: "call-1", Units: 1}}}
+	if err := dm.SetResource(left); err != nil { // the profile went, the removal stopped before its resource
+		t.Fatal(err)
+	}
+	if err := dm.RemoveResourceProfile("t", "acc", true); err != utils.ErrNotFound {
+		t.Fatalf("removal of a gone profile: %v, want %v", err, utils.ErrNotFound)
+	}
+	if _, err := dm.GetResource("t", "acc", false, false, utils.NonTransactional); err != utils.ErrNotFound {
+		t.Fatalf("the resource left behind: %v, want it removed", err)
+	}
+}
+
 // TestAShorterUsageLapsesBehindALongerOne: usages with their own ttl, a short one recorded after a long one, lapse
 // each on its own time: the index stays in expiry order.
 func TestAShorterUsageLapsesBehindALongerOne(t *testing.T) {

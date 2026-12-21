@@ -774,7 +774,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 		if r.changesHash() {
 			set := b.Hset().Key(key).FieldValue()
 			if r.head != nil {
-				data, err := rs.ms.Marshal(r.head)
+				data, err := rs.ms.Marshal(headOf(r.head))
 				if err != nil {
 					return nil, nil, err
 				}
@@ -782,7 +782,7 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 				tell(&MoneyStateEntry{Key: key, Field: redisResourceField, Value: data})
 			}
 			for id, ru := range r.set {
-				data, err := rs.ms.Marshal(ru)
+				data, err := rs.ms.Marshal(usageOf(ru))
 				if err != nil {
 					return nil, nil, err
 				}

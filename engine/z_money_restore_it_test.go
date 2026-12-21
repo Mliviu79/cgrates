@@ -294,3 +294,49 @@ func TestACheckpointStoresTheMomentOfItsCut(t *testing.T) {
 		t.Fatal("the next checkpoint stores the failed one's writes and its own cut's, none after")
 	}
 }
+
+// A resource's usages and head are stored without what their key and field say already, and come back whole, also from
+// values that say it too.
+func TestAResourceIsStoredWithoutWhatItsKeySays(t *testing.T) {
+	rs := redisOnly(t)
+	at := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	r := &Resource{Tenant: "cgrates.org", ID: "seconds/of/an/account", Posted: 7, Usages: map[string]*ResourceUsage{
+		"call/one/time": {Tenant: "cgrates.org", ID: "call/one/time", ExpiryTime: at, Units: 60, Covered: 20,
+			Captured: 10, Settling: true}}}
+	key := utils.ResourcesPrefix + r.TenantID()
+	t.Cleanup(func() { rs.client.Do(context.Background(), rs.client.B().Del().Key(key).Build()) })
+	same := func() {
+		t.Helper()
+		got, err := rs.GetResourceDrv(r.Tenant, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ru := got.Usages["call/one/time"]; got.TenantID() != r.TenantID() || got.Posted != 7 || ru == nil ||
+			!ru.ExpiryTime.Equal(at) || ru.Tenant != r.Tenant || ru.ID != "call/one/time" || ru.Units != 60 ||
+			ru.Covered != 20 || ru.Captured != 10 || !ru.Settling {
+			t.Fatalf("came back %+v holding %+v", got, ru)
+		}
+	}
+	if err := rs.SetResourceDrv(r); err != nil {
+		t.Fatal(err)
+	}
+	same()
+	fields, err := rs.client.Do(context.Background(), rs.client.B().Hgetall().Key(key).Build()).AsStrMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, v := range fields {
+		if strings.Contains(v, r.Tenant) || strings.Contains(v, "call/one") {
+			t.Fatalf("%s stored as %q, which repeats its key", f, v)
+		}
+	}
+	usage, err := rs.ms.Marshal(r.Usages["call/one/time"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.client.Do(context.Background(), rs.client.B().Hset().Key(key).FieldValue().
+		FieldValue(redisUsageField+"call/one/time", rueidis.BinaryString(usage)).Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	same()
+}

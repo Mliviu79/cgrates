@@ -354,9 +354,9 @@ func (m *countingMarshaler) Marshal(v any) ([]byte, error) {
 	switch v.(type) {
 	case *Account:
 		m.accounts++
-	case *Resource:
+	case *resourceHead:
 		m.heads++
-	case *ResourceUsage:
+	case *resourceUsage:
 		m.usages++
 	}
 	return m.Marshaler.Marshal(v)

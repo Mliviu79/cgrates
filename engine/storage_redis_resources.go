@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cgrates/cgrates/utils"
 	"github.com/redis/rueidis"
@@ -20,6 +21,28 @@ const (
 	redisResourceField = "*resource"
 	redisUsageField    = "u:"
 )
+
+// resourceHead is a resource as its head field holds it: the rest is its key and the usages' own fields.
+type resourceHead struct {
+	Posted float64 `json:",omitempty"`
+}
+
+func headOf(r *Resource) *resourceHead { return &resourceHead{Posted: r.Posted} }
+
+// resourceUsage is a usage as its field holds it: its tenant is the key's and its ID the field's, so neither is
+// written with every change of it.
+type resourceUsage struct {
+	ExpiryTime time.Time `json:",omitempty"`
+	Units      float64   `json:",omitempty"`
+	Covered    float64   `json:",omitempty"`
+	Captured   float64   `json:",omitempty"`
+	Settling   bool      `json:",omitempty"`
+}
+
+func usageOf(ru *ResourceUsage) *resourceUsage {
+	return &resourceUsage{ExpiryTime: ru.ExpiryTime, Units: ru.Units, Covered: ru.Covered, Captured: ru.Captured,
+		Settling: ru.Settling}
+}
 
 func (rs *RedisStorage) GetResourceDrv(tenant, id string) (*Resource, error) {
 	key := utils.ResourcesPrefix + utils.ConcatenatedKey(tenant, id)
@@ -35,20 +58,23 @@ func (rs *RedisStorage) GetResourceDrv(tenant, id string) (*Resource, error) {
 			return nil, err
 		}
 		if head, has := fields[redisResourceField]; has {
-			if err := rs.ms.Unmarshal([]byte(head), &r); err != nil {
+			var h resourceHead
+			if err := rs.ms.Unmarshal([]byte(head), &h); err != nil {
 				return nil, err
 			}
+			r = &Resource{Tenant: tenant, ID: id, Posted: h.Posted}
 		}
 		for field, value := range fields {
 			uID, ok := strings.CutPrefix(field, redisUsageField)
 			if !ok {
 				continue
 			}
-			var ru *ResourceUsage
-			if err := rs.ms.Unmarshal([]byte(value), &ru); err != nil {
+			var u resourceUsage
+			if err := rs.ms.Unmarshal([]byte(value), &u); err != nil {
 				return nil, err
 			}
-			usages[uID] = ru
+			usages[uID] = &ResourceUsage{Tenant: tenant, ID: uID, ExpiryTime: u.ExpiryTime, Units: u.Units,
+				Covered: u.Covered, Captured: u.Captured, Settling: u.Settling}
 		}
 	}
 	for _, c := range changes { // what is not stored yet, on top of what is
@@ -98,7 +124,7 @@ func (rs *RedisStorage) resourceChanges(r *Resource) (whole bool, set, gone []st
 		ids = slices.Collect(maps.Keys(r.Usages))
 	}
 	if !known || r.headChanged { // the head is Posted: written whole, or when it changed
-		head, err := rs.ms.Marshal(&Resource{Tenant: r.Tenant, ID: r.ID, Posted: r.Posted})
+		head, err := rs.ms.Marshal(headOf(r))
 		if err != nil {
 			return false, nil, nil, err
 		}
@@ -110,7 +136,7 @@ func (rs *RedisStorage) resourceChanges(r *Resource) (whole bool, set, gone []st
 			gone = append(gone, redisUsageField+id)
 			continue
 		}
-		value, err := rs.ms.Marshal(ru)
+		value, err := rs.ms.Marshal(usageOf(ru))
 		if err != nil {
 			return false, nil, nil, err
 		}

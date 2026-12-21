@@ -354,7 +354,8 @@ func (dm *DataManager) setAccountsWithRecord(accs []*Account, rec *MoneyRecord) 
 
 // moneyCheckpointer is a DataDB that keeps money writes in memory until a checkpoint (deferredMoney).
 type moneyCheckpointer interface {
-	MoneyCheckpoint(position string, release uint64, delta bool) (uint64, []*MoneyStateEntry, error)
+	MoneyCheckpoint(position string, release uint64, delta bool) (MoneyCheckpointDone, error)
+	MoneyState() (position string, number uint64, state []*MoneyStateEntry, err error)
 	MoneyCheckpointPosition() (string, error)
 	MoneyIncarnation() string
 	MoneyRestore(position string, state []*MoneyStateEntry) (uint64, error)
@@ -383,20 +384,37 @@ func (dm *DataManager) MoneyCheckpoint(position string) error {
 // position). An empty incarnation checks nothing. It returns the checkpoint's number, and deletes with it the
 // records of the checkpoints numbered up to release (0: none), which the caller asks for no more.
 func (dm *DataManager) MoneyCheckpointIn(incarnation, position string, release uint64) (uint64, error) {
-	n, _, err := dm.MoneyCheckpointDelta(incarnation, position, release, false)
-	return n, err
+	done, err := dm.MoneyCheckpointDelta(incarnation, position, release, false)
+	return done.Number, err
+}
+
+// MoneyCheckpointDone is a stored checkpoint: its number, the number of the checkpoint stored before it (0: none),
+// and, when asked, every change it stored.
+type MoneyCheckpointDone struct {
+	Number, Previous uint64
+	State            []*MoneyStateEntry
+}
+
+// MoneyState is every value the money checkpoints stored, with the last one's position and number
+// (RedisStorage.MoneyState).
+func (dm *DataManager) MoneyState() (string, uint64, []*MoneyStateEntry, error) {
+	c, ok := dm.dataDB.(moneyCheckpointer)
+	if !ok {
+		return "", 0, nil, fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
+	}
+	return c.MoneyState()
 }
 
 // MoneyCheckpointDelta is MoneyCheckpointIn that, with delta, also answers every change the checkpoint stored, in
 // order (MoneyStateEntry): a copy of the store kept elsewhere stays the same as the store by applying them.
 func (dm *DataManager) MoneyCheckpointDelta(incarnation, position string, release uint64,
-	delta bool) (uint64, []*MoneyStateEntry, error) {
+	delta bool) (MoneyCheckpointDone, error) {
 	c, ok := dm.dataDB.(moneyCheckpointer)
 	if !ok {
-		return 0, nil, fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
+		return MoneyCheckpointDone{}, fmt.Errorf("%w: the DataDB does not defer money writes", utils.ErrNotImplemented)
 	}
 	if incarnation != utils.EmptyString && incarnation != c.MoneyIncarnation() {
-		return 0, nil, utils.ErrMoneyMemoryLost
+		return MoneyCheckpointDone{}, utils.ErrMoneyMemoryLost
 	}
 	return c.MoneyCheckpoint(position, release, delta)
 }

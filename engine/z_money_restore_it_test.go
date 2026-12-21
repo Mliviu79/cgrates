@@ -97,15 +97,15 @@ func TestAStoreLostIsRestoredFromTheChangesItsCheckpointsTold(t *testing.T) {
 	copy := moneyKeys(t, rs) // what was stored before money writes were deferred
 	checkpoint := func(position string, release uint64) uint64 {
 		t.Helper()
-		n, state, err := dm.MoneyCheckpointDelta(utils.EmptyString, position, release, true)
+		done, err := dm.MoneyCheckpointDelta(utils.EmptyString, position, release, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		apply(copy, state)
+		apply(copy, done.State)
 		if have := moneyKeys(t, rs); !maps.Equal(have, copy) {
 			t.Fatalf("after checkpoint %s the copy holds\n%q\nthe store\n%q", position, copy, have)
 		}
-		return n
+		return done.Number
 	}
 	claim := debit("g1", 0)
 	claim.Allowances = []*AllowanceStep{{Op: AllowanceClaim, UsageID: "c1", ProfileIDs: []string{"seconds", "credit",
@@ -165,4 +165,70 @@ func TestAStoreLostIsRestoredFromTheChangesItsCheckpointsTold(t *testing.T) {
 	if got := amountBalances(t, dmAfter); !mapsEqual(got, balances) {
 		t.Fatalf("balances after a debit on the restored store %v, want %v", got, balances)
 	}
+}
+
+// Each checkpoint names the one stored before it, also across a restart and after a restore, so a copy kept from
+// their changes knows when it missed one; it then starts again from the whole state, which equals the store.
+func TestACheckpointNamesTheOneBeforeItAndTheWholeStateEqualsTheStore(t *testing.T) {
+	rs, _ := allowanceDM(t)
+	if err := rs.deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := func(dmAt *DataManager, position string, previous uint64) uint64 {
+		t.Helper()
+		done, err := dmAt.MoneyCheckpointDelta(utils.EmptyString, position, 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done.Previous != previous {
+			t.Fatalf("checkpoint %s names %d before it, want %d", position, done.Previous, previous)
+		}
+		return done.Number
+	}
+	whole := func(dmAt *DataManager, rsAt *RedisStorage, position string, number uint64) map[string]string {
+		t.Helper()
+		at, n, state, err := dmAt.MoneyState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at != position || n != number {
+			t.Fatalf("whole state at %q number %d, want %q %d", at, n, position, number)
+		}
+		have := map[string]string{}
+		apply(have, state)
+		if store := moneyKeys(t, rsAt); !maps.Equal(have, store) {
+			t.Fatalf("whole state\n%q\nthe store\n%q", have, store)
+		}
+		return have
+	}
+	if _, err := DebitAmount(debit("a1", 2), nil); err != nil {
+		t.Fatal(err)
+	}
+	n1 := checkpoint(dm, "1", 0)
+	if _, err := DebitAmount(debit("a2", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	n2 := checkpoint(dm, "2", n1)
+	whole(dm, rs, "2", n2)
+
+	rs2, dm2 := restarted(t, time.Minute)
+	if _, err := DebitAmount(debit("a3", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	n3 := checkpoint(dm2, "3", n2)
+	copy := whole(dm2, rs2, "3", n3)
+
+	if err := rs2.Flush(utils.EmptyString); err != nil { // the store is lost
+		t.Fatal(err)
+	}
+	_, dm3 := restarted(t, time.Minute)
+	Cache.Clear(nil)
+	n4, err := dm3.MoneyRestore("3", restoreState(copy, time.Now().Add(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DebitAmount(debit("a4", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint(dm3, "4", n4)
 }

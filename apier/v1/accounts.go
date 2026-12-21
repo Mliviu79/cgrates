@@ -520,13 +520,31 @@ func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyC
 	if args.Position == utils.EmptyString {
 		return utils.NewErrMandatoryIeMissing("Position")
 	}
-	n, state, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Release,
+	done, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Release,
 		args.Delta)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
-	*reply = MoneyCheckpointReply{Number: n, State: state}
+	*reply = MoneyCheckpointReply{Number: done.Number, Previous: done.Previous, State: done.State}
 	return nil
+}
+
+// MoneyState answers every value the money checkpoints stored, with the last one's position and number: a copy kept
+// from the checkpoints' changes (Delta) that missed one starts again from it.
+func (apierSv1 *APIerSv1) MoneyState(ctx *context.Context, _ *utils.TenantWithAPIOpts, reply *MoneyStateReply) error {
+	position, number, state, err := apierSv1.DataManager.MoneyState()
+	if err != nil {
+		return utils.APIErrorHandler(err)
+	}
+	*reply = MoneyStateReply{Position: position, Number: number, State: state}
+	return nil
+}
+
+// MoneyStateReply is the money state the checkpoints stored, as of the last one (Position, Number).
+type MoneyStateReply struct {
+	Position string
+	Number   uint64
+	State    []*engine.MoneyStateEntry
 }
 
 // MoneyRestore stores State, a copy of what the money checkpoints stored (each key's or field's latest value, kept
@@ -562,11 +580,13 @@ type AttrMoneyCheckpoint struct {
 	Delta bool
 }
 
-// MoneyCheckpointReply is the checkpoint's number: its records are released by a later checkpoint's Release. State
-// is every change it stored, in order, when asked (Delta).
+// MoneyCheckpointReply is the checkpoint's number: its records are released by a later checkpoint's Release.
+// Previous is the number of the checkpoint stored before it (0: none), so a copy kept from their changes (State, every
+// change it stored in order, when asked with Delta) knows whether it missed one.
 type MoneyCheckpointReply struct {
-	Number uint64
-	State  []*engine.MoneyStateEntry
+	Number   uint64
+	Previous uint64
+	State    []*engine.MoneyStateEntry
 }
 
 // MoneyCheckpointState is the position the last money checkpoint stored (empty when none did) and the name of the

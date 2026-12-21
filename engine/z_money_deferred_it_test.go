@@ -241,8 +241,9 @@ func TestWritesBetweenCheckpointsAllLand(t *testing.T) {
 	if err := dmMoney.MoneyCheckpoint("3"); err != nil {
 		t.Fatal(err)
 	}
-	if n := commandCalls(t, rs)["set"] - before["set"]; n != 2+3+1 {
-		t.Fatalf("the checkpoint ran %d SETs, want 6: the account and its version once, 3 records, the position",
+	if n := commandCalls(t, rs)["set"] - before["set"]; n != 2+3+2 {
+		t.Fatalf("the checkpoint ran %d SETs, want 7: the account and its version once, 3 records, the position "+
+			"and the checkpoint's number",
 			n)
 	}
 	_, dmAfter := restarted(t, time.Minute)

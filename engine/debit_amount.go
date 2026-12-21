@@ -45,6 +45,11 @@ type AmountDebit struct {
 	// answered from the record whatever it derived this time (a caller whose own state moved since, applying the
 	// same operation again); another Identity is refused (utils.ErrIDReused). Stripe idempotency keys.
 	Identity string
+	// Input is the place in the caller's own input the request comes from (0: none). A money checkpoint whose
+	// covered place is at or past it stores its record but does not tell it (RedisStorage.MoneyCheckpoint): the caller
+	// replays none of that input onto a copy restored from the checkpoint or a later one. Not part of the request's
+	// content: a repeat from another place is the same request.
+	Input uint64
 }
 
 // AmountLeg is one further account an AmountDebit debits, and its amount.
@@ -132,7 +137,7 @@ func DebitAmount(d AmountDebit, fltrS *FilterS) (*AmountDebited, error) {
 	}
 	req := moneyRequest{Key: amountKeyPrefix + utils.ConcatenatedKey(accIDs[0], d.Key),
 		Hash:  contentHash(amountContent(accIDs[0], d)...),
-		fence: fence, at: d.At}
+		fence: fence, at: d.At, input: d.Input}
 	// every account's lock, in one order for every debit: two debits of the same accounts never wait on each other
 	lockIDs := make([]string, len(accIDs))
 	for i, id := range accIDs {
@@ -310,7 +315,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 		spendable[accID] = spendableSteps(took[i].acc, d.Category, d.At)
 	}
 	rec := &MoneyRecord{Key: req.Key, Hash: req.Hash, CallCost: took[0].cc, CreatedAt: time.Now(), fence: req.fence,
-		at: req.at, condition: d.Condition, Priced: priced, unchanged: unchanged}
+		at: req.at, input: req.input, condition: d.Condition, Priced: priced, unchanged: unchanged}
 	for _, t := range took[1:] {
 		rec.Legs = append(rec.Legs, t.cc)
 	}

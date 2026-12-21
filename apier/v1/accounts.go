@@ -477,6 +477,8 @@ type AttrDebitAmount struct {
 	Priced []*engine.PricedQuantity
 	// Identity makes a repeat of the key the same request by the caller's content (engine.AmountDebit.Identity).
 	Identity string
+	// Input is the place in the caller's input the debit comes from (engine.AmountDebit.Input); 0: none.
+	Input uint64
 }
 
 // DebitAmountIf is DebitAmount with a Condition, an Allowance step or a Leg it needs: a caller that must not have
@@ -501,7 +503,7 @@ func (apierSv1 *APIerSv1) DebitAmount(ctx *context.Context, attr *AttrDebitAmoun
 	}
 	out, err := engine.DebitAmount(engine.AmountDebit{Condition: attr.Condition, Allowances: attr.Allowances, Tenant: tnt, Account: attr.Account, Key: attr.Key,
 		Category: attr.Category, Amount: attr.Amount, At: attr.At, APIOpts: attr.APIOpts, Legs: attr.Legs,
-		Priced: attr.Priced, Identity: attr.Identity},
+		Priced: attr.Priced, Identity: attr.Identity, Input: attr.Input},
 		apierSv1.FilterS)
 	if err != nil {
 		return utils.APIErrorHandler(err)
@@ -520,8 +522,8 @@ func (apierSv1 *APIerSv1) MoneyCheckpoint(ctx *context.Context, args *AttrMoneyC
 	if args.Position == utils.EmptyString {
 		return utils.NewErrMandatoryIeMissing("Position")
 	}
-	done, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Release,
-		args.Delta)
+	done, err := apierSv1.DataManager.MoneyCheckpointDelta(args.Incarnation, args.Position, args.Covered,
+		args.Release, args.Delta)
 	if err != nil {
 		return utils.APIErrorHandler(err)
 	}
@@ -573,6 +575,10 @@ type AttrMoneyRestore struct {
 type AttrMoneyCheckpoint struct {
 	Position    string
 	Incarnation string // empty: not checked
+	// Covered is the place in the caller's input at or before which it replays nothing onto a copy restored from
+	// this checkpoint or a later one (0: none): records of debits from such input (AmountDebit.Input) are stored
+	// but not told in State.
+	Covered uint64
 	// Release deletes, with this checkpoint, the money records of the checkpoints numbered up to it (0: none): the
 	// caller kept its input up to where any of their writes came from, and asks for none of them again.
 	Release uint64

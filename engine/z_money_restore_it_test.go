@@ -97,7 +97,7 @@ func TestAStoreLostIsRestoredFromTheChangesItsCheckpointsTold(t *testing.T) {
 	copy := moneyKeys(t, rs) // what was stored before money writes were deferred
 	checkpoint := func(position string, release uint64) uint64 {
 		t.Helper()
-		done, err := dm.MoneyCheckpointDelta(utils.EmptyString, position, release, true)
+		done, err := dm.MoneyCheckpointDelta(utils.EmptyString, position, 0, release, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +176,7 @@ func TestACheckpointNamesTheOneBeforeItAndTheWholeStateEqualsTheStore(t *testing
 	}
 	checkpoint := func(dmAt *DataManager, position string, previous uint64) uint64 {
 		t.Helper()
-		done, err := dmAt.MoneyCheckpointDelta(utils.EmptyString, position, 0, true)
+		done, err := dmAt.MoneyCheckpointDelta(utils.EmptyString, position, 0, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,4 +231,89 @@ func TestACheckpointNamesTheOneBeforeItAndTheWholeStateEqualsTheStore(t *testing
 		t.Fatal(err)
 	}
 	checkpoint(dm3, "4", n4)
+}
+
+// A debit whose input the caller never replays from a checkpoint at or past it (AmountDebit.Input at or before the
+// checkpoint's covered place) is stored in Redis as any other, so a restart that replays from an earlier place is
+// answered from its record, but the checkpoint does not tell it, nor its release: a copy kept from the changes holds
+// every other record, restores the store less those, and a repeat of a told record is still answered from it. The
+// whole state leaves the untold records out too.
+func TestARecordOfInputACheckpointCoversIsStoredButNotTold(t *testing.T) {
+	rs, _ := allowanceDM(t)
+	if err := rs.deferMoney(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	copy := moneyKeys(t, rs)
+	told := func(state []*MoneyStateEntry, key string) bool {
+		for _, e := range state {
+			if e.Key == redisMoneyRecordPrefix+debitKey(key) {
+				return true
+			}
+		}
+		return false
+	}
+	covered := debit("c1/l1", 2) // its input, 5, is at or before the checkpoint's
+	covered.Input = 5
+	after := debit("c1/l2", 1) // its input, 9, is past it: a restore at the checkpoint replays it
+	after.Input = 9
+	for _, d := range []AmountDebit{covered, after, debit("g1", 0.5)} { // g1 names no input: always told
+		if _, err := DebitAmount(d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done, err := dm.MoneyCheckpointDelta(utils.EmptyString, "7", 7, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if told(done.State, "c1/l1") || !told(done.State, "c1/l2") || !told(done.State, "g1") {
+		t.Fatalf("checkpoint told c1/l1 %v (want false), c1/l2 %v, g1 %v (want true)", told(done.State, "c1/l1"),
+			told(done.State, "c1/l2"), told(done.State, "g1"))
+	}
+	if !recorded(t, rs, "c1/l1") {
+		t.Fatal("a record of covered input is not in Redis")
+	}
+	apply(copy, done.State)
+	_, _, whole, err := dm.MoneyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if told(whole, "c1/l1") || !told(whole, "c1/l2") {
+		t.Fatalf("whole state holds c1/l1 %v (want false), c1/l2 %v (want true)", told(whole, "c1/l1"),
+			told(whole, "c1/l2"))
+	}
+	if _, err := DebitAmount(debit("c1/l3", 0.25), nil); err != nil {
+		t.Fatal(err)
+	}
+	done2, err := dm.MoneyCheckpointDelta(utils.EmptyString, "10", 10, done.Number, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range done2.State {
+		if e.Key == redisMoneyRecordPrefix+debitKey("c1/l1") {
+			t.Fatalf("the release told %+v of a record it never told", e)
+		}
+	}
+	if recorded(t, rs, "c1/l1") || recorded(t, rs, "c1/l2") {
+		t.Fatal("released records are still in Redis")
+	}
+	apply(copy, done2.State)
+	if have := moneyKeys(t, rs); !maps.Equal(have, copy) {
+		t.Fatalf("after the release the copy holds\n%q\nthe store\n%q", copy, have)
+	}
+	balances := amountBalances(t, dm)
+
+	if err := rs.Flush(utils.EmptyString); err != nil { // the store is lost
+		t.Fatal(err)
+	}
+	_, dmAfter := restarted(t, time.Minute)
+	Cache.Clear(nil)
+	if _, err := dmAfter.MoneyRestore("10", restoreState(copy, time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if got := amountBalances(t, dmAfter); !mapsEqual(got, balances) {
+		t.Fatalf("restored balances %v, want %v", got, balances)
+	}
+	if got, err := DebitAmount(debit("c1/l3", 0.25), nil); err != nil || got.Fresh {
+		t.Fatalf("repeat of a told record after the restore: %+v %v, want it answered from the record", got, err)
+	}
 }

@@ -30,6 +30,9 @@ const (
 	// is kept on its side, so no replay of it asks for the record again. Records live as long as the caller's
 	// unkept input, not a fixed time.
 	redisMoneyHeldKey = "mnyheld"
+	// redisMoneyQuietKey is redisMoneyHeldKey for the records a checkpoint stored but did not tell (MoneyCheckpoint's
+	// covered): their release is not told either, and the whole state leaves them out.
+	redisMoneyQuietKey = "mnyheldq"
 	// redisMoneyNumberKey holds the number of the last money checkpoint, stored with it: the next one names it as
 	// its previous, so a copy kept from their changes knows it missed none (MoneyCheckpoint).
 	redisMoneyNumberKey = "mnyckptn"
@@ -568,7 +571,13 @@ func pendingResourceOf(r *Resource) *pendingResource {
 // checkpoints numbered up to release (0: none), which the caller no longer asks for: its input up to where any of
 // their writes came from is kept on its side. When it fails nothing it took is lost: the writes go back to memory,
 // under what was written since, and the next checkpoint stores them; nothing is released.
-func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64, delta bool) (MoneyCheckpointDone, error) {
+//
+// With delta it tells every change it stored (MoneyCheckpointDone.State), except the records of requests from input
+// at or before covered (AmountDebit.Input): the caller replays none of that input onto a copy restored from this
+// checkpoint or a later one, so the copy never needs them, while a restart on this store, which may replay from an
+// earlier place, still finds them here. Their release is not told either.
+func (rs *RedisStorage) MoneyCheckpoint(position string, covered, release uint64, delta bool) (MoneyCheckpointDone,
+	error) {
 	d := rs.deferred
 	if d == nil {
 		return MoneyCheckpointDone{}, fmt.Errorf("%w: money writes are not deferred (data_db.opts.%s)", utils.ErrNotImplemented,
@@ -576,11 +585,13 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64, delta b
 	}
 	d.ckMu.Lock()
 	defer d.ckMu.Unlock()
-	var released []string
-	if release != 0 { // only checkpoints write the index, and one runs at a time: it holds what the release finds
+	var released, quiet []string
+	if release != 0 { // only checkpoints write the indexes, and one runs at a time: they hold what the release finds
 		var err error
-		if released, err = rs.client.Do(context.Background(), rs.client.B().Zrangebyscore().Key(redisMoneyHeldKey).
-			Min("-inf").Max(strconv.FormatUint(release, 10)).Build()).AsStrSlice(); err != nil {
+		if released, err = rs.heldUpTo(redisMoneyHeldKey, release); err != nil {
+			return MoneyCheckpointDone{}, err
+		}
+		if quiet, err = rs.heldUpTo(redisMoneyQuietKey, release); err != nil {
 			return MoneyCheckpointDone{}, err
 		}
 	}
@@ -594,7 +605,8 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64, delta b
 	if delta {
 		state = new([]*MoneyStateEntry)
 	}
-	cmds, typed, err := rs.checkpointCommands(batch, position, stored, number, released, release, state)
+	cmds, typed, err := rs.checkpointCommands(batch, checkpointOf{position: position, stored: stored, number: number,
+		covered: covered, released: released, quiet: quiet, release: release}, state)
 	if err == nil {
 		err = d.exec(cmds, typed)
 	}
@@ -611,6 +623,7 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64, delta b
 	d.forget(time.Now())
 	d.remember(batch, stored)
 	d.released(released)
+	d.released(quiet)
 	if state != nil {
 		done.State = *state
 	}
@@ -690,8 +703,11 @@ func (d *deferredMoney) remember(batch *moneyBatch, stored time.Time) {
 // have (checkpointTx). The accounts, resources and records are encoded here, once each, outside every
 // lock: no one changes them once written. With state, it also tells each change it stores, in order, with the same
 // bytes (MoneyStateEntry); the indexes and the position are the store's own and are not told.
-func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, stored time.Time, number uint64,
-	released []string, release uint64, state *[]*MoneyStateEntry) (rueidis.Commands, map[string]string, error) {
+// A record of a request from input at or before ck.covered is stored and indexed apart (redisMoneyQuietKey) but not
+// told; ck.quiet are such records released, deleted untold.
+func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, ck checkpointOf,
+	state *[]*MoneyStateEntry) (rueidis.Commands, map[string]string, error) {
+	position, stored, number, released, release := ck.position, ck.stored, ck.number, ck.released, ck.release
 	tell := func(e *MoneyStateEntry) {
 		if state != nil {
 			*state = append(*state, e)
@@ -724,7 +740,9 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 			return nil, nil, err
 		}
 		cmds = append(cmds, b.Set().Key(redisMoneyRecordPrefix+key).Value(rueidis.BinaryString(data)).Build())
-		tell(&MoneyStateEntry{Key: redisMoneyRecordPrefix + key, Value: data})
+		if !ck.untold(r.rec) {
+			tell(&MoneyStateEntry{Key: redisMoneyRecordPrefix + key, Value: data})
+		}
 	}
 	for key, r := range batch.resources {
 		if r.whole {
@@ -775,27 +793,50 @@ func (rs *RedisStorage) checkpointCommands(batch *moneyBatch, position string, s
 		}
 		cmds = append(cmds, add.Build(), b.Zremrangebyscore().Key(redisMoneyRecentKey).Min("-inf").
 			Max("("+strconv.FormatInt(stored.Add(-window).UnixMilli(), 10)).Build())
-		typed[redisMoneyHeldKey] = "zset"
-		held := b.Zadd().Key(redisMoneyHeldKey).ScoreMember()
-		for key := range batch.records {
-			held = held.ScoreMember(float64(number), key)
+		var held, quiet []string
+		for key, r := range batch.records {
+			if ck.untold(r.rec) {
+				quiet = append(quiet, key)
+			} else {
+				held = append(held, key)
+			}
 		}
-		cmds = append(cmds, held.Build())
+		for index, keys := range map[string][]string{redisMoneyHeldKey: held, redisMoneyQuietKey: quiet} {
+			if len(keys) == 0 {
+				continue
+			}
+			typed[index] = "zset"
+			add := b.Zadd().Key(index).ScoreMember()
+			for _, key := range keys {
+				add = add.ScoreMember(float64(number), key)
+			}
+			cmds = append(cmds, add.Build())
+		}
 	}
-	if len(released) != 0 { // gone from the recent index too, so a start does not take them as known
-		typed[redisMoneyHeldKey], typed[redisMoneyRecentKey] = "zset", "zset"
-		for share := released; len(share) != 0; {
+	for _, out := range []struct {
+		index string
+		keys  []string
+		told  bool
+	}{{redisMoneyHeldKey, released, true}, {redisMoneyQuietKey, ck.quiet, false}} {
+		if len(out.keys) == 0 {
+			continue
+		}
+		// gone from the recent index too, so a start does not take them as known
+		typed[out.index], typed[redisMoneyRecentKey] = "zset", "zset"
+		for share := out.keys; len(share) != 0; {
 			n := min(len(share), recentChunk)
 			gone := make([]string, n)
 			for i, key := range share[:n] {
 				gone[i] = redisMoneyRecordPrefix + key
-				tell(&MoneyStateEntry{Key: gone[i], Delete: true})
+				if out.told {
+					tell(&MoneyStateEntry{Key: gone[i], Delete: true})
+				}
 			}
 			cmds = append(cmds, b.Del().Key(gone...).Build(),
 				b.Zrem().Key(redisMoneyRecentKey).Member(share[:n]...).Build())
 			share = share[n:]
 		}
-		cmds = append(cmds, b.Zremrangebyscore().Key(redisMoneyHeldKey).Min("-inf").
+		cmds = append(cmds, b.Zremrangebyscore().Key(out.index).Min("-inf").
 			Max(strconv.FormatUint(release, 10)).Build())
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(),
@@ -872,7 +913,7 @@ func (rs *RedisStorage) MoneyRestore(position string, state []*MoneyStateEntry) 
 var moneyStatePrefixes = []string{utils.AccountPrefix, redisAccountVersionPrefix, utils.ResourcesPrefix,
 	redisMoneyRecordPrefix}
 
-// MoneyState is every value the money checkpoints stored, as MoneyStateEntry values (each key's value or hash field,
+// MoneyState is every value the money checkpoints told they stored, as MoneyStateEntry values (each key's value or hash field,
 // and its expiry), with the position and number of the last checkpoint: a copy kept from the checkpoints' changes
 // that missed some starts again from it. No checkpoint runs while it is read; the writes memory keeps are not in it.
 func (rs *RedisStorage) MoneyState() (position string, number uint64, state []*MoneyStateEntry, err error) {
@@ -887,6 +928,14 @@ func (rs *RedisStorage) MoneyState() (position string, number uint64, state []*M
 		return "", 0, nil, err
 	}
 	ctx, b := context.Background(), rs.client.B()
+	untold, err := rs.client.Do(ctx, b.Zrange().Key(redisMoneyQuietKey).Min("0").Max("-1").Build()).AsStrSlice()
+	if err != nil {
+		return "", 0, nil, err
+	}
+	quiet := make(map[string]bool, len(untold))
+	for _, key := range untold {
+		quiet[redisMoneyRecordPrefix+key] = true
+	}
 	for _, prefix := range moneyStatePrefixes {
 		for cursor := uint64(0); ; {
 			page, err := rs.client.Do(ctx, b.Scan().Cursor(cursor).Match(prefix+"*").Count(1000).Build()).
@@ -895,6 +944,9 @@ func (rs *RedisStorage) MoneyState() (position string, number uint64, state []*M
 				return "", 0, nil, err
 			}
 			for _, key := range page.Elements {
+				if quiet[key] { // a record its checkpoint did not tell: no copy needs it
+					continue
+				}
 				if state, err = rs.appendMoneyState(ctx, state, key); err != nil {
 					return "", 0, nil, err
 				}
@@ -963,4 +1015,25 @@ func (rs *RedisStorage) MoneyCheckpointPosition() (string, error) {
 		return utils.EmptyString, err
 	}
 	return string(v), nil
+}
+
+// checkpointOf is what a money checkpoint stores and releases besides the writes in memory (checkpointCommands).
+type checkpointOf struct {
+	position string
+	stored   time.Time
+	number   uint64
+	// covered is the place in the caller's input at or before which a request's record is stored untold.
+	covered uint64
+	// released and quiet are the told and untold records of the checkpoints numbered up to release, deleted.
+	released, quiet []string
+	release         uint64
+}
+
+// untold is whether ck stores r without telling it: its request came from input ck covers (AmountDebit.Input).
+func (ck checkpointOf) untold(r *MoneyRecord) bool { return r.input != 0 && r.input <= ck.covered }
+
+// heldUpTo is the records index holds for the checkpoints numbered up to release.
+func (rs *RedisStorage) heldUpTo(index string, release uint64) ([]string, error) {
+	return rs.client.Do(context.Background(), rs.client.B().Zrangebyscore().Key(index).Min("-inf").
+		Max(strconv.FormatUint(release, 10)).Build()).AsStrSlice()
 }

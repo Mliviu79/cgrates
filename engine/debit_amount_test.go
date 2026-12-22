@@ -182,7 +182,8 @@ func TestAnEmptyBlockerStopsAnAmount(t *testing.T) {
 func TestAnAmountTheBalancesCannotKeepIsRefused(t *testing.T) {
 	decimals := config.CgrConfig().GeneralCfg().RoundingDecimals
 	finer := 1 / math.Pow10(decimals+1)
-	for _, amount := range []float64{math.NaN(), math.Inf(1), -0.5, finer} {
+	past := 2 * exactUnits / math.Pow10(decimals) // more units than a balance keeps exactly
+	for _, amount := range []float64{math.NaN(), math.Inf(1), -0.5, finer, past} {
 		if err := checkAmount("Amount", amount, true); !errors.Is(err, utils.ErrInvalidAmount) {
 			t.Errorf("amount %v: %v, want %v", amount, err, utils.ErrInvalidAmount)
 		}

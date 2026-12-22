@@ -190,10 +190,18 @@ func debitAccountIDs(d AmountDebit) ([]string, error) {
 	return ids, nil
 }
 
+// exactUnits is how many of its smallest units (general rounding_decimals) a balance adds and takes exactly: a value
+// of n units is the float64 nearest n/10^decimals, and a sum of two such, rounded, is again the nearest while
+// float64's error on it stays under half a unit. 2^50 leaves a factor of four: 1.1 thousand million credits at six
+// decimals.
+const exactUnits = 1 << 50
+
 // checkAmount refuses an amount that is not a finite number of zero or more, and with whole, one that is not a whole
 // number of the balances' smallest unit (general rounding_decimals): the balance would round it (Balance.SetValue)
 // and the money record would hold another amount than the account moved. A whole amount's shortest form (its money
 // record hash) is then its one canonical form.
+// An amount past exactUnits smallest units is refused too: near there a float64 no longer tells neighbouring amounts
+// apart, and a debit could move none or another.
 func checkAmount(name string, amount float64, whole bool) error {
 	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
 		return fmt.Errorf("%w: %s %v is not a finite amount of zero or more", utils.ErrInvalidAmount, name, amount)
@@ -202,6 +210,10 @@ func checkAmount(name string, amount float64, whole bool) error {
 		return nil
 	}
 	decimals := config.CgrConfig().GeneralCfg().RoundingDecimals
+	if amount*math.Pow10(decimals) > exactUnits {
+		return fmt.Errorf("%w: %s %v is past what a balance keeps exactly at %d decimals", utils.ErrInvalidAmount,
+			name, amount, decimals)
+	}
 	if exact, err := strconv.ParseFloat(strconv.FormatFloat(amount, 'f', decimals, 64), 64); err != nil ||
 		exact != amount {
 		return fmt.Errorf("%w: %s %v has more than %d decimals", utils.ErrInvalidAmount, name, amount, decimals)

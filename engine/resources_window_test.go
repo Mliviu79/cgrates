@@ -8,6 +8,7 @@ import (
 
 	"github.com/cgrates/birpc/context"
 	"github.com/cgrates/cgrates/config"
+	"github.com/cgrates/cgrates/guardian"
 	"github.com/cgrates/cgrates/utils"
 )
 
@@ -114,7 +115,8 @@ func windowEvent(id, usage string, units map[string]any, final bool, at time.Tim
 // empty, and usage reported late lands in the day it happened in.
 func TestEachWindowIsItsOwnRecord(t *testing.T) {
 	rS, dm := windowService(t, 0)
-	day1, day2 := mustTime(t, "Europe/Bucharest", "2026-12-17 22:00"), mustTime(t, "Europe/Bucharest", "2026-12-18 09:00")
+	// windows still to come: a claim ends with its window, so one in a day that passed holds nothing
+	day1, day2 := mustTime(t, "Europe/Bucharest", "2036-12-17 22:00"), mustTime(t, "Europe/Bucharest", "2036-12-18 09:00")
 	var reply string
 	var excess map[string]float64
 	ctx := context.Background()
@@ -146,10 +148,10 @@ func TestEachWindowIsItsOwnRecord(t *testing.T) {
 		}
 		return held(r)
 	}
-	if got := stored("seconds@20261216T220000Z"); got != [2]float64{0, 90} {
+	if got := stored("seconds@20361216T220000Z"); got != [2]float64{0, 90} {
 		t.Fatalf("the 17th's seconds pending, posted %v, want [0 90]: the late 30 s land there", got)
 	}
-	if got := stored("seconds@20261217T220000Z"); got != [2]float64{60, 0} {
+	if got := stored("seconds@20361217T220000Z"); got != [2]float64{60, 0} {
 		t.Fatalf("the 18th's seconds pending, posted %v, want [60 0]", got)
 	}
 }
@@ -205,5 +207,33 @@ func TestAProfileCloneKeepsItsRecurrence(t *testing.T) {
 	cln.Recurrence.Interval = "P1M"
 	if rp.Recurrence.Interval != "P1D" {
 		t.Fatal("changing the clone's recurrence changed the original")
+	}
+}
+
+// GetResourceWithConfig locks the profile before its resource, as a debit's allowance steps do: while it waits for a
+// profile a debit holds, it holds no resource the debit needs next.
+func TestGetResourceWithConfigWaitsForTheProfileHoldingNoResource(t *testing.T) {
+	rS, _ := windowService(t, 0)
+	profile := guardian.Guardian.GuardIDs("", 0, resourceProfileLockKey("t", "lines"))
+	answered := make(chan error, 1)
+	go func() {
+		var got ResourceWithConfig
+		answered <- rS.V1GetResourceWithConfig(context.Background(),
+			&utils.TenantIDWithAPIOpts{TenantID: &utils.TenantID{Tenant: "t", ID: "lines"}}, &got)
+	}()
+	time.Sleep(50 * time.Millisecond) // it is waiting for the profile by now
+	took := make(chan string, 1)
+	go func() { took <- guardian.Guardian.GuardIDs("", 0, resourceLockKey("t", "lines")) }()
+	select {
+	case resource := <-took:
+		guardian.Guardian.UnguardIDs(resource)
+		guardian.Guardian.UnguardIDs(profile)
+	case <-time.After(2 * time.Second):
+		t.Error("the holder of the profile cannot take its resource: each waits on the other")
+		guardian.Guardian.UnguardIDs(profile)
+		guardian.Guardian.UnguardIDs(<-took)
+	}
+	if err := <-answered; err != nil {
+		t.Fatal(err)
 	}
 }

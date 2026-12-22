@@ -1760,6 +1760,13 @@ func (rS *ResourceService) V1GetResourceWithConfig(ctx *context.Context, arg *ut
 		tnt = rS.cgrcfg.GeneralCfg().DefaultTenant
 	}
 
+	// make sure resourceProfile is locked at process level, before its resource as everything else locking both does
+	// (lockAllowanceSets, matching): two requests taking them in opposite orders wait on each other
+	lkPrflID := guardian.Guardian.GuardIDs(utils.EmptyString,
+		config.CgrConfig().GeneralCfg().LockingTimeout,
+		resourceProfileLockKey(tnt, arg.ID))
+	defer guardian.Guardian.UnguardIDs(lkPrflID)
+
 	// make sure resource is locked at process level
 	lkID := guardian.Guardian.GuardIDs(utils.EmptyString,
 		config.CgrConfig().GeneralCfg().LockingTimeout,
@@ -1771,12 +1778,6 @@ func (rS *ResourceService) V1GetResourceWithConfig(ctx *context.Context, arg *ut
 	if err != nil {
 		return
 	}
-
-	// make sure resourceProfile is locked at process level
-	lkPrflID := guardian.Guardian.GuardIDs(utils.EmptyString,
-		config.CgrConfig().GeneralCfg().LockingTimeout,
-		resourceProfileLockKey(tnt, arg.ID))
-	defer guardian.Guardian.UnguardIDs(lkPrflID)
 
 	if res.rPrf == nil {
 		var cfg *ResourceProfile

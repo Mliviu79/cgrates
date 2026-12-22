@@ -1,16 +1,15 @@
 {
-// The engine as the billing holder runs it in production: listening only inside its pod, on Redis (append only,
-// fsync every second) for live state and money, Postgres (its StorDB) for rated records, amounts kept to 6 decimals,
-// logs to stdout. Redis and Postgres are named by the environment. Money records are kept 30 days: a request can
-// come again only from the input stream, which keeps less.
+// The engine as the billing holder runs it in production: listening only inside its pod, credits and allowances kept
+// in memory and stored in Redis (append only, fsync every second) at each checkpoint the holder asks for
+// (redisMoneyDeferred: how long a stored record is still answered from memory), amounts kept to 6 decimals, logs to
+// stdout. It keeps no call records, so it needs no StorDB. Redis is named by the environment.
 "general": {"node_id": "billing", "logger": "*stdout", "log_level": 6, "rounding_decimals": 6},
 "listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "rpc_msgpack": "127.0.0.1:2015", "http": "127.0.0.1:2080"},
 "data_db": {"db_type": "*redis", "db_host": "*env:BILLING_REDIS_HOST", "db_port": 6379, "db_name": "10",
-	"db_user": "default", "db_password": "*env:BILLING_REDIS_PASSWORD", "opts": {"redisMoneyRecordTTL": "1056h"}},
-"stor_db": {"db_type": "*postgres", "db_host": "*env:BILLING_POSTGRES_HOST", "db_port": 5432, "db_name": "cgrates",
-	"db_user": "*env:BILLING_POSTGRES_USER", "db_password": "*env:BILLING_POSTGRES_PASSWORD"},
+	"db_user": "default", "db_password": "*env:BILLING_REDIS_PASSWORD", "opts": {"redisMoneyDeferred": "10m"}},
+"stor_db": {"db_type": "*internal"},
 "rals": {"enabled": true, "max_increments": 100000000},
-"cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": true},
+"cdrs": {"enabled": true, "rals_conns": ["*internal"], "store_cdrs": false},
 "apiers": {"enabled": true},
 "resources": {"enabled": true, "store_interval": "-1", "opts": {"*allMatched": true}},
 "schedulers": {"enabled": true}

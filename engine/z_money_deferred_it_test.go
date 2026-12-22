@@ -191,7 +191,7 @@ func TestACheckpointedRepeatIsAnsweredFromItsStoredRecord(t *testing.T) {
 func TestACheckpointOfManyRecordsHoldsNoDebitUp(t *testing.T) {
 	rs, dmMoney := deferredDM(t, time.Minute)
 	d := rs.deferred
-	d.exec = func(rueidis.Commands, map[string]string) error { return nil } // stored: Redis is not what is measured
+	d.exec = func(rueidis.Commands, map[string]string, uint64, uint64) error { return nil } // stored: Redis is not what is measured
 	const n = 400_000
 	d.mu.Lock()
 	for i := range n {
@@ -261,7 +261,7 @@ func TestAFailedCheckpointIsStoredByTheNext(t *testing.T) {
 	}
 	exec := rs.deferred.exec
 	broken := errors.New("connection lost")
-	rs.deferred.exec = func(rueidis.Commands, map[string]string) error { return broken }
+	rs.deferred.exec = func(rueidis.Commands, map[string]string, uint64, uint64) error { return broken }
 	if err := dmMoney.MoneyCheckpoint("1"); !errors.Is(err, broken) {
 		t.Fatalf("checkpoint: %v, want %v", err, broken)
 	}
@@ -840,6 +840,48 @@ func TestACheckpointAskedOfAnEarlierEngineStoresNothing(t *testing.T) {
 	}
 }
 
+// Two engines on one store: what the second stored is never written over by the first, whose memory does not follow
+// from it. The first is refused for good and stores nothing; a checkpoint whose answer was lost is stored again by the
+// engine that made it.
+func TestACheckpointOverAnotherEnginesStoresNothing(t *testing.T) {
+	first, dmFirst := deferredDM(t, time.Minute)
+	if _, err := DebitAmount(debit("c1/l1", 2.5), nil); err != nil {
+		t.Fatal(err)
+	}
+	_, dmSecond := restarted(t, time.Minute) // while the first still runs
+	if _, err := DebitAmount(debit("c1/l2", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dmSecond.MoneyCheckpoint("2"); err != nil {
+		t.Fatal(err)
+	}
+	acc, ver := stored(t, first)
+	for range 2 {
+		if err := dmFirst.MoneyCheckpoint("1"); !errors.Is(err, utils.ErrMoneyFenced) {
+			t.Fatalf("the first engine's checkpoint: %v, want %v", err, utils.ErrMoneyFenced)
+		}
+	}
+	if a, v := stored(t, first); a != acc || v != ver || recorded(t, first, "c1/l1") {
+		t.Fatal("the first engine wrote over the second's checkpoint")
+	}
+	if pos, err := dmSecond.MoneyCheckpointPosition(); err != nil || pos != "2" {
+		t.Fatalf("position %q (%v), want 2", pos, err)
+	}
+
+	d := dmSecond.DataDB().(*RedisStorage).deferred
+	exec := d.exec
+	d.exec = func(cmds rueidis.Commands, typed map[string]string, last, number uint64) error {
+		return errors.Join(exec(cmds, typed, last, number), utils.ErrDisconnected) // stored, the answer lost
+	}
+	if err := dmSecond.MoneyCheckpoint("3"); !errors.Is(err, utils.ErrDisconnected) {
+		t.Fatal(err)
+	}
+	d.exec = exec
+	if err := dmSecond.MoneyCheckpoint("4"); err != nil {
+		t.Fatalf("after a lost answer: %v", err)
+	}
+}
+
 // A repeat arriving after its record left memory (stored and past the window) is answered from the record Redis
 // keeps, child and parent each charged once; so is one after a restart (A55). Within half the window of its request
 // memory alone answers: Redis is not read for a request that cannot have left memory.
@@ -975,7 +1017,7 @@ func TestACheckpointsRecordsStayUntilReleased(t *testing.T) {
 	}
 	exec := rs.deferred.exec
 	broken := errors.New("connection lost")
-	rs.deferred.exec = func(rueidis.Commands, map[string]string) error { return broken }
+	rs.deferred.exec = func(rueidis.Commands, map[string]string, uint64, uint64) error { return broken }
 	if _, err := dmMoney.MoneyCheckpointIn("", "2", n1); !errors.Is(err, broken) {
 		t.Fatalf("checkpoint: %v, want %v", err, broken)
 	}

@@ -280,7 +280,7 @@ func TestACheckpointStoresTheMomentOfItsCut(t *testing.T) {
 	cut()
 	take("c1/l3", 1)
 	exec, broken := rs.deferred.exec, errors.New("connection lost")
-	rs.deferred.exec = func(rueidis.Commands, map[string]string) error { return broken }
+	rs.deferred.exec = func(rueidis.Commands, map[string]string, uint64, uint64) error { return broken }
 	if err := dmMoney.MoneyCheckpoint("2"); !errors.Is(err, broken) {
 		t.Fatalf("checkpoint: %v, want %v", err, broken)
 	}

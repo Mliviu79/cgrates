@@ -53,9 +53,9 @@ type deferredMoney struct {
 	window time.Duration
 	// incarnation names this memory: a new one each start, so a caller can tell the memory it wrote to is gone.
 	incarnation string
-	// exec runs a checkpoint's transaction, with the type each key in typed must have (checkpointTx); the Redis
-	// client's own outside tests.
-	exec func(cmds rueidis.Commands, typed map[string]string) error
+	// exec runs the transaction of the checkpoint numbered number after last, with the type each key in typed must
+	// have (checkpointTx); the Redis client's own outside tests.
+	exec func(cmds rueidis.Commands, typed map[string]string, last, number uint64) error
 
 	ckMu sync.Mutex // one checkpoint at a time
 	// last is the number of the last checkpoint stored, by this process or before its start (under ckMu); 0: none.
@@ -214,8 +214,8 @@ func (rs *RedisStorage) deferMoney(window time.Duration) error {
 			"them", utils.ErrNotImplemented, utils.RedisMoneyRecordTTLCfg, utils.RedisMoneyDeferredCfg)
 	}
 	d := &deferredMoney{window: window, incarnation: utils.GenUUID(), pending: newMoneyBatch(), versions: map[string]int64{},
-		recent: map[string]time.Time{}, exec: func(cmds rueidis.Commands, typed map[string]string) error {
-			return checkpointTx(rs.client, cmds, typed)
+		recent: map[string]time.Time{}, exec: func(cmds rueidis.Commands, typed map[string]string, last, number uint64) error {
+			return checkpointTx(rs.client, cmds, typed, last, number)
 		}}
 	now := time.Now()
 	stored, err := rs.client.Do(context.Background(), rs.client.B().Zrangebyscore().Key(redisMoneyRecentKey).
@@ -258,35 +258,51 @@ var errCheckpointKeysChanged = errors.New("money checkpoint keys changed by anot
 // one fails, so a command that could fail on the data is checked first: the keys of typed are watched and each must be
 // of its type or absent, and the transaction runs only if none changed since (WATCH). The other commands (SET, DEL,
 // PEXPIREAT, ZREMRANGEBYSCORE) fail on no data. It returns the first error of any of them.
-func checkpointTx(client rueidis.Client, cmds rueidis.Commands, typed map[string]string) error {
+//
+// The store must still be as this engine's last checkpoint left it: its number last (0: none), or number when this
+// very checkpoint was stored before and its answer lost. Otherwise another engine stored a checkpoint since (or the
+// store was emptied) and what this memory holds no longer follows from it: MONEY_FENCED, and nothing is stored. The
+// number is watched as the other keys are, so two engines never both store over the same checkpoint.
+func checkpointTx(client rueidis.Client, cmds rueidis.Commands, typed map[string]string, last, number uint64) error {
 	return client.Dedicated(func(c rueidis.DedicatedClient) error {
 		ctx := context.Background()
-		if len(typed) != 0 {
-			keys := make([]string, 0, len(typed))
-			for k := range typed {
-				keys = append(keys, k)
-			}
-			check := make(rueidis.Commands, 0, len(keys)+1)
-			check = append(check, c.B().Watch().Key(keys...).Build())
-			for _, k := range keys {
-				check = append(check, c.B().Type().Key(k).Build())
-			}
-			for i, resp := range c.DoMulti(ctx, check...) {
-				if i == 0 {
-					if err := resp.Error(); err != nil {
-						return err
-					}
-					continue
-				}
-				got, err := resp.ToString()
-				if err != nil {
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		check := make(rueidis.Commands, 0, len(keys)+2)
+		check = append(check, c.B().Watch().Key(append(keys, redisMoneyNumberKey)...).Build(),
+			c.B().Get().Key(redisMoneyNumberKey).Build())
+		for _, k := range keys {
+			check = append(check, c.B().Type().Key(k).Build())
+		}
+		for i, resp := range c.DoMulti(ctx, check...) {
+			if i == 0 {
+				if err := resp.Error(); err != nil {
 					return err
 				}
-				if k := keys[i-1]; got != "none" && got != typed[k] {
-					c.Do(ctx, c.B().Unwatch().Build())
-					return fmt.Errorf("%w: money checkpoint key %s is a %s, not a %s", utils.ErrInvalidPath, k, got,
-						typed[k])
+				continue
+			}
+			if i == 1 {
+				at, err := resp.AsUint64()
+				if err != nil && !rueidis.IsRedisNil(err) {
+					return err
 				}
+				if at != last && at != number {
+					c.Do(ctx, c.B().Unwatch().Build())
+					return fmt.Errorf("%w: the store is at money checkpoint %d, this engine's last was %d",
+						utils.ErrMoneyFenced, at, last)
+				}
+				continue
+			}
+			got, err := resp.ToString()
+			if err != nil {
+				return err
+			}
+			if k := keys[i-2]; got != "none" && got != typed[k] {
+				c.Do(ctx, c.B().Unwatch().Build())
+				return fmt.Errorf("%w: money checkpoint key %s is a %s, not a %s", utils.ErrInvalidPath, k, got,
+					typed[k])
 			}
 		}
 		resps := c.DoMulti(ctx, cmds...)
@@ -434,6 +450,9 @@ func (d *deferredMoney) removeAccount(id string) {
 
 // reset forgets everything not stored: the store was emptied.
 func (d *deferredMoney) reset() {
+	d.ckMu.Lock()
+	defer d.ckMu.Unlock()
+	d.last = 0
 	d.mu.Lock()
 	d.pending, d.flushing = newMoneyBatch(), nil
 	d.versions, d.recent, d.aging, d.ahead = map[string]int64{}, map[string]time.Time{}, nil, nil
@@ -632,7 +651,7 @@ func (rs *RedisStorage) MoneyCheckpoint(position string, release uint64, delta b
 	}
 	cmds, typed, err := rs.checkpointCommands(batch, position, stored, number, released, release, state)
 	if err == nil {
-		err = d.exec(cmds, typed)
+		err = d.exec(cmds, typed, d.last, number)
 	}
 	if err != nil {
 		return MoneyCheckpointDone{}, err
@@ -875,7 +894,7 @@ func (rs *RedisStorage) MoneyRestore(position string, state []*MoneyStateEntry) 
 	}
 	cmds = append(cmds, b.Set().Key(redisMoneyCheckpointKey).Value(position).Build(),
 		b.Set().Key(redisMoneyNumberKey).Value(strconv.FormatUint(number, 10)).Build(), b.Exec().Build())
-	if err := d.exec(cmds, typed); err != nil {
+	if err := d.exec(cmds, typed, d.last, number); err != nil {
 		return 0, err
 	}
 	d.number, d.last = number, number

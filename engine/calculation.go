@@ -5,6 +5,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -30,6 +31,9 @@ type Calculation struct {
 	Version uint32
 	Volume  bool
 	Den     uint64
+	// Block, when above 1, prices started blocks of Block units rather than units: x units are ceil(x/Block)
+	// blocks, and the bands count blocks (a package of 1000 calls).
+	Block uint64 `json:",omitempty"`
 	// Bands in ascending UpTo; the last has UpTo 0: without end.
 	Bands []CalculationBand
 }
@@ -64,11 +68,19 @@ func (c *Calculation) check() error {
 
 // same is whether c and o price alike.
 func (c *Calculation) same(o *Calculation) bool {
-	return c.Volume == o.Volume && c.Den == o.Den && slices.Equal(c.Bands, o.Bands)
+	return c.Volume == o.Volume && c.Den == o.Den && max(c.Block, 1) == max(o.Block, 1) &&
+		slices.Equal(c.Bands, o.Bands)
 }
 
 // total is F(x) in rounding steps (general rounding_decimals: a credit is 10^decimals steps).
 func (c *Calculation) total(x uint64) (uint64, error) {
+	if c.Block > 1 {
+		started := x / c.Block
+		if x%c.Block != 0 {
+			started++
+		}
+		x = started
+	}
 	var hi, lo uint64 // the sum of Num x units, 128 bits
 	add := func(num, units uint64) error {
 		h, l := bits.Mul64(num, units)
@@ -230,10 +242,23 @@ type PricedQuantity struct {
 	Step        int
 	ProfileID   string
 	Leg         int
+	// Quote prices and tells the quantity (PricedDone) and debits nothing: what the units would have cost.
+	Quote bool
+	// Posts are captures of the same debit that post the credits charged too, in rounding steps (a credit is
+	// 10^rounding_decimals of them), on top of their UnitsOf: the caller cannot know the amount beforehand, and its
+	// budgets and the claim the credits were held on are to count it.
+	Posts []PricedPost
+}
+
+// PricedPost names the profiles of the capture or final Step that post a priced quantity's credits.
+type PricedPost struct {
+	Step       int
+	ProfileIDs []string
 }
 
 // PricedDone is what a PricedQuantity took: the accumulator's posted total before and after, the credits debited,
-// and, F having fallen (a volume calculation), the credits owed back, which the debit does not give.
+// (or, of a Quote, that it would have been), and, F having fallen (a volume calculation), the credits owed back, which
+// the debit does not give.
 type PricedDone struct {
 	Before, After uint64
 	Charged, Owed float64 `json:",omitempty"`
@@ -259,25 +284,72 @@ func checkPriced(d AmountDebit) error {
 			return fmt.Errorf("%w: priced quantity %d prices %s twice", utils.ErrInvalidAmount, i, p.ProfileID)
 		}
 		seen[k] = true
+		if p.Quote && len(p.Posts) != 0 {
+			return fmt.Errorf("%w: priced quantity %d takes no credits to post", utils.ErrInvalidAmount, i)
+		}
+		for _, post := range p.Posts {
+			if post.Step < 0 || post.Step >= len(d.Allowances) || len(post.ProfileIDs) == 0 {
+				return fmt.Errorf("%w: priced quantity %d posts on no step", utils.ErrInvalidAmount, i)
+			}
+			to := d.Allowances[post.Step]
+			if to.Op != AllowanceCapture && to.Op != AllowanceFinal {
+				return fmt.Errorf("%w: priced quantity %d posts on a %s", utils.ErrInvalidAmount, i, to.Op)
+			}
+			for _, id := range post.ProfileIDs {
+				// a step posting on an accumulator that is priced would change the price it posts
+				if !slices.Contains(to.ProfileIDs, id) || slices.ContainsFunc(d.Priced, func(o *PricedQuantity) bool {
+					return o != nil && o.ProfileID == id
+				}) {
+					return fmt.Errorf("%w: priced quantity %d: step %d cannot post its credits on %s",
+						utils.ErrInvalidAmount, i, post.Step, id)
+				}
+			}
+		}
 	}
 	return nil
 }
 
 // content is the priced quantity as its debit's money record hash covers it.
 func (p *PricedQuantity) content() []string {
-	return []string{"priced", p.Calculation, strconv.FormatUint(uint64(p.Version), 10), strconv.Itoa(p.Step),
+	out := []string{"priced", p.Calculation, strconv.FormatUint(uint64(p.Version), 10), strconv.Itoa(p.Step),
 		p.ProfileID, strconv.Itoa(p.Leg)}
+	if p.Quote {
+		out = append(out, "quote")
+	}
+	for _, post := range p.Posts {
+		out = append(out, "posts", strconv.Itoa(post.Step))
+		out = append(out, slices.Sorted(slices.Values(post.ProfileIDs))...)
+	}
+	return out
 }
 
 // priceQuantities adds each priced quantity to its amount, reading each accumulator under the lock its step holds
-// (per: each step's locked resources), and returns the amounts and what each took.
-func priceQuantities(d AmountDebit, per []Resources, amounts []float64) ([]float64, []*PricedDone, error) {
+// (per: each step's locked resources), and returns the amounts, what each took, and the debit's steps with the credits
+// posted on them (Posts), the caller's own left as they came: a debit tried again prices from its own steps. Quantities
+// of one accumulator are priced in order, each after the ones before it.
+func priceQuantities(d AmountDebit, per []Resources, amounts []float64) ([]float64, []*PricedDone, []*AllowanceStep,
+	error) {
 	done := make([]*PricedDone, len(d.Priced))
+	steps := d.Allowances
+	post := func(i int, ids []string, credits float64) {
+		if &steps[0] == &d.Allowances[0] {
+			steps = slices.Clone(steps)
+		}
+		if steps[i] == d.Allowances[i] {
+			own := *steps[i]
+			own.UnitsOf = maps.Clone(own.UnitsOf)
+			steps[i] = &own
+		}
+		for _, id := range ids {
+			steps[i].UnitsOf[id] += credits
+		}
+	}
+	earlier := make(map[*Resource]float64) // what this debit's quantities before posted on each accumulator
 	scale := math.Pow10(globalRoundingDecimals)
 	for i, p := range d.Priced {
 		c, err := calculationOf(d.Tenant, p.Calculation, p.Version)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		var acc *Resource
 		for _, r := range per[p.Step] {
@@ -287,33 +359,39 @@ func priceQuantities(d AmountDebit, per []Resources, amounts []float64) ([]float
 			}
 		}
 		if acc == nil || acc.rPrf.Ledger {
-			return nil, nil, fmt.Errorf("%w: priced quantity %d: no accumulator %s", utils.ErrInvalidAmount, i,
+			return nil, nil, nil, fmt.Errorf("%w: priced quantity %d: no accumulator %s", utils.ErrInvalidAmount, i,
 				p.ProfileID)
 		}
-		q, posted := d.Allowances[p.Step].UnitsOf[p.ProfileID], acc.Posted
+		q, posted := d.Allowances[p.Step].UnitsOf[p.ProfileID], acc.Posted+earlier[acc]
+		earlier[acc] += d.Allowances[p.Step].UnitsOf[p.ProfileID]
 		if posted < 0 || posted != math.Trunc(posted) || posted+q >= 1<<53 {
-			return nil, nil, fmt.Errorf("%w: accumulator %s posted %v", utils.ErrInvalidAmount, p.ProfileID, posted)
+			return nil, nil, nil, fmt.Errorf("%w: accumulator %s posted %v", utils.ErrInvalidAmount, p.ProfileID, posted)
 		}
 		before, after := uint64(posted), uint64(posted+q)
 		fb, err := c.total(before)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		fa, err := c.total(after)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		pd := &PricedDone{Before: before, After: after}
 		if fa >= fb {
 			pd.Charged = float64(fa-fb) / scale
-			amounts[p.Leg] = utils.Round(amounts[p.Leg]+pd.Charged, globalRoundingDecimals,
-				utils.MetaRoundingMiddle)
+			if !p.Quote {
+				amounts[p.Leg] = utils.Round(amounts[p.Leg]+pd.Charged, globalRoundingDecimals,
+					utils.MetaRoundingMiddle)
+				for _, to := range p.Posts {
+					post(to.Step, to.ProfileIDs, float64(fa-fb))
+				}
+			}
 		} else {
 			pd.Owed = float64(fb-fa) / scale
 		}
 		done[i] = pd
 	}
-	return amounts, done, nil
+	return amounts, done, steps, nil
 }
 
 // errPostedChanged refuses a step whose Expect no longer holds, telling what the accumulator holds (an optimistic

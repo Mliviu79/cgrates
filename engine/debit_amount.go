@@ -289,9 +289,10 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 	spendable := make(map[string]float64, len(accIDs))
 	var priced []*PricedDone
 	var unchanged map[string]bool
+	steps := d.Allowances
 	if len(d.Priced) != 0 {
 		var err error
-		if amounts, priced, err = priceQuantities(d, allowances, amounts); err != nil {
+		if amounts, priced, steps, err = priceQuantities(d, allowances, amounts); err != nil {
 			return nil, err
 		}
 	}
@@ -317,7 +318,7 @@ func debitAmountFresh(accIDs []string, d AmountDebit, req moneyRequest, fltrS *F
 	undo := func() {}
 	if len(d.Allowances) != 0 {
 		// judged on the accounts as this debit leaves them: a credit claim and the debit it pays for see one state
-		done, changed, undoSteps, err := applyAllowances(allowances, d.Allowances, d.Tenant, accIDs[0], spendable)
+		done, changed, undoSteps, err := applyAllowances(allowances, steps, d.Tenant, accIDs[0], spendable)
 		if err != nil {
 			return nil, err
 		}

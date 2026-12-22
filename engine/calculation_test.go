@@ -4,6 +4,7 @@ package engine
 
 import (
 	"errors"
+	"math"
 	"math/big"
 	"testing"
 
@@ -202,5 +203,19 @@ func BenchmarkCalculationTotal(b *testing.B) {
 		if _, err := c.total(uint64(i % 5000)); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// A calculation of blocks prices each started block once.
+func TestACalculationOfBlocksPricesStartedBlocks(t *testing.T) {
+	c := &Calculation{Tenant: "t", ID: "package", Version: 1, Den: 10, Block: 1000, Bands: []CalculationBand{{Num: 4}}}
+	step := math.Pow10(globalRoundingDecimals)
+	for x, want := range map[uint64]float64{0: 0, 1: 0.4, 1000: 0.4, 1001: 0.8, 2500: 1.2} {
+		if got, err := c.total(x); err != nil || float64(got) != math.Round(want*step) {
+			t.Errorf("%d units cost %v steps (%v), want %v credits", x, got, err, want)
+		}
+	}
+	if (&Calculation{Den: 10, Bands: c.Bands}).same(c) {
+		t.Error("units and blocks of 1000 price alike")
 	}
 }

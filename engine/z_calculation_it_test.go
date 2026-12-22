@@ -212,3 +212,69 @@ func TestARegisteredCalculationOutlivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The credits a priced quantity charges also post on the captures it names, which the caller could not size: a budget
+// counts them with the caller's own units. The caller's steps stay as they came.
+func TestAPricedAmountPostsOnTheCapturesItNames(t *testing.T) {
+	_, rS := pricedDM(t)
+	if err := dm.SetResourceProfile(&ResourceProfile{Tenant: "cgrates.org", ID: "budget", Limit: 1e9,
+		ThresholdIDs: []string{utils.MetaNone}, UsageTTL: time.Hour, Stored: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	step := math.Pow10(globalRoundingDecimals)
+	d := pricedDebit("k1", 0.5, "graduated", "c1", 60)
+	d.Allowances = append(d.Allowances, &AllowanceStep{Op: AllowanceCapture, UsageID: "b1",
+		ProfileIDs: []string{"budget"}, UnitsOf: map[string]float64{"budget": 0.5 * step}})
+	d.Priced[0].Posts = []PricedPost{{Step: 1, ProfileIDs: []string{"budget"}}}
+	got, err := DebitAmount(d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := math.Round(0.56 * step); got.Cost != 0.56 || got.Allowances[1].Posted["budget"] != want {
+		t.Fatalf("cost %v, budget posted %v; want 0.56 and %v", got.Cost, got.Allowances[1].Posted["budget"], want)
+	}
+	if m := inMemory(t, rS, "budget"); m[1] != math.Round(0.56*step) {
+		t.Fatalf("budget memory %v, want the whole cost posted", m)
+	}
+	if d.Allowances[1].UnitsOf["budget"] != 0.5*step {
+		t.Fatalf("the caller's step now posts %v", d.Allowances[1].UnitsOf["budget"])
+	}
+	bad := pricedDebit("k2", 0, "graduated", "c2", 1)
+	bad.Priced[0].Posts = []PricedPost{{Step: 0, ProfileIDs: []string{"tier"}}}
+	if _, err := DebitAmount(bad, nil); !errors.Is(err, utils.ErrInvalidAmount) {
+		t.Fatalf("credits posted on the accumulator that prices them answered %v", err)
+	}
+}
+
+// A quote counts its units and tells their price, and takes nothing.
+func TestAQuoteCountsAndTakesNothing(t *testing.T) {
+	_, rS := pricedDM(t)
+	d := pricedDebit("k1", 0, "graduated", "c1", 60)
+	d.Priced[0].Quote = true
+	got, err := DebitAmount(d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cost != 0 || got.Priced[0].Charged != 0.06 {
+		t.Fatalf("cost %v, priced %+v; want nothing taken and 0.06 told", got.Cost, got.Priced[0])
+	}
+	if s, m := spent(t), inMemory(t, rS, "tier"); s != 0 || m[1] != 60 {
+		t.Fatalf("spent %v, tier %v; want 0 and 60", s, m)
+	}
+}
+
+// Two quantities of one accumulator in one debit are priced one after the other, as in two debits.
+func TestQuantitiesOfOneAccumulatorArePricedInOrder(t *testing.T) {
+	_, _ = pricedDM(t)
+	d := pricedDebit("k1", 0, "graduated", "c1", 60)
+	d.Allowances = append(d.Allowances, &AllowanceStep{Op: AllowanceCapture, UsageID: "c2",
+		ProfileIDs: []string{"tier"}, UnitsOf: map[string]float64{"tier": 60}})
+	d.Priced = append(d.Priced, &PricedQuantity{Calculation: "graduated", Version: 1, Step: 1, ProfileID: "tier"})
+	got, err := DebitAmount(d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cost != 0.11 || *got.Priced[1] != (PricedDone{Before: 60, After: 120, Charged: 0.05}) {
+		t.Fatalf("cost %v, second %+v; want 0.11 and 0.05 for units 60-120", got.Cost, got.Priced[1])
+	}
+}

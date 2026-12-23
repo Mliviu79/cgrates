@@ -683,9 +683,9 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 
 // largestFit is the largest whole quantity q, at most upTo, for which every resource not in labels has room for
 // ceil(q x perUnit[id]) more units, the usage id's own units counted as free (a claim again replaces them); it
-// refuses with utils.ErrResourceUnavailable when q is 0.
-func (rs Resources) largestFit(id string, perUnit map[string]float64, upTo float64, labels utils.StringSet) (float64,
-	error) {
+// refuses with utils.ErrResourceUnavailable when q is 0, and for a resource without room for its least.
+func (rs Resources) largestFit(id string, perUnit, least map[string]float64, upTo float64, labels utils.StringSet) (
+	float64, error) {
 	q, full := upTo, utils.EmptyString
 	for _, r := range rs {
 		r.removeExpiredUnits()
@@ -717,6 +717,9 @@ func (rs Resources) largestFit(id string, perUnit map[string]float64, upTo float
 		fit := math.Floor(room / f)
 		for fit > 0 && math.Ceil(fit*f) > room { // float rounding: never past the room
 			fit--
+		}
+		if fit < least[r.rPrf.ID] {
+			return 0, &unavailable{id: r.rPrf.ID}
 		}
 		if fit < q {
 			q, full = fit, r.rPrf.ID

@@ -48,6 +48,10 @@ type AllowanceStep struct {
 	// taking ceil(q x UnitsOf[id]) (UnitsOf are then units per quantity, of zero or more); refused only when q is 0
 	// (RFC 8506 Granted-Service-Unit up to the Requested-Service-Unit). Labels never limit q.
 	UpTo float64
+	// Least is the quantity a named profile must have room for, or an UpTo claim is refused for it although it has
+	// room for less (a session not worth starting on what is left; a prepaid system's minimum balance to start). Not
+	// part of the step's content: it decides a claim made now, and a repeat is answered from the record.
+	Least map[string]float64
 	// Expect is the total each named profile's resource must have posted before a capture or a final, or the step
 	// is refused (ErrPostedChanged, telling what it holds): an optimistic caller that priced from a total it read.
 	Expect map[string]float64
@@ -143,6 +147,19 @@ func (s *AllowanceStep) check() error {
 		for id, units := range s.Covered {
 			if units < 0 {
 				return fmt.Errorf("%w: covered units %v for resource %s", utils.ErrInvalidAmount, units, id)
+			}
+		}
+	}
+	if len(s.Least) != 0 {
+		if s.Op != AllowanceClaim || s.UpTo == 0 {
+			return fmt.Errorf("%w: only an UpTo claim has a least quantity", utils.ErrInvalidAmount)
+		}
+		if err := wholeUnits(s.Least); err != nil {
+			return err
+		}
+		for id, q := range s.Least {
+			if q < 0 || q > s.UpTo {
+				return fmt.Errorf("%w: least quantity %v for resource %s", utils.ErrInvalidAmount, q, id)
 			}
 		}
 	}
@@ -529,7 +546,7 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 				if s.Shortfall {
 					granted, given = rs.shrunk(s.UsageID, s.UnitsOf, s.Granted)
 				}
-			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.UpTo, labels); err != nil {
+			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.Least, s.UpTo, labels); err != nil {
 				return refused(err)
 			}
 			unitsOf = make(map[string]float64, len(s.UnitsOf))

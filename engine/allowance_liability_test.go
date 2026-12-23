@@ -3,8 +3,12 @@
 package engine
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/cgrates/cgrates/utils"
 )
 
 // credit is one resource of limit 75 holding nothing: a call's credit in whole units.
@@ -311,5 +315,38 @@ func TestEachCommitIsNumberedAfterTheOneBefore(t *testing.T) {
 	first := commit(claimAgain(60, 0))
 	if next := commit(claimAgain(60, 10)); next <= first {
 		t.Fatalf("seq %d after %d", next, first)
+	}
+}
+
+// A claim is refused for a resource without room for the least quantity it must have for it, holding nothing; with room for
+// it the claim takes what fits, and one that was answered before takes what it was granted whatever the least.
+func TestAnUpToClaimIsRefusedBelowItsLeast(t *testing.T) {
+	least := func(q float64) *AllowanceStep {
+		s := claimAgain(100, 0)
+		s.Least = map[string]float64{"credit": q}
+		return s
+	}
+	rs := credit()
+	if _, _, err := applyStep(rs, least(76), "t", "t:acc", nil); !errors.Is(err, utils.ErrResourceUnavailable) ||
+		!strings.Contains(err.Error(), "credit") {
+		t.Fatalf("a claim of at least 76 with 75: %v, want unavailable naming credit", err)
+	}
+	if got := rs[0].TotalUsage(); got != 0 {
+		t.Fatalf("the refused claim holds %v, want nothing", got)
+	}
+	if got := applied(t, rs, least(75)).Granted; got != 75 {
+		t.Fatalf("a claim of at least 75 with 75 granted %v, want 75", got)
+	}
+	again := least(76)
+	again.Admitted, again.Granted = true, 75
+	if got := applied(t, credit(), again).Granted; got != 75 {
+		t.Fatalf("an admitted claim granted %v, want the 75 it was answered", got)
+	}
+	for name, s := range map[string]*AllowanceStep{"past UpTo": least(101), "below zero": least(-1),
+		"no UpTo": {Op: AllowanceClaim, UsageID: "call/c1", ProfileIDs: []string{"credit"},
+			UnitsOf: map[string]float64{"credit": 1}, Least: map[string]float64{"credit": 1}}} {
+		if err := s.check(); !errors.Is(err, utils.ErrInvalidAmount) {
+			t.Errorf("%s: %v, want ErrInvalidAmount", name, err)
+		}
 	}
 }

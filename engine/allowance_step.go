@@ -48,10 +48,11 @@ type AllowanceStep struct {
 	// taking ceil(q x UnitsOf[id]) (UnitsOf are then units per quantity, of zero or more); refused only when q is 0
 	// (RFC 8506 Granted-Service-Unit up to the Requested-Service-Unit). Labels never limit q.
 	UpTo float64
-	// Least is the quantity a named profile must have room for, or an UpTo claim is refused for it although it has
-	// room for less (a session not worth starting on what is left; a prepaid system's minimum balance to start). Not
-	// part of the step's content: it decides a claim made now, and a repeat is answered from the record.
-	Least map[string]float64
+	// Blocks counts an UpTo claim's quantity on a named profile in whole blocks (a session billed a first minute, then
+	// every six seconds): the profile holds the blocks the quantity starts, and limits it to the end of a block it has
+	// room for, so a session is never granted a part of a block it cannot pay whole. Not part of the step's content: how
+	// far the session is changes until it is applied, and a repeat is answered from the record.
+	Blocks map[string]AllowanceBlocks
 	// Expect is the total each named profile's resource must have posted before a capture or a final, or the step
 	// is refused (ErrPostedChanged, telling what it holds): an optimistic caller that priced from a total it read.
 	Expect map[string]float64
@@ -71,6 +72,34 @@ type AllowanceStep struct {
 	// capture posts against it first, a final keeps it until it is posted (Settling); a final's is what was used in
 	// all, set as told, lower too. Not part of the step's content: a running total the caller may tell higher when it asks again; a repeat is answered from the record.
 	Covered map[string]float64
+}
+
+// AllowanceBlocks is how a session's quantity is billed, as by two rates of a rating plan: one from 0 whose RateIncrement is
+// First, one whose GroupIntervalStart is First and whose RateIncrement is Every (0 and 1: each one).
+// Done is the session's quantity before the claim, held as its liability.
+type AllowanceBlocks struct{ First, Every, Done float64 }
+
+// counted is what q more of the session's quantity is billed as, past Done.
+func (b AllowanceBlocks) counted(q float64) float64 {
+	total := b.Done + q
+	if past := total - b.First; total > 0 && past <= 0 {
+		total = b.First
+	} else if b.Every > 1 {
+		total = b.First + math.Ceil(past/b.Every)*b.Every
+	}
+	return total - b.Done
+}
+
+// within is the most of the session's quantity past Done that is billed as no more than room.
+func (b AllowanceBlocks) within(room float64) float64 {
+	past := b.Done + room - b.First
+	if past < 0 {
+		return 0
+	}
+	if b.Every > 1 {
+		past = math.Floor(past/b.Every) * b.Every
+	}
+	return math.Max(b.First+past-b.Done, 0)
 }
 
 // AllowanceDone is what an AllowanceStep did: a claim's allocation message (the labels past their limit, joined by
@@ -150,17 +179,13 @@ func (s *AllowanceStep) check() error {
 			}
 		}
 	}
-	if len(s.Least) != 0 {
-		if s.Op != AllowanceClaim || s.UpTo == 0 {
-			return fmt.Errorf("%w: only an UpTo claim has a least quantity", utils.ErrInvalidAmount)
-		}
-		if err := wholeUnits(s.Least); err != nil {
-			return err
-		}
-		for id, q := range s.Least {
-			if q < 0 || q > s.UpTo {
-				return fmt.Errorf("%w: least quantity %v for resource %s", utils.ErrInvalidAmount, q, id)
-			}
+	if len(s.Blocks) != 0 && (s.Op != AllowanceClaim || s.UpTo == 0) {
+		return fmt.Errorf("%w: only an UpTo claim counts in blocks", utils.ErrInvalidAmount)
+	}
+	for id, b := range s.Blocks {
+		if err := wholeUnits(map[string]float64{"First": b.First, "Every": b.Every, "Done": b.Done}); err != nil ||
+			b.First < 0 || b.Every < 0 || b.Done < 0 {
+			return fmt.Errorf("%w: blocks %+v for resource %s", utils.ErrInvalidAmount, b, id)
 		}
 	}
 	if s.UsageID == utils.EmptyString || len(s.ProfileIDs) == 0 {
@@ -544,14 +569,14 @@ func applyStep(rs Resources, s *AllowanceStep, tnt, own string, spendable map[st
 			if s.Admitted {
 				granted = s.Granted
 				if s.Shortfall {
-					granted, given = rs.shrunk(s.UsageID, s.UnitsOf, s.Granted)
+					granted, given = rs.shrunk(s.UsageID, s.UnitsOf, s.Blocks, s.Granted)
 				}
-			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.Least, s.UpTo, labels); err != nil {
+			} else if granted, err = rs.largestFit(s.UsageID, s.UnitsOf, s.Blocks, s.UpTo, labels); err != nil {
 				return refused(err)
 			}
 			unitsOf = make(map[string]float64, len(s.UnitsOf))
 			for id, f := range s.UnitsOf {
-				unitsOf[id] = math.Ceil(granted * f)
+				unitsOf[id] = math.Ceil(s.Blocks[id].counted(granted) * f)
 			}
 		}
 		allowed := labels

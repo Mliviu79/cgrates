@@ -683,9 +683,9 @@ func (rs Resources) allocateEach(ru *ResourceUsage, unitsOf map[string]float64, 
 
 // largestFit is the largest whole quantity q, at most upTo, for which every resource not in labels has room for
 // ceil(q x perUnit[id]) more units, the usage id's own units counted as free (a claim again replaces them); it
-// refuses with utils.ErrResourceUnavailable when q is 0, and for a resource without room for its least.
-func (rs Resources) largestFit(id string, perUnit, least map[string]float64, upTo float64, labels utils.StringSet) (
-	float64, error) {
+// refuses with utils.ErrResourceUnavailable when q is 0. A resource with blocks takes q as the blocks it starts.
+func (rs Resources) largestFit(id string, perUnit map[string]float64, blocks map[string]AllowanceBlocks, upTo float64,
+	labels utils.StringSet) (float64, error) {
 	q, full := upTo, utils.EmptyString
 	for _, r := range rs {
 		r.removeExpiredUnits()
@@ -718,10 +718,7 @@ func (rs Resources) largestFit(id string, perUnit, least map[string]float64, upT
 		for fit > 0 && math.Ceil(fit*f) > room { // float rounding: never past the room
 			fit--
 		}
-		if fit < least[r.rPrf.ID] {
-			return 0, &unavailable{id: r.rPrf.ID}
-		}
-		if fit < q {
+		if fit = blocks[r.rPrf.ID].within(fit); fit < q {
 			q, full = fit, r.rPrf.ID
 		}
 	}
@@ -913,9 +910,15 @@ func (rs Resources) free() (free, short map[string]float64) {
 
 // shrunk is the whole quantity a claim (usage id, perUnit units per quantity) keeps when it gives back what its
 // resources are short now: its authorization (what it holds past its liability) less the most quantity any short
-// resource needs, never below floor; its authorization when nothing is short. given is what it gives back.
-func (rs Resources) shrunk(id string, perUnit map[string]float64, floor float64) (granted, given float64) {
-	auth, need := math.Inf(1), 0.0
+// resource needs (whole blocks of it), never below floor; its authorization when nothing is short. given is what it gives back.
+func (rs Resources) shrunk(id string, perUnit map[string]float64, blocks map[string]AllowanceBlocks, floor float64) (
+	granted, given float64) {
+	auth := math.Inf(1)
+	type short struct {
+		id   string
+		need float64
+	}
+	var shorts []short
 	for _, r := range rs {
 		f := perUnit[r.rPrf.ID]
 		if f <= 0 {
@@ -930,14 +933,18 @@ func (rs Resources) shrunk(id string, perUnit map[string]float64, floor float64)
 		if r.rPrf.Ledger && r.ledgerLimit != nil {
 			limit = *r.ledgerLimit
 		}
-		if short := r.TotalUsage() - limit; limit != -1 && short > 0 {
-			need = math.Max(need, math.Ceil(short/f))
+		if past := r.TotalUsage() - limit; limit != -1 && past > 0 {
+			shorts = append(shorts, short{id: r.rPrf.ID, need: math.Ceil(past / f)})
 		}
 	}
 	if math.IsInf(auth, 1) {
 		return floor, 0
 	}
-	granted = math.Max(floor, auth-need)
+	granted = auth
+	for _, s := range shorts {
+		granted = math.Min(granted, blocks[s.id].within(auth-s.need))
+	}
+	granted = math.Max(floor, granted)
 	return granted, math.Max(auth-granted, 0)
 }
 

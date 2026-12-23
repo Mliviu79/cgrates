@@ -318,35 +318,99 @@ func TestEachCommitIsNumberedAfterTheOneBefore(t *testing.T) {
 	}
 }
 
-// A claim is refused for a resource without room for the least quantity it must have for it, holding nothing; with room for
-// it the claim takes what fits, and one that was answered before takes what it was granted whatever the least.
-func TestAnUpToClaimIsRefusedBelowItsLeast(t *testing.T) {
-	least := func(q float64) *AllowanceStep {
-		s := claimAgain(100, 0)
-		s.Least = map[string]float64{"credit": q}
+// A session billed 10 whole, then every 6, with room for 75: a claim ends on a block it has room for and holds the
+// blocks it starts, none starts without room for the first, and one answered before holds the blocks of what it was
+// granted. A cut gives back whole blocks.
+func TestAnUpToClaimCountsInBlocks(t *testing.T) {
+	step := func(upTo, done float64, b AllowanceBlocks) *AllowanceStep {
+		s := claimAgain(upTo, done)
+		b.Done = done
+		s.Blocks = map[string]AllowanceBlocks{"credit": b}
 		return s
 	}
+	ten6 := AllowanceBlocks{First: 10, Every: 6}
+	for name, tc := range map[string]struct {
+		upTo, done    float64
+		b             AllowanceBlocks
+		granted, held float64
+	}{
+		"to the last whole block":    {upTo: 100, b: ten6, granted: 70, held: 70},
+		"part of a block asked":      {upTo: 12, b: ten6, granted: 12, held: 16},
+		"less than the first asked":  {upTo: 4, b: ten6, granted: 4, held: 10},
+		"later in a block":           {upTo: 100, done: 12, b: ten6, granted: 58, held: 70},
+		"by the unit past the first": {upTo: 100, b: AllowanceBlocks{First: 10}, granted: 75, held: 75},
+		"every 30":                   {upTo: 100, b: AllowanceBlocks{Every: 30}, granted: 60, held: 60},
+		"no blocks":                  {upTo: 4, granted: 4, held: 4},
+	} {
+		rs := credit()
+		if tc.done != 0 {
+			applied(t, rs, claimAgain(1, 0)) // what it covered is held once the claim is there
+		}
+		if got := applied(t, rs, step(tc.upTo, tc.done, tc.b)).Granted; got != tc.granted || rs[0].TotalUsage() != tc.held {
+			t.Errorf("%s: granted %v holding %v, want %v holding %v", name, got, rs[0].TotalUsage(), tc.granted, tc.held)
+		}
+	}
 	rs := credit()
-	if _, _, err := applyStep(rs, least(76), "t", "t:acc", nil); !errors.Is(err, utils.ErrResourceUnavailable) ||
-		!strings.Contains(err.Error(), "credit") {
-		t.Fatalf("a claim of at least 76 with 75: %v, want unavailable naming credit", err)
+	if _, _, err := applyStep(rs, step(100, 0, AllowanceBlocks{First: 76}), "t", "t:acc", nil); !errors.Is(err,
+		utils.ErrResourceUnavailable) || !strings.Contains(err.Error(), "credit") || rs[0].TotalUsage() != 0 {
+		t.Fatalf("a first block of 76 with 75: %v holding %v, want unavailable naming credit", err, rs[0].TotalUsage())
 	}
-	if got := rs[0].TotalUsage(); got != 0 {
-		t.Fatalf("the refused claim holds %v, want nothing", got)
+	again := step(100, 0, AllowanceBlocks{First: 76})
+	again.Admitted, again.Granted = true, 20
+	if got := applied(t, rs, again).Granted; got != 20 || rs[0].TotalUsage() != 76 {
+		t.Fatalf("an admitted claim granted %v holding %v, want 20 holding 76", got, rs[0].TotalUsage())
 	}
-	if got := applied(t, rs, least(75)).Granted; got != 75 {
-		t.Fatalf("a claim of at least 75 with 75 granted %v, want 75", got)
+	rs = credit()
+	applied(t, rs, step(100, 0, ten6)) // 70
+	rs[0].rPrf.Limit = 65              // 5 short: one block of 6
+	cut := step(100, 0, ten6)
+	cut.Admitted, cut.Shortfall, cut.Granted = true, true, 0
+	if got := applied(t, rs, cut); got.Granted != 64 || got.Given != 6 || rs[0].TotalUsage() != 64 {
+		t.Fatalf("a cut kept %v and gave %v holding %v, want 64, 6 and 64", got.Granted, got.Given, rs[0].TotalUsage())
 	}
-	again := least(76)
-	again.Admitted, again.Granted = true, 75
-	if got := applied(t, credit(), again).Granted; got != 75 {
-		t.Fatalf("an admitted claim granted %v, want the 75 it was answered", got)
+	for name, s := range map[string]*AllowanceStep{"below zero": step(100, 0, AllowanceBlocks{First: -1}),
+		"no UpTo": step(0, 0, ten6)} {
+		if err := s.check(); err == nil {
+			t.Errorf("blocks %s taken", name)
+		}
 	}
-	for name, s := range map[string]*AllowanceStep{"past UpTo": least(101), "below zero": least(-1),
-		"no UpTo": {Op: AllowanceClaim, UsageID: "call/c1", ProfileIDs: []string{"credit"},
-			UnitsOf: map[string]float64{"credit": 1}, Least: map[string]float64{"credit": 1}}} {
-		if err := s.check(); !errors.Is(err, utils.ErrInvalidAmount) {
-			t.Errorf("%s: %v, want ErrInvalidAmount", name, err)
+}
+
+// Blocks round a session as the engine's own rates do: a rate from 0 whose increment is the first block, then one from
+// its end whose increment is the next; and the quantity granted for some room is the most those rates bill within it.
+func TestBlocksRoundAsRatesDo(t *testing.T) {
+	start := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	for _, b := range []AllowanceBlocks{{First: 1, Every: 1}, {First: 10, Every: 1}, {First: 60, Every: 1},
+		{First: 60, Every: 10}, {First: 60, Every: 30}, {First: 60, Every: 60}, {First: 10, Every: 5}, {First: 1, Every: 30}} {
+		first, every := time.Duration(b.First)*time.Second, time.Duration(b.Every)*time.Second
+		rates := &RateInterval{Timing: &RITiming{StartTime: "00:00:00"}, Rating: &RIRate{Rates: RateGroups{
+			&RGRate{RateIncrement: first, RateUnit: time.Second, Value: 1},
+			&RGRate{GroupIntervalStart: first, RateIncrement: every, RateUnit: time.Second, Value: 1}}}}
+		var billed [201]float64
+		for q := 1; q < len(billed); q++ {
+			used := time.Duration(q) * time.Second
+			ts := &TimeSpan{TimeStart: start, TimeEnd: start.Add(used), DurationIndex: used, ratingInfo: &RatingInfo{}}
+			spans := []*TimeSpan{ts}
+			if next := ts.SplitByRateInterval(rates, false); next != nil {
+				spans = append(spans, next)
+			}
+			for _, s := range (&CallDescriptor{}).roundTimeSpansToIncrement(spans) {
+				billed[q] += s.GetDuration().Seconds()
+			}
+			if got := b.counted(float64(q)); got != billed[q] {
+				t.Fatalf("%+v: %d s counted %v, the rates bill %v", b, q, got, billed[q])
+			}
+		}
+		for room := range 121 {
+			var most float64
+			for q := 1; q < len(billed); q++ {
+				if billed[q] <= float64(room) {
+					most = float64(q)
+				}
+			}
+			if got := b.within(float64(room)); got != most {
+				t.Fatalf("%+v: within %d s %v, the rates bill %v within it", b, room, got, most)
+			}
 		}
 	}
 }

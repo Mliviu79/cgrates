@@ -799,7 +799,7 @@ func (rs Resources) capture(ruID string, unitsOf map[string]float64, final bool)
 }
 
 // captureCovered is capture, the claim's Covered first raised to covered (by profile ID; a lower one changes
-// nothing): the capture posts against the claim's liability first, then its authorization. A final keeps the
+// nothing, except a final's, which is what was used in all: a claim may have covered more by estimate): the capture posts against the claim's liability first, then its authorization. A final keeps the
 // liability left (Settling, its expiry the resource's TTL) and lets the authorization go; a settling claim goes
 // once nothing of it is held.
 func (rs Resources) captureCovered(ruID string, unitsOf, covered map[string]float64, final bool) (
@@ -847,7 +847,11 @@ func (rs Resources) captureCovered(ruID string, unitsOf, covered map[string]floa
 		left := *ru
 		left.Units -= taken
 		left.Captured += used
-		left.Covered = math.Max(left.Covered, covered[r.rPrf.ID])
+		if c, told := covered[r.rPrf.ID]; told && final { // the last word on what was used
+			left.Covered = c
+		} else {
+			left.Covered = math.Max(left.Covered, c)
+		}
 		if owed := left.liability(); owed > left.Units { // used past what it was authorized: held whole
 			left.Units = owed
 		}

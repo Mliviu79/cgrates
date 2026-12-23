@@ -112,6 +112,28 @@ func TestAFinalKeepsTheLiabilityUntilItIsPosted(t *testing.T) {
 	}
 }
 
+// A final that tells what was used in all settles the claim at that, below what a claim covered by estimate before it:
+// 45 covered, 30 used, 30 held, and 15 free again at once. One that tells nothing keeps what was covered.
+func TestAFinalSettlesAtWhatWasUsed(t *testing.T) {
+	ttl := time.Minute
+	for name, tc := range map[string]struct {
+		told map[string]float64
+		held float64
+	}{"told": {map[string]float64{"credit": 30}, 30}, "none used": {map[string]float64{"credit": 0}, 0}, "untold": {nil, 45}} {
+		t.Run(name, func(t *testing.T) {
+			rs := credit()
+			applied(t, rs, claimAgain(60, 0))
+			applied(t, rs, claimAgain(60, 45))
+			final := postOnClaim(0, true)
+			final.Covered, final.TTL = tc.told, &ttl
+			applied(t, rs, final)
+			if got := rs[0].TotalUsage(); got != tc.held {
+				t.Fatalf("held %v, want %v", got, tc.held)
+			}
+		})
+	}
+}
+
 // A capture tells the room its resources have left for anyone, what an authorization no longer covered by its own
 // claim could still draw on: 75, 30 claimed, 10 posted leaves 45.
 func TestACaptureTellsTheRoomLeft(t *testing.T) {

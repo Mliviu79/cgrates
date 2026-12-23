@@ -64,8 +64,8 @@ type AllowanceStep struct {
 	// Covered is what the claim's holder reported used so far, whole units by profile ID (cumulative: lower than the
 	// claim's changes nothing), on a claim, a capture or a final of a claim held already. What it covers that no
 	// capture posted yet is the claim's liability: a claim again keeps it and replaces only the authorization, a
-	// capture posts against it first, a final keeps it until it is posted (Settling). Not part of the step's
-	// content: a running total the caller may tell higher when it asks again; a repeat is answered from the record.
+	// capture posts against it first, a final keeps it until it is posted (Settling); a final's is what was used in
+	// all, set as told, lower too. Not part of the step's content: a running total the caller may tell higher when it asks again; a repeat is answered from the record.
 	Covered map[string]float64
 }
 

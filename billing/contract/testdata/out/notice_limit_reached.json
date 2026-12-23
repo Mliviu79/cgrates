@@ -1,1 +1,0 @@
-{"v":1,"tenant":"r-acme","account":"acc-1","kind":"limit_reached","dimension":"input_text","period":"request","percent":100,"limit":"2000","used":"2001","line":"r-acme/l-7","at":"2026-12-16T14:00:00Z"}

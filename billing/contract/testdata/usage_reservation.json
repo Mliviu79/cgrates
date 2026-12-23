@@ -1,1 +1,0 @@
-{"v":1,"line_id":"r-acme/kb-7","tenant":"r-acme","account":"acc-1","occurred_at":"2026-12-16T14:00:00Z","role":"kb","provider":"openai","model":"text-embedding-3-small","dimension":"input_text","count":"1200","key_owner":"seller","reservation":"res-7"}

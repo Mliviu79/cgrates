@@ -1,1 +1,0 @@
-{"v":1,"tenant":"r-acme","account":"acc-1","status":"active","budgets":[],"time_zone":"Europe/Bucharest","anchor":"2026-12-01T09:30:00Z","limits":[{"metric":"input_text","period":"request","max":"2000"},{"metric":"tool_calls","period":"cycle","max":"1000","burst":"100","warn_at":[50,90]},{"metric":"call_seconds","period":"day","max":"3600","burst":"600"}]}

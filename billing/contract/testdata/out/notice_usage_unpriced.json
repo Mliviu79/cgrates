@@ -1,1 +1,0 @@
-{"v":1,"tenant":"platform","account":"acc-acme","kind":"usage_unpriced","line":"call-1/llm/1","provider":"openai","model":"gpt-x","dimension":"input_tokens","reason":"card c1 has no usage price for openai/gpt-x input_tokens","at":"2026-12-06T16:40:00Z"}

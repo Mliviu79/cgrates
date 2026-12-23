@@ -1,9 +1,0 @@
-{
-"general": {"node_id": "condition_test", "log_level": 3, "rounding_decimals": 6},
-"listen": {"rpc_json": "127.0.0.1:2012", "rpc_gob": "127.0.0.1:2013", "http": "127.0.0.1:2080"},
-"data_db": {"db_type": "*redis", "db_host": "127.0.0.1", "db_port": 6379, "db_name": "12",
-	"opts": {"redisMoneyRecordTTL": "0", "redisMoneyConditionPrefixes": ["cjoin:"]}},
-"stor_db": {"db_type": "*internal"},
-"rals": {"enabled": true, "max_increments": 100000000},
-"apiers": {"enabled": true}
-}
